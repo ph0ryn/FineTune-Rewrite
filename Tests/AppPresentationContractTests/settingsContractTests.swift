@@ -74,6 +74,10 @@ struct SettingsContractTests {
     #expect(copy.neverChecked == "Never checked")
     #expect(copy.checkNow == "Check Now")
     #expect(copy.unavailable == "Updates are unavailable in this build.")
+    #expect(copy.upToDate == "FineTune-Rewrite is up to date.")
+    #expect(copy.viewRelease == "View Release")
+    #expect(copy.download == "Download")
+    #expect(copy.availableVersion("0.1.10") == "Version 0.1.10 is available.")
     #expect(copy.versionLinePrefix(version: "8.1") == "Version 8.1 ·")
     #expect(
       "\(copy.versionLinePrefix(version: "8.1")) \(copy.neverChecked)"
@@ -210,18 +214,76 @@ struct SettingsContractTests {
   @Test("An available update service supplies live values and explicit actions")
   func updatesUseLiveBindings() {
     var snapshot = SettingsUpdatePresentation(
-      automaticallyChecks: true, lastChecked: nil, isChecking: false, error: nil)
+      automaticallyChecks: true, lastChecked: nil, isChecking: false, status: .idle)
     var requests: [String] = []
+    var opened: [URL] = []
     let actions = SettingsUpdateActions(
       checkNow: { requests.append("check") },
-      setAutomaticChecks: { requests.append("auto:\($0)") })
+      setAutomaticChecks: { requests.append("auto:\($0)") },
+      openURL: { opened.append($0) })
     let bindings = SettingsUpdateBindings(read: { snapshot }, actions: actions)
     snapshot.automaticallyChecks = false
     #expect(!bindings.automaticChecks.wrappedValue)
     bindings.automaticChecks.wrappedValue = true
     actions.checkNow()
+    let releaseURL = URL(string: "https://github.com/ph0ryn/FineTune-Rewrite/releases/tag/v0.1.1")!
+    actions.openURL(releaseURL)
     #expect(requests == ["auto:true", "check"])
+    #expect(opened == [releaseURL])
     #expect(!snapshot.automaticallyChecks)
+  }
+
+  @Test("Update presentation derives error, availability, and up-to-date from one status")
+  func updatePresentationDerivesFromStatus() {
+    let info = ReleaseUpdateInfo(
+      version: AppVersion("0.2.0")!, tagName: "v0.2.0",
+      releaseURL: URL(string: "https://github.com/ph0ryn/FineTune-Rewrite/releases/tag/v0.2.0")!,
+      downloadURL: nil)
+    var presentation = SettingsUpdatePresentation(
+      automaticallyChecks: true, lastChecked: nil, isChecking: false, status: .idle)
+    #expect(presentation.error == nil)
+    #expect(presentation.availableUpdate == nil)
+    #expect(!presentation.isUpToDate)
+
+    presentation.status = .upToDate
+    #expect(presentation.isUpToDate)
+    presentation.status = .available(info)
+    #expect(presentation.availableUpdate == info)
+    presentation.status = .failed("The update check failed with HTTP status 500.")
+    #expect(presentation.error == "The update check failed with HTTP status 500.")
+  }
+
+  @Test("Each update status renders exactly the copy and destinations the tab forwards")
+  func updateStatusCopyAndDestinations() {
+    let copy = SettingsUpdatesCopy()
+    let releaseURL = URL(string: "https://github.com/ph0ryn/FineTune-Rewrite/releases/tag/v0.2.0")!
+    let downloadURL = URL(string: "https://github.com/example/FineTuneRewrite.dmg")!
+    let info = ReleaseUpdateInfo(
+      version: AppVersion("0.2.0")!, tagName: "v0.2.0", releaseURL: releaseURL,
+      downloadURL: downloadURL)
+
+    func presentation(_ status: UpdateCheckStatus) -> SettingsUpdatePresentation {
+      SettingsUpdatePresentation(
+        automaticallyChecks: true, lastChecked: nil, isChecking: false, status: status)
+    }
+    // The idle status adds no status row, so it supplies neither extra copy nor destinations.
+    #expect(presentation(.idle).availableUpdate == nil)
+    #expect(presentation(.idle).error == nil)
+    #expect(presentation(.upToDate).isUpToDate)
+    #expect(copy.upToDate == "FineTune-Rewrite is up to date.")
+
+    let available = presentation(.available(info))
+    #expect(
+      copy.availableVersion(available.availableUpdate?.version.displayString ?? "")
+        == "Version 0.2.0 is available.")
+    #expect(available.availableUpdate?.releaseURL == releaseURL)
+    #expect(available.availableUpdate?.downloadURL == downloadURL)
+    #expect(copy.viewRelease == "View Release")
+    #expect(copy.download == "Download")
+
+    let failed = presentation(.failed("GitHub rate-limited the update check. Try again later."))
+    #expect(failed.availableUpdate == nil)
+    #expect(failed.error == "GitHub rate-limited the update check. Try again later.")
   }
 
   @Test("Software volume override toggle visibility covers tier, direction and capability")
@@ -253,11 +315,12 @@ struct SettingsContractTests {
     #expect(!unavailable.canCheckNow)
 
     var snapshot = SettingsUpdatePresentation(
-      automaticallyChecks: true, lastChecked: nil, isChecking: false, error: nil)
+      automaticallyChecks: true, lastChecked: nil, isChecking: false, status: .idle)
     let available = SettingsUpdatesView(
       capability: .available(
         read: { snapshot },
-        actions: SettingsUpdateActions(checkNow: {}, setAutomaticChecks: { _ in })),
+        actions: SettingsUpdateActions(
+          checkNow: {}, setAutomaticChecks: { _ in }, openURL: { _ in })),
       version: "8.1")
     #expect(available.canCheckNow)
     snapshot.isChecking = true

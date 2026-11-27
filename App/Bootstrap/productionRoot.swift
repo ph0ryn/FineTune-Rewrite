@@ -28,6 +28,7 @@ final class ProductionRoot {
   let workspaceObservation: WorkspaceTargetObservation
   let keyboard: SystemShortcutRegistration
   private let ddc: DDCVolumeBackend
+  private let updates: AppUpdateController?
   private let quit: () -> Void
   private var lastMenuBarDefaultUID: String?
   private lazy var applicationIcons = RootApplicationIconCache(resolve: { bundleID in
@@ -97,15 +98,43 @@ final class ProductionRoot {
     let window = SettingsWindowFactory.make(
       content: FineTuneSettingsView(
         read: { [presentation = self.presentation] in presentation.settingsSnapshot() },
-        actions: settingsActions,
-        updates: .unavailable(
-          reason: "Automatic updates are not configured for this rewrite build.")))
+        actions: settingsActions, updates: updatesCapability))
     window.title = "FineTune-Rewrite Settings"
     return window
   }()
 
+  /// Update checks need a comparable bundle version; without one no controller exists.
+  private var updatesCapability: SettingsUpdateCapability {
+    guard let updates else {
+      return .unavailable(reason: "Current app version is unavailable in this build.")
+    }
+    return .available(
+      read: {
+        SettingsUpdatePresentation(
+          automaticallyChecks: updates.automaticallyChecks, lastChecked: updates.lastChecked,
+          isChecking: updates.isChecking, status: updates.status)
+      },
+      actions: SettingsUpdateActions(
+        checkNow: { updates.checkNow() },
+        setAutomaticChecks: { updates.setAutomaticChecks($0) },
+        openURL: { url in NSWorkspace.shared.open(url) }))
+  }
+
+  private static func currentBundleVersion() -> AppVersion? {
+    guard
+      let raw = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+    else { return nil }
+    return AppVersion(raw)
+  }
+
   init(directory: URL, usageDescription: String?, quit: @escaping () -> Void) throws {
     let settings = SettingsManager(directory: directory)
+    let updates = Self.currentBundleVersion().map { version in
+      AppUpdateController(
+        currentVersion: version,
+        fetcher: GitHubReleaseFetcher(userAgent: "FineTune-Rewrite/\(version.displayString)"),
+        store: FileUpdateCheckStateStore(directory: directory))
+    }
     let profiles = try AutoEQProfileRepository(
       directory: directory.appendingPathComponent("Profiles", isDirectory: true),
       cache: AutoEQProfileCache())
@@ -226,11 +255,13 @@ final class ProductionRoot {
     workspaceObservation = WorkspaceTargetObservation(resolver: resolver)
     keyboard = SystemShortcutRegistration()
     self.ddc = ddc
+    self.updates = updates
     self.quit = quit
     mediaKeys.iconCoordinator = menuBarIcon
   }
 
   private func startServices() {
+    updates?.start()
     primeApplicationIcons()
     lifecycle.observeWhileStarted(
       read: { [weak settings = graph.settings] in
@@ -390,6 +421,7 @@ final class ProductionRoot {
   }
 
   private func stopServices() async throws {
+    updates?.stop()
     menuBarIcon.stop()
     lastMenuBarDefaultUID = nil
     mediaKeys.stop()

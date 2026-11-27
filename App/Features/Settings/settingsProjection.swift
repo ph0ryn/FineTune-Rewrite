@@ -54,9 +54,16 @@ struct SettingsUpdatesCopy: Equatable {
   var neverChecked = "Never checked"
   var checkNow = "Check Now"
   var unavailable = "Updates are unavailable in this build."
+  var upToDate = "FineTune-Rewrite is up to date."
+  var viewRelease = "View Release"
+  var download = "Download"
 
   func versionLinePrefix(version: String?) -> String {
     "\(versionPrefix) \(version ?? unavailableVersion) ·"
+  }
+
+  func availableVersion(_ displayString: String) -> String {
+    "Version \(displayString) is available."
   }
 }
 

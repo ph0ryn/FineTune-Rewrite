@@ -43,7 +43,18 @@ The comparison baseline is the [pinned FineTune revision](https://github.com/ron
 - Settings exposes General, Audio, Shortcuts, Updates, and About as plain text tabs in normal window content below the title bar. The selected tab is indicated by text weight, color, and a small underline; no grouped tab plate, tab icons, or title-bar overlap is used.
 - Only the selected settings tab is constructed. Switching tabs must not instantiate inactive controls, and shortcut recorders exist only while Shortcuts is selected.
 - Settings sections use the native window background, spacing, and native controls without grouped card fills or decorative section chrome.
-- Peak-level-only audio updates must not invalidate Settings. Settings observes route lifecycle and failure diagnostics, while Mixer alone observes the high-frequency meter values.
+- Peak-level-only audio updates must not invalidate Settings. Settings observes route lifecycle and failure diagnostics, while Mixer alone observes the high-frequency meter values. Update-check observations stay equally separate so meter updates never invalidate the Updates tab either.
+
+### Software Updates
+
+This is an intentional divergence from upstream's Sparkle-based auto-update; rationale is recorded in [research notes](research.md).
+
+- The Updates tab is self-contained: every check result renders inside the tab, and no popups, alerts, or notifications are produced for update availability, success, or failure.
+- The tab exposes an `Automatic updates` toggle (persisted, default on), a `Last checked` line with `Check Now`, and a status row only when one applies: `idle` adds nothing, `up to date` shows secondary text, an available release shows `Version <display> is available.` with `View Release` and, when a `.dmg` asset exists, a `Download` button, and a failure shows the message inline.
+- Checks query the GitHub Releases API (`releases/latest` of this repository) and compare the release tag against the running bundle version using dotted numeric comparison (`0.1.9 < 0.1.10`, `0.1.0 == 0.1`); optional `v`/`V` tag prefixes are accepted. An unparseable tag, a draft or prerelease release, a non-`https` release page, or a rate-limited, missing, or otherwise failed response fails the check with a user-facing message instead of falling back.
+- `Check Now` never starts a duplicate while one is in flight. A failed check keeps the previous `Last checked` value; a successful check persists the new one. `Last checked` and the toggle persist in a separate `update-state.json` inside the explicit storage directory; the `SavedSettings` schema and global defaults are never touched.
+- While `Automatic updates` is on, the app checks at most every 24 hours: once shortly after launch when the last check is missing or older than the interval, then periodically. Turning the toggle off stops the schedule immediately; turning it on while running resumes it.
+- Builds without a parseable bundle version show the unavailable reason and never check. The buttons only open the release page or the `.dmg` asset URL; the app never downloads, verifies, replaces, or relaunches itself.
 
 ## Device Switching and Failure Recovery
 

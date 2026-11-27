@@ -171,7 +171,7 @@ struct DeviceSettingsParityTests {
 
     var snapshot = SettingsUpdatePresentation(
       automaticallyChecks: true, lastChecked: .now.addingTimeInterval(-60),
-      isChecking: false, error: nil)
+      isChecking: false, status: .idle)
     var requests: [String] = []
     let capability = SettingsUpdateCapability.available(
       read: { snapshot },
@@ -180,7 +180,8 @@ struct DeviceSettingsParityTests {
         setAutomaticChecks: {
           snapshot.automaticallyChecks = $0
           requests.append("automatic:\($0)")
-        }))
+        },
+        openURL: { requests.append("open:\($0)") }))
     let availableView = SettingsUpdatesView(capability: capability, version: "8.1")
     let fixture = try OffscreenHostFixture(availableView, width: 640, height: 380)
     let automaticChecks = try singleSwitch(
@@ -238,53 +239,8 @@ private struct SoftwareVolumeControlsHarness: View {
 }
 
 @MainActor
-private final class OffscreenHostFixture<Content: View> {
-  let host: NSHostingView<AnyView>
-  let window: NSWindow
-
-  init(
-    _ content: Content, width: CGFloat, height: CGFloat? = nil,
-    colorScheme: ColorScheme = .light
-  ) throws {
-    _ = NSApplication.shared
-    let appearance = NSAppearance(named: colorScheme == .dark ? .darkAqua : .aqua)
-    host = NSHostingView(
-      rootView: AnyView(
-        content.environment(\.colorScheme, colorScheme)
-          .background(Color(nsColor: .windowBackgroundColor))))
-    host.appearance = appearance
-    host.setFrameSize(NSSize(width: width, height: height ?? host.fittingSize.height))
-    window = NSWindow(
-      contentRect: NSRect(x: -10_000, y: -10_000, width: width, height: host.frame.height),
-      styleMask: .borderless, backing: .buffered, defer: false)
-    window.isReleasedWhenClosed = false
-    window.appearance = appearance
-    window.contentView = host
-    render()
-    // Trigger one offscreen display pass so SwiftUI creates native AppKit control bridges.
-    let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-    host.cacheDisplay(in: host.bounds, to: bitmap)
-  }
-
-  isolated deinit { window.close() }
-
-  func render() {
-    host.layoutSubtreeIfNeeded()
-    window.displayIfNeeded()
-    host.layoutSubtreeIfNeeded()
-  }
-}
-
-@MainActor
 private func settingsTabButtons(in host: NSView) -> [NSButton] {
   let titles = ["General", "Audio", "Shortcuts", "Updates", "About"]
   return leafDescendants(of: host).compactMap { $0 as? NSButton }
     .filter { titles.contains($0.title) }
-}
-
-@MainActor
-private func singleSwitch(in host: NSView, _ comment: Comment) throws -> NSSwitch {
-  let switches = leafDescendants(of: host).compactMap { $0 as? NSSwitch }
-  #expect(switches.count == 1, comment)
-  return try #require(switches.first)
 }

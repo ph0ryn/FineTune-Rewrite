@@ -5,13 +5,26 @@ struct SettingsUpdatePresentation {
   var automaticallyChecks: Bool
   var lastChecked: Date?
   var isChecking: Bool
-  var error: String?
+  var status: UpdateCheckStatus
+
+  var error: String? {
+    if case .failed(let message) = status { return message }
+    return nil
+  }
+
+  var availableUpdate: ReleaseUpdateInfo? {
+    if case .available(let info) = status { return info }
+    return nil
+  }
+
+  var isUpToDate: Bool { status == .upToDate }
 }
 
 @MainActor
 struct SettingsUpdateActions {
   let checkNow: () -> Void
   let setAutomaticChecks: (Bool) -> Void
+  let openURL: (URL) -> Void
 }
 
 /// No update callbacks are invented when this build has no signed rewrite feed.
@@ -78,6 +91,18 @@ struct SettingsUpdatesView: View {
             HStack(spacing: DesignTokens.Spacing.sm) {
               if current.isChecking { ProgressView().controlSize(.small) }
               checkNowButton
+            }
+          }
+          if current.isUpToDate {
+            Text(copy.upToDate).foregroundStyle(.secondary)
+          }
+          if let info = current.availableUpdate {
+            Text(copy.availableVersion(info.version.displayString))
+            HStack(spacing: DesignTokens.Spacing.sm) {
+              Button(copy.viewRelease) { actions.openURL(info.releaseURL) }
+              if let download = info.downloadURL {
+                Button(copy.download) { actions.openURL(download) }
+              }
             }
           }
           if let error = current.error {
