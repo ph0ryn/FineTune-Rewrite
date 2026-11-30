@@ -205,7 +205,8 @@ public final class AudioProcessMonitor: AudioProcessObservationProviding {
     subscriptions.cancel()
     guard observation.health != .notStarted else { return }
     observation = AudioProcessObservationSnapshot(
-      activeApps: activeApps, health: .notStarted, revision: observation.revision + 1)
+      activeApps: activeApps, presentApps: observation.presentApps, health: .notStarted,
+      revision: observation.revision + 1)
     onObservationChanged?()
   }
 
@@ -216,7 +217,8 @@ public final class AudioProcessMonitor: AudioProcessObservationProviding {
       let grouped = try AudioProcessGrouper().group(
         raw, metadata: metadata, currentPID: currentPID())
       var nextProjection = projection
-      let apps = nextProjection.project(grouped, previous: activeApps)
+      let present = nextProjection.project(grouped, previous: observation.presentApps)
+      let active = present.filter(\.isRunning)
       if running {
         var targets: Set<AudioObservationTarget> = [
           .init(object: .system, selector: kAudioHardwarePropertyProcessObjectList)
@@ -230,17 +232,23 @@ public final class AudioProcessMonitor: AudioProcessObservationProviding {
         }
       }
       projection = nextProjection
-      guard observation.health != .healthy || !sameProcessObservation(activeApps, apps) else {
+      let activeChanged = !sameProcessObservation(activeApps, active)
+      let presentChanged = !sameProcessObservation(observation.presentApps, present)
+      let becameHealthy = observation.health != .healthy
+      guard becameHealthy || activeChanged || presentChanged else {
         return
       }
       observation = AudioProcessObservationSnapshot(
-        activeApps: apps, health: .healthy, revision: observation.revision + 1)
+        activeApps: active, presentApps: present, health: .healthy,
+        revision: observation.revision + 1)
       let publishedRevision = observation.revision
       onObservationChanged?()
       guard generation == currentGeneration, observation.revision == publishedRevision else {
         return
       }
-      onAppsChanged?(apps)
+      if becameHealthy || activeChanged {
+        onAppsChanged?(active)
+      }
     } catch { fail(error) }
   }
 
@@ -248,7 +256,8 @@ public final class AudioProcessMonitor: AudioProcessObservationProviding {
     let health = AudioObservationHealth.failed(error.localizedDescription)
     guard observation.health != health else { return }
     observation = AudioProcessObservationSnapshot(
-      activeApps: activeApps, health: health, revision: observation.revision + 1)
+      activeApps: activeApps, presentApps: observation.presentApps, health: health,
+      revision: observation.revision + 1)
     onObservationChanged?()
   }
 }

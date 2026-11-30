@@ -43,11 +43,13 @@ public struct AudioApp: Identifiable, Hashable {
   public let icon: NSImage
   public let bundleID: String?
   public let isHelperBacked: Bool
+  public let isRunning: Bool
   public let processRevision: UInt64
 
   public init(
     id: pid_t, processObjectIDs: [AudioObjectID], name: String, icon: NSImage,
-    bundleID: String?, isHelperBacked: Bool = false, processRevision: UInt64 = 0
+    bundleID: String?, isHelperBacked: Bool = false, isRunning: Bool = true,
+    processRevision: UInt64 = 0
   ) {
     self.id = id
     self.processObjectIDs = processObjectIDs
@@ -55,6 +57,7 @@ public struct AudioApp: Identifiable, Hashable {
     self.icon = icon
     self.bundleID = bundleID
     self.isHelperBacked = isHelperBacked
+    self.isRunning = isRunning
     self.processRevision = processRevision
   }
 

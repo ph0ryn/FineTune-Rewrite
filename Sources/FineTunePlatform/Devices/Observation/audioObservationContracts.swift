@@ -26,13 +26,17 @@ public struct AudioDeviceObservationSnapshot {
 
 public struct AudioProcessObservationSnapshot {
   public let activeApps: [AudioApp]
+  /// Running apps plus idle app-backed audio clients eligible for route prewarming.
+  public let presentApps: [AudioApp]
   public let health: AudioObservationHealth
   public let revision: UInt64
 
   public init(
-    activeApps: [AudioApp] = [], health: AudioObservationHealth = .notStarted, revision: UInt64 = 0
+    activeApps: [AudioApp] = [], presentApps: [AudioApp]? = nil,
+    health: AudioObservationHealth = .notStarted, revision: UInt64 = 0
   ) {
     self.activeApps = activeApps
+    self.presentApps = presentApps ?? activeApps
     self.health = health
     self.revision = revision
   }
@@ -61,7 +65,7 @@ extension AudioProcessObservationProviding {
     guard observation.health == .healthy else {
       throw AudioAppObservationResolutionError.unavailable(identifier)
     }
-    let matches = observation.activeApps.filter { $0.persistenceIdentifier == identifier }
+    let matches = observation.presentApps.filter { $0.persistenceIdentifier == identifier }
     guard !matches.isEmpty else { throw AudioAppObservationResolutionError.unavailable(identifier) }
     guard processRevision > 0,
       let app = matches.first(where: { $0.processRevision == processRevision })

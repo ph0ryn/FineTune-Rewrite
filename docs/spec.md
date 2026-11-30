@@ -11,6 +11,7 @@ The comparison baseline is the [pinned FineTune revision](https://github.com/ron
 - Preserve persisted values and selection semantics for display settings, shortcuts, HUD, icons, EQ presets, and related preferences.
 - Route all entry points (UI, keyboard, URL scheme, etc.) through shared Control operations; do not split volume semantics or state update paths by entry point.
 - Maintain independent mutable DSP state per route and channel so initial audio onset and resume after silence are not lost.
+- Prewarm and retain audio routes automatically for idle app-backed Core Audio clients whenever FineTune's configured processing differs from unity passthrough (app gain, mute, boost, non-flat enabled EQ, explicit non-default routing, output software volume/mute, AutoEQ, or loudness), while keeping idle apps out of the active Mixer app list and releasing idle routes once processing returns to unity passthrough. This intentionally diverges from upstream's running-only tap lifecycle; rationale is recorded in [research notes](research.md).
 
 ## Rights and Attribution Divergences
 

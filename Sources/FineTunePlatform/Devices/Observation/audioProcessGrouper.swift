@@ -33,16 +33,22 @@ struct AudioProcessGrouper {
     var apps: [pid_t: AudioApp] = [:]
     var objectOwners: [AudioObjectID: pid_t] = [:]
     for process in processes {
-      guard process.isRunning, process.pid != currentPID else { continue }
-      guard process.pid > 0, process.objectID.isValid else {
-        throw AudioObservationFailure(
-          message: "The audio process inventory contains an invalid binding.")
+      guard process.pid != currentPID else { continue }
+      if process.isRunning {
+        guard process.pid > 0, process.objectID.isValid else {
+          throw AudioObservationFailure(
+            message: "The audio process inventory contains an invalid binding.")
+        }
+        if let previous = objectOwners[process.objectID], previous != process.pid {
+          throw AudioObservationFailure(
+            message: "An audio object changed process identity during discovery.")
+        }
+        objectOwners[process.objectID] = process.pid
+      } else {
+        guard process.pid > 0, process.objectID.isValid else { continue }
+        if let previous = objectOwners[process.objectID], previous != process.pid { continue }
+        objectOwners[process.objectID] = process.pid
       }
-      if let previous = objectOwners[process.objectID], previous != process.pid {
-        throw AudioObservationFailure(
-          message: "An audio object changed process identity during discovery.")
-      }
-      objectOwners[process.objectID] = process.pid
       let owner = try resolve(
         process.pid, applications: applications, metadata: metadata, currentPID: currentPID)
       let info: ProcessApplicationMetadata?
@@ -55,14 +61,20 @@ struct AudioProcessGrouper {
         // their own: that would change persistenceIdentifier between two helpers of one app.
         bundleID = app.bundleID
       case .standalone:
+        // Idle background daemons/helpers without an owning .app are never prewarmed.
+        guard process.isRunning else { continue }
         info = applications[process.pid]
         bundleID = info?.bundleID ?? process.bundleID
       }
       let pid = if let info, info.isApplication { info.pid } else { process.pid }
       if bundleID?.isEmpty == true {
-        throw AudioObservationFailure(
-          message: "An audio process returned an empty bundle identifier.")
+        if process.isRunning {
+          throw AudioObservationFailure(
+            message: "An audio process returned an empty bundle identifier.")
+        }
+        continue
       }
+      if !process.isRunning && bundleID == nil { continue }
       // The owner, not the first enumerated helper, supplies the display name. Without this,
       // helper ordering could change the saved identifier and process revision of one app.
       let ownerName: String? = {
@@ -79,30 +91,46 @@ struct AudioProcessGrouper {
         try ownerName ?? metadata.processName(for: process.pid)
         ?? bundleID?.components(separatedBy: ".").last
       guard let name, !name.isEmpty else {
-        throw AudioObservationFailure(
-          message: "Cannot resolve audio process metadata for PID \(process.pid).")
+        if process.isRunning {
+          throw AudioObservationFailure(
+            message: "Cannot resolve audio process metadata for PID \(process.pid).")
+        }
+        continue
       }
       guard !SystemAudioDaemonCatalog.contains(bundleID: bundleID, name: name) else { continue }
       let helper = pid != process.pid
       if let existing = apps[pid] {
         guard existing.bundleID == bundleID else {
-          throw AudioObservationFailure(
-            message: "Conflicting saved identities were observed for PID \(pid).")
+          if process.isRunning {
+            throw AudioObservationFailure(
+              message: "Conflicting saved identities were observed for PID \(pid).")
+          }
+          continue
         }
         let ids = Set(existing.processObjectIDs + [process.objectID]).sorted()
         apps[pid] = AudioApp(
           id: pid, processObjectIDs: ids, name: existing.name, icon: existing.icon,
-          bundleID: existing.bundleID, isHelperBacked: existing.isHelperBacked || helper)
+          bundleID: existing.bundleID, isHelperBacked: existing.isHelperBacked || helper,
+          isRunning: existing.isRunning || process.isRunning)
       } else {
         let icon = info?.icon ?? Self.fallbackIcon
         apps[pid] = AudioApp(
           id: pid, processObjectIDs: [process.objectID], name: name, icon: icon, bundleID: bundleID,
-          isHelperBacked: helper)
+          isHelperBacked: helper, isRunning: process.isRunning)
       }
     }
-    return apps.values.sorted {
+    let sorted = apps.values.sorted {
       let comparison = $0.name.localizedCaseInsensitiveCompare($1.name)
       return comparison == .orderedSame ? $0.id < $1.id : comparison == .orderedAscending
+    }
+    // Never let a duplicate idle instance collide with another app's persistenceIdentifier.
+    let runningIDs = Set(sorted.filter(\.isRunning).map(\.persistenceIdentifier))
+    var seenIdleIDs: Set<String> = []
+    return sorted.filter { app in
+      if app.isRunning { return true }
+      let identifier = app.persistenceIdentifier
+      guard !runningIDs.contains(identifier) else { return false }
+      return seenIdleIDs.insert(identifier).inserted
     }
   }
 

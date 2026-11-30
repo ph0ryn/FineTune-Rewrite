@@ -73,10 +73,11 @@ final class AudioEngine {
     refreshDeviceLevels()
     if processes.health == .healthy {
       controller.observeApplications(
-        processes.activeApps.map { app in
+        processes.presentApps.map { app in
           AudioApplicationDescriptor(
             identifier: app.persistenceIdentifier, processID: app.id,
-            processRevision: app.processRevision, displayName: app.name, bundleID: app.bundleID)
+            processRevision: app.processRevision, displayName: app.name, bundleID: app.bundleID,
+            isRunning: app.isRunning)
         })
     }
   }

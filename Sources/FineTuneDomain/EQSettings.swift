@@ -29,6 +29,8 @@ public struct EQSettings: Codable, Equatable, Sendable {
     bandGains.map { $0.isFinite ? max(Self.minGainDB, min(Self.maxGainDB, $0)) : 0 }
   }
 
+  public var isFlat: Bool { clampedGains.allSatisfy { $0 == 0 } }
+
   public static let flat = EQSettings()
 
   private static func normalized(_ gains: [Float]) -> [Float] {
