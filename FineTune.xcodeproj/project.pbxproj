@@ -192,7 +192,7 @@
 				INFOPLIST_KEY_NSAudioCaptureUsageDescription = "FineTune-Rewrite needs access to adjust audio from your applications.";
 				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "FineTune-Rewrite uses Bluetooth to show and connect your paired audio devices.";
 				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/../Frameworks");
-				MARKETING_VERSION = 0.1.0;
+				MARKETING_VERSION = 0.1.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.ph0ryn.FineTuneRewrite;
 				PRODUCT_MODULE_NAME = FineTune;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -218,7 +218,7 @@
 				INFOPLIST_KEY_NSAudioCaptureUsageDescription = "FineTune-Rewrite needs access to adjust audio from your applications.";
 				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "FineTune-Rewrite uses Bluetooth to show and connect your paired audio devices.";
 				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/../Frameworks");
-				MARKETING_VERSION = 0.1.0;
+				MARKETING_VERSION = 0.1.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.ph0ryn.FineTuneRewrite;
 				PRODUCT_MODULE_NAME = FineTune;
 				PRODUCT_NAME = "$(TARGET_NAME)";
