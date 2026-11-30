@@ -50,7 +50,7 @@ struct ApplicationGraphTests {
     #expect(runtime.requests.isEmpty)
 
     graph.urlAutomation.handleURL(
-      try #require(URL(string: "finetune://set-volumes?app=unit.inactive&volume=34")))
+      try #require(URL(string: "finetune-rewrite://set-volumes?app=unit.inactive&volume=34")))
     #expect(settings.getVolume(for: "unit.inactive") == 0.34)
     graph.bindings.editGain(identifier: "unit.inactive", gain: 0.52)
     #expect(settings.getVolume(for: "unit.inactive") == 0.52)

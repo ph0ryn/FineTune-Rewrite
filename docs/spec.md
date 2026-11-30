@@ -16,7 +16,7 @@ The comparison baseline is the [pinned FineTune revision](https://github.com/ron
 
 - Rights-driven changes relative to upstream are intentional and are not contract gaps: upstream's Donate links are not preserved.
 - The Settings About tab presents this project, not upstream: repository links open both [FineTune-Rewrite](https://github.com/ph0ryn/FineTune-Rewrite) and the [original FineTune](https://github.com/ronitsingh10/FineTune), the license links open the bundled `LICENSE` and `THIRD_PARTY_NOTICES.txt` on GitHub, and the copyright line names this project's author.
-- The product name is `FineTune-Rewrite` across user-facing surfaces (bundle display name, About tab, and app-referencing copy). The `finetune` URL scheme, bundle identifier, and executable name remain unchanged for compatibility.
+- The product name is `FineTune-Rewrite` across user-facing surfaces (bundle display name, About tab, and app-referencing copy). The URL scheme is `finetune-rewrite://` to avoid colliding with upstream FineTune (`finetune://`). The bundle identifier and executable name remain unchanged.
 
 ## Mixer Presentation
 
@@ -115,6 +115,6 @@ This is an intentional behavior not present upstream. Rationale and upstream com
 
 ## URL Scheme and External Control
 
-- `finetune://` actions, query parameter ordering, validation, and persistence targets follow the pinned upstream revision.
+- Uses the `finetune-rewrite://` URL scheme (intentionally distinct from upstream `finetune://` to avoid Launch Services collisions when both apps are installed). Actions, query parameter ordering, validation, and persistence targets follow the pinned upstream revision.
 - Parsing, shared Control operations, and App event/bundle registration are distinct guarantees; a passing parser does not by itself verify full product integration.
 - Where the upstream guide and implementation disagree on percentage representation, follow the upstream implementation; proposed changes are tracked as deferred items in [research notes](research.md).

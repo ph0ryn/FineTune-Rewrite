@@ -36,7 +36,7 @@
       <key>CFBundleTypeRole</key>
       <string>Editor</string>
       <key>CFBundleURLSchemes</key>
-      <array><string>finetune</string></array>
+      <array><string>finetune-rewrite</string></array>
     </dict>
   </array>
 </dict>

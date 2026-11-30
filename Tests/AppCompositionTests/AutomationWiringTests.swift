@@ -20,8 +20,9 @@ struct URLAutomationControllerTests {
     let sink = URLCommandSinkSpy()
     let controller = URLAutomationController(commandHandler: sink)
     controller.handleURL(
-      try #require(URL(string: "finetune://set-volumes?app=Com.A&volume=25&app=Com.B&volume=100")))
-    controller.handleURL(try #require(URL(string: "finetune://toggle-mute?app=Com.A")))
+      try #require(
+        URL(string: "finetune-rewrite://set-volumes?app=Com.A&volume=25&app=Com.B&volume=100")))
+    controller.handleURL(try #require(URL(string: "finetune-rewrite://toggle-mute?app=Com.A")))
     #expect(
       sink.commands == [
         .setGain(identifier: "Com.A", gain: 0.25), .setGain(identifier: "Com.B", gain: 1),
@@ -34,7 +35,7 @@ struct URLAutomationControllerTests {
   func rejectionIsObservable() throws {
     let sink = URLCommandSinkSpy()
     let controller = URLAutomationController(commandHandler: sink)
-    controller.handleURL(try #require(URL(string: "finetune://reset?app")))
+    controller.handleURL(try #require(URL(string: "finetune-rewrite://reset?app")))
     #expect(sink.commands.isEmpty)
     #expect(controller.lastPlan?.diagnostics.isEmpty == false)
   }

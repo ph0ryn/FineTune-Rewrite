@@ -22,12 +22,14 @@ struct ApplicationHostTests {
     let host = ApplicationHost()
 
     host.receiveOpenURLs([
-      try #require(URL(string: "finetune://set-mute?app=unit.early-a&muted=false")),
-      try #require(URL(string: "finetune://toggle-mute?app=unit.early-a")),
+      try #require(URL(string: "finetune-rewrite://set-mute?app=unit.early-a&muted=false")),
+      try #require(URL(string: "finetune-rewrite://toggle-mute?app=unit.early-a")),
     ])
     host.receiveOpenURLs([
       try #require(
-        URL(string: "finetune://set-volumes?app=unit.early-a&volume=25&app=unit.early-b&volume=75"))
+        URL(
+          string:
+            "finetune-rewrite://set-volumes?app=unit.early-a&volume=25&app=unit.early-b&volume=75"))
     ])
     #expect(sink.commands.isEmpty)
 
@@ -46,7 +48,7 @@ struct ApplicationHostTests {
     #expect(sink.commands.isEmpty)
 
     host.receiveOpenURLs([
-      try #require(URL(string: "finetune://toggle-mute?app=unit.early-a"))
+      try #require(URL(string: "finetune-rewrite://toggle-mute?app=unit.early-a"))
     ])
     #expect(sink.commands == [.toggleMuted(identifier: "unit.early-a")])
   }

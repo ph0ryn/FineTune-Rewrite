@@ -85,19 +85,19 @@ Open **Settings** from the gear icon in the top-right corner of the menu bar pop
 
 ## Integrations
 
-Automate per-app audio from scripts or external tools using the `finetune://` URL scheme.
+Automate per-app audio from scripts or external tools using the `finetune-rewrite://` URL scheme.
 
 | Action | Format | Description |
 | --- | --- | --- |
-| Set volume | `finetune://set-volumes?app=<id>&volume=<0-100>` | Set volume for one or more apps (repeatable pairs). |
-| Set mute | `finetune://set-mute?app=<id>&muted=<true\|false>` | Set mute state for one or more apps (repeatable pairs). |
-| Toggle mute | `finetune://toggle-mute?app=<id>` | Toggle mute state for an app. |
-| Step volume | `finetune://step-volume?app=<id>&direction=<up\|down>` | Step volume up or down (`+` / `-` also accepted). |
-| Set output device | `finetune://set-device?app=<id>&device=<uid>` | Route an app to the specified output device UID. |
-| Reset | `finetune://reset` / `finetune://reset?app=<id>` | Reset volume and mute for all apps or a specific app. |
+| Set volume | `finetune-rewrite://set-volumes?app=<id>&volume=<0-100>` | Set volume for one or more apps (repeatable pairs). |
+| Set mute | `finetune-rewrite://set-mute?app=<id>&muted=<true\|false>` | Set mute state for one or more apps (repeatable pairs). |
+| Toggle mute | `finetune-rewrite://toggle-mute?app=<id>` | Toggle mute state for an app. |
+| Step volume | `finetune-rewrite://step-volume?app=<id>&direction=<up\|down>` | Step volume up or down (`+` / `-` also accepted). |
+| Set output device | `finetune-rewrite://set-device?app=<id>&device=<uid>` | Route an app to the specified output device UID. |
+| Reset | `finetune-rewrite://reset` / `finetune-rewrite://reset?app=<id>` | Reset volume and mute for all apps or a specific app. |
 
 ```bash
-open "finetune://set-volumes?app=com.spotify.client&volume=50"
+open "finetune-rewrite://set-volumes?app=com.spotify.client&volume=50"
 ```
 
 ## Troubleshooting

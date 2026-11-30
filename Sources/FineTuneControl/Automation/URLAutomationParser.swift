@@ -18,7 +18,7 @@ public struct URLAutomationPlan: Equatable, Sendable {
 /// Empty write targets and explicit nil-only reset targets are rejected as approved safety differences.
 public enum URLAutomationParser {
   public static func parse(_ url: URL) -> URLAutomationPlan {
-    guard url.scheme == "finetune" else {
+    guard url.scheme == "finetune-rewrite" else {
       return URLAutomationPlan(
         commands: [],
         diagnostics: [
