@@ -479,6 +479,38 @@ struct AudioControllerHandoffTests {
     await controller.shutdown()
   }
 
+  @Test("A binding change during acquisition does not latch captureRetryFailure or block recovery")
+  func bindingChangeDuringAcquisitionDoesNotLatchFailure() async throws {
+    let (controller, _, runtime) = makeController()
+    controller.observeOutputs([a], defaultUID: "A")
+    controller.observeApplications([application])
+    let failure = AudioRouteFailure(
+      kind: .bindingChanged, stage: "certifyFormat", code: -5101,
+      message: "The app or output changed. Prepare a new audio route.")
+    runtime.prepareFailure = failure
+    controller.perform(.requestCaptureStart)
+    await controller.waitForCurrentWork()
+
+    #expect(controller.captureRetryFailure == nil)
+    #expect(controller.routeFailures[application.identifier] == nil)
+
+    runtime.prepareFailure = nil
+
+    let refreshed = AudioOutputDescriptor(
+      uid: "A", bindingRevision: 2, supportsAutoEQ: true, processingGain: 0.25, volume: 0.6,
+      isMuted: false)
+    controller.observeOutputs([refreshed], defaultUID: "A")
+    await controller.waitForCurrentWork()
+
+    let recovered = try #require(runtime.handle("A"))
+    #expect(recovered.rendering && !recovered.retired)
+    #expect(controller.activeDeviceUIDs(for: application.identifier) == ["A"])
+    #expect(controller.captureRetryFailure == nil)
+    #expect(controller.routeFailures[application.identifier] == nil)
+    #expect(controller.lastFailure == nil)
+    await controller.shutdown()
+  }
+
   @Test(
     "A failed old route still rejects handoff on a new retirement or cleanup error",
     arguments: [false, true])

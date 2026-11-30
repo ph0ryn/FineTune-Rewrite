@@ -270,6 +270,7 @@ extension AudioController {
         && captureRetryRevision == retryRevision.capture
         && (routeRetryRevisions[identifier] ?? 0) == retryRevision.route
       if sameRetry, attemptedAcquisition, !(error is CancellationError), reason.kind != .cancelled,
+        reason.kind != .bindingChanged,
         reason.kind != .permissionDenied || operationSessionID == plan.sessionID
       {
         // A passive revision change is not a fresh permission attempt. Preserve the real
@@ -279,6 +280,7 @@ extension AudioController {
         if reason.kind == .permissionDenied { knownPermissionDenied = true }
       }
       if isCurrent, sameRetry,
+        reason.kind != .bindingChanged,
         !(error is CancellationError && !defaultPlanIsCurrent(identifier))
       {
         routeFailures[identifier] = reason
