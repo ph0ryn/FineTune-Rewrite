@@ -141,7 +141,7 @@ final class RootPresentation {
 
   private func isRouteRequested(for identifier: String) -> Bool {
     graph.controller.captureIntent != .none
-      && graph.controller.applications.contains { $0.identifier == identifier }
+      && graph.controller.applications.contains { $0.identifier == identifier && $0.isRunning }
       && !graph.settings.isIgnored(identifier)
   }
 

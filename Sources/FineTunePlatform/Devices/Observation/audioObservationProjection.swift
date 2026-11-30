@@ -124,7 +124,8 @@ struct ProcessObservationProjection {
       }
       return AudioApp(
         id: app.id, processObjectIDs: app.processObjectIDs, name: app.name, icon: app.icon,
-        bundleID: app.bundleID, isHelperBacked: app.isHelperBacked, processRevision: revision)
+        bundleID: app.bundleID, isHelperBacked: app.isHelperBacked, isRunning: app.isRunning,
+        processRevision: revision)
     }
   }
 }
@@ -143,6 +144,6 @@ func sameProcessObservation(_ old: [AudioApp], _ new: [AudioApp]) -> Bool {
   return zip(old, new).allSatisfy {
     $0.id == $1.id && $0.processObjectIDs == $1.processObjectIDs && $0.name == $1.name
       && $0.icon === $1.icon && $0.bundleID == $1.bundleID && $0.isHelperBacked == $1.isHelperBacked
-      && $0.processRevision == $1.processRevision
+      && $0.isRunning == $1.isRunning && $0.processRevision == $1.processRevision
   }
 }

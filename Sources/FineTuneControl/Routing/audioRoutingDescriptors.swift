@@ -7,16 +7,18 @@ public struct AudioApplicationDescriptor: Equatable, Sendable {
   public let processRevision: UInt64
   public let displayName: String
   public let bundleID: String?
+  public let isRunning: Bool
 
   public init(
     identifier: String, processID: Int32, processRevision: UInt64, displayName: String,
-    bundleID: String?
+    bundleID: String?, isRunning: Bool = true
   ) {
     self.identifier = identifier
     self.processID = processID
     self.processRevision = processRevision
     self.displayName = displayName
     self.bundleID = bundleID
+    self.isRunning = isRunning
   }
 }
 

@@ -482,6 +482,40 @@ struct RootPresentationWiringTests {
     #expect(stopped.captureNotice?.action == .requestPermission)
     #expect(stopped.error == nil)
   }
+
+  @Test("Idle present apps prewarm via AudioEngine without appearing as active Mixer rows")
+  func idlePresentAppPrewarmsWithoutPollutingMixer() async throws {
+    let runtime = RoutingProbeRuntime()
+    let fixture = try RootPresentationFixture(runtime: runtime)
+    defer { fixture.cleanUp() }
+    let presentation = fixture.presentation()
+
+    let idle = AudioApp(
+      id: 301, processObjectIDs: [1001], name: "Chrome",
+      icon: NSImage(size: NSSize(width: 1, height: 1)), bundleID: "com.google.Chrome",
+      isRunning: false, processRevision: 1)
+    fixture.processes.present = [idle]
+    fixture.settings.setVolume(for: idle.persistenceIdentifier, to: 0.4)
+    fixture.graph.engine.ingestObservations()
+    fixture.graph.controller.observeOutputs(
+      [
+        AudioOutputDescriptor(
+          uid: "speaker", bindingRevision: 1, supportsAutoEQ: false, processingGain: 1, volume: 1,
+          isMuted: false)
+      ], defaultUID: "speaker")
+    fixture.graph.controller.perform(.requestCaptureStart)
+    await fixture.graph.controller.waitForCurrentWork()
+
+    #expect(runtime.requests.count == 1)
+    #expect(
+      fixture.graph.controller.activeDeviceUIDs(for: idle.persistenceIdentifier) == ["speaker"])
+    #expect(fixture.graph.engine.apps.isEmpty)
+    #expect(!fixture.graph.engine.isAudibleNow(bundleID: "com.google.Chrome"))
+    let snapshot = presentation.mixerSnapshot()
+    #expect(snapshot.apps.isEmpty)
+    #expect(snapshot.error == nil)
+    await fixture.graph.controller.shutdown()
+  }
 }
 
 @MainActor
@@ -631,13 +665,15 @@ private final class PresentationDevices: AudioDeviceObservationProviding {
 @MainActor
 private final class PresentationProcesses: AudioProcessObservationProviding {
   var apps: [AudioApp] = []
+  var present: [AudioApp]?
   var revision: UInt64 = 1
   var activeApps: [AudioApp] { apps }
   var starts = 0
   var onObservationChanged: (() -> Void)?
   var onAppsChanged: (([AudioApp]) -> Void)?
   var observation: AudioProcessObservationSnapshot {
-    AudioProcessObservationSnapshot(activeApps: apps, health: .healthy, revision: revision)
+    AudioProcessObservationSnapshot(
+      activeApps: apps, presentApps: present ?? apps, health: .healthy, revision: revision)
   }
   func start() { starts += 1 }
   func stop() { Issue.record("Projection must not stop process discovery") }

@@ -59,9 +59,17 @@ extension AudioController {
     }
     guard !chosen.isEmpty else {
       stopRoutes(for: identifier, cancelPending: false)
-      routeFailures[identifier] = AudioRouteFailure(
-        kind: .unavailable, stage: "outputs",
-        message: "No output is currently available for \(identifier).")
+      if application.isRunning {
+        routeFailures[identifier] = AudioRouteFailure(
+          kind: .unavailable, stage: "outputs",
+          message: "No output is currently available for \(identifier).")
+      }
+      return
+    }
+    if !application.isRunning,
+      !shouldPrewarm(identifier: identifier, followsDefault: followsDefault, outputs: chosen)
+    {
+      stopRoutes(for: identifier, cancelPending: false)
       return
     }
     let plan = AudioRoutePlan(
@@ -303,6 +311,27 @@ extension AudioController {
 
   func makeState(_ record: ManagedAudioRoute) throws -> AudioOutputState {
     try makeState(identifier: record.key.appIdentifier, output: currentOutput(record.output))
+  }
+
+  /// Prewarm an idle app only when raw audio would differ from FineTune's configured output.
+  func shouldPrewarm(
+    identifier: String, followsDefault: Bool, outputs: [AudioOutputDescriptor]
+  ) -> Bool {
+    if !followsDefault { return true }
+    if isMuted(for: identifier) || gain(for: identifier) != 1 || boost(for: identifier) != .x1 {
+      return true
+    }
+    let eq = settingsStore.getEQSettings(for: identifier)
+    if eq.isEnabled && !eq.isFlat { return true }
+    let settings = settingsStore.appSettings
+    if settings.loudnessCompensationEnabled || settings.loudnessEqualizationEnabled { return true }
+    return outputs.contains { output in
+      if output.processingGain != 1 || output.isMuted == true { return true }
+      guard output.supportsAutoEQ,
+        let selection = settingsStore.getAutoEQSelection(for: output.uid), selection.isEnabled
+      else { return false }
+      return profileLookup(selection.profileID) != nil
+    }
   }
 
   func makeState(identifier: String, output: AudioOutputDescriptor) throws -> AudioOutputState {

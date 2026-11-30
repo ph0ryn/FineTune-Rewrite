@@ -402,6 +402,69 @@ struct AudioProcessGroupingTests {
     #expect(source.observer.cancelled == source.observer.registrations.count)
     #expect(source.clock.cancelled == 1)
   }
+
+  @Test("Idle app-backed processes are exposed in presentApps without polluting activeApps")
+  func idleAppExposedForPrewarmAndKeepsRevisionOnStart() throws {
+    let source = ProcessObservationFixture()
+    source.metadata.apps = [observationApp(pid: 100, name: "Chrome", bundle: "com.google.Chrome")]
+    source.metadata.parents = [101: 100]
+    source.inventory.processes = [
+      observationProcess(10, pid: 100, running: false),
+      observationProcess(11, pid: 101, running: false),
+    ]
+
+    source.monitor.refresh()
+
+    #expect(source.monitor.observation.health == .healthy)
+    #expect(source.monitor.activeApps.isEmpty)
+    let idle = try #require(source.monitor.observation.presentApps.only)
+    #expect(idle.id == 100)
+    #expect(idle.isRunning == false)
+    #expect(idle.processObjectIDs == [10, 11])
+    #expect(idle.processRevision > 0)
+    #expect(
+      try source.monitor.resolveApp(
+        identifier: "com.google.Chrome", processRevision: idle.processRevision
+      ).processObjectIDs == [10, 11])
+
+    // Transitioning helper to running keeps the same processRevision so a prewarmed route is reused.
+    source.inventory.processes = [
+      observationProcess(10, pid: 100, running: false),
+      observationProcess(11, pid: 101, running: true),
+    ]
+    source.monitor.refresh()
+
+    let active = try #require(source.monitor.activeApps.only)
+    #expect(active.id == 100)
+    #expect(active.isRunning == true)
+    #expect(active.processObjectIDs == [10, 11])
+    #expect(active.processRevision == idle.processRevision)
+  }
+
+  @Test("Idle daemons, standalone processes, and empty bundle IDs are skipped without failing")
+  func idleDaemonsAndEmptyBundlesAreSkipped() throws {
+    let source = ProcessObservationFixture()
+    source.metadata.apps = [
+      observationApp(pid: 100, name: "Chrome", bundle: "com.google.Chrome"),
+      observationApp(pid: 200, name: "Control Center", bundle: "com.apple.controlcenter"),
+    ]
+    source.metadata.names = [300: "avconferenced", 400: "bare-daemon"]
+    source.inventory.processes = [
+      observationProcess(10, pid: 100, running: false),
+      observationProcess(20, pid: 200, running: false),
+      observationProcess(30, pid: 300, bundle: "com.apple.avconferenced", running: false),
+      observationProcess(40, pid: 400, bundle: "", running: false),
+    ]
+
+    source.monitor.refresh()
+
+    #expect(source.monitor.observation.health == .healthy)
+    #expect(source.monitor.activeApps.isEmpty)
+    #expect(
+      source.monitor.observation.presentApps.map(\.persistenceIdentifier) == [
+        "com.google.Chrome"
+      ])
+  }
 }
 
 extension Array {
