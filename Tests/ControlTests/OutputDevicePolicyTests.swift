@@ -586,6 +586,89 @@ struct OutputDevicePolicyTests {
     policy.observe(availableUIDs: ["A"], defaultUID: "A", bluetoothUIDs: [])
     #expect(policy.lastFailure == nil)
   }
+
+  @Test(
+    "An AirPlay receiver chosen by Control Center is kept in default-before-list ordering"
+  )
+  func airPlayDefaultBeforeList() {
+    let store = makeStore(["monitor"])
+    var writes: [String] = []
+    let policy = OutputDevicePolicyController(
+      settings: store, setDefaultOutput: { writes.append($0) })
+    defer { policy.suspend() }
+
+    policy.observe(availableUIDs: ["monitor"], defaultUID: "monitor", bluetoothUIDs: [])
+    policy.observe(
+      availableUIDs: ["monitor", "airplay"], defaultUID: "airplay", bluetoothUIDs: [],
+      airPlayUIDs: ["airplay"])
+    #expect(writes.isEmpty && policy.intendedDefaultUID == "airplay")
+    #expect(policy.graceConnectionUID == nil && policy.lastFailure == nil)
+
+    policy.observe(
+      availableUIDs: ["monitor", "airplay"], defaultUID: "airplay", bluetoothUIDs: [],
+      airPlayUIDs: ["airplay"])
+    #expect(writes.isEmpty && policy.intendedDefaultUID == "airplay")
+  }
+
+  @Test(
+    "An AirPlay receiver chosen by Control Center is kept in list-before-default ordering"
+  )
+  func airPlayListBeforeDefault() {
+    let store = makeStore(["monitor"])
+    var writes: [String] = []
+    let policy = OutputDevicePolicyController(
+      settings: store, setDefaultOutput: { writes.append($0) })
+    defer { policy.suspend() }
+
+    policy.observe(availableUIDs: ["monitor"], defaultUID: "monitor", bluetoothUIDs: [])
+    policy.observe(
+      availableUIDs: ["monitor", "airplay"], defaultUID: "monitor", bluetoothUIDs: [],
+      airPlayUIDs: ["airplay"])
+    #expect(writes.isEmpty && policy.intendedDefaultUID == "monitor")
+    #expect(policy.graceConnectionUID == nil)
+
+    policy.observe(
+      availableUIDs: ["monitor", "airplay"], defaultUID: "airplay", bluetoothUIDs: [],
+      airPlayUIDs: ["airplay"])
+    #expect(writes.isEmpty && policy.intendedDefaultUID == "airplay")
+    #expect(policy.graceConnectionUID == nil && policy.lastFailure == nil)
+  }
+
+  @Test(
+    "An AirPlay connection cancels an active grace window and preserves the AirPlay selection"
+  )
+  func airPlayCancelsActiveGrace() {
+    let store = makeStore(["monitor"])
+    var writes: [String] = []
+    let policy = OutputDevicePolicyController(
+      settings: store, setDefaultOutput: { writes.append($0) })
+    defer { policy.suspend() }
+
+    policy.observe(availableUIDs: ["monitor"], defaultUID: "monitor", bluetoothUIDs: [])
+    policy.observe(
+      availableUIDs: ["monitor", "airpods"], defaultUID: "monitor", bluetoothUIDs: ["airpods"])
+    #expect(policy.graceConnectionUID == "airpods")
+
+    policy.observe(
+      availableUIDs: ["monitor", "airpods", "airplay"], defaultUID: "airplay",
+      bluetoothUIDs: ["airpods"], airPlayUIDs: ["airplay"])
+    #expect(writes.isEmpty && policy.intendedDefaultUID == "airplay")
+    #expect(policy.graceConnectionUID == nil && policy.lastFailure == nil)
+  }
+
+  @Test("An airPlayUIDs binding outside the current observation fails the observation")
+  func invalidAirPlayUIDsFailObservation() {
+    let store = makeStore(["monitor"])
+    let policy = OutputDevicePolicyController(settings: store, setDefaultOutput: { _ in })
+    defer { policy.suspend() }
+
+    policy.observe(availableUIDs: ["monitor"], defaultUID: "monitor", bluetoothUIDs: [])
+    policy.observe(
+      availableUIDs: ["monitor"], defaultUID: "monitor", bluetoothUIDs: [],
+      airPlayUIDs: ["airplay"])
+    #expect(policy.lastFailure?.stage == "output-observation")
+    #expect(policy.observedDefaultUID == "monitor" && policy.intendedDefaultUID == "monitor")
+  }
 }
 
 enum OutputReboundIneligibility: CaseIterable, Equatable, Sendable {

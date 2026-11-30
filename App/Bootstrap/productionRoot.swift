@@ -416,6 +416,7 @@ final class ProductionRoot {
         snapshot.outputDevices.filter {
           $0.transportType == .bluetooth || $0.transportType == .bluetoothLE
         }.map(\.uid)),
+      airPlayUIDs: Set(snapshot.outputDevices.filter { $0.transportType == .airPlay }.map(\.uid)),
       failure: Self.devicePolicyFailure(
         health: snapshot.health, defaultReadFailure: output.defaultOutputReadFailure))
   }
