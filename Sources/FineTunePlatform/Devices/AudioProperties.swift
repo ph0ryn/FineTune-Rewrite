@@ -109,7 +109,7 @@ extension AudioDeviceID {
 
   public func readProcessIsRunning() -> Bool {
     let running = try? AudioProperties.read(
-      self, kAudioProcessPropertyIsRunning, initial: UInt32(0))
+      self, kAudioProcessPropertyIsRunningOutput, initial: UInt32(0))
     return running.map { $0 != 0 } ?? false
   }
 }

@@ -224,7 +224,8 @@ public final class AudioProcessMonitor: AudioProcessObservationProviding {
           .init(object: .system, selector: kAudioHardwarePropertyProcessObjectList)
         ]
         for row in raw {
-          targets.insert(.init(object: row.objectID, selector: kAudioProcessPropertyIsRunning))
+          targets.insert(
+            .init(object: row.objectID, selector: kAudioProcessPropertyIsRunningOutput))
         }
         try subscriptions.sync(targets) { [weak self] in
           guard let self, self.running, self.generation == currentGeneration else { return }
