@@ -19,7 +19,7 @@ struct CoreAudioObservationInventory: AudioDeviceInventoryReading, AudioProcessI
       do {
         let pid = try AudioProperties.read(id, kAudioProcessPropertyPID, initial: pid_t(0))
         let running = try AudioProperties.read(
-          id, kAudioProcessPropertyIsRunning, initial: UInt32(0))
+          id, kAudioProcessPropertyIsRunningOutput, initial: UInt32(0))
         let bundle = try optionalString(id, selector: kAudioProcessPropertyBundleID)
         records.append(
           AudioProcessRecord(objectID: id, pid: pid, bundleID: bundle, isRunning: running != 0))

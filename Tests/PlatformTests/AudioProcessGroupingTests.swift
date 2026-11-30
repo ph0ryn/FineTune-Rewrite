@@ -345,7 +345,9 @@ struct AudioProcessGroupingTests {
     let source = ProcessObservationFixture()
     source.monitor.start()
     let index = try #require(
-      source.observer.registrations.firstIndex { $0.selector == kAudioProcessPropertyIsRunning })
+      source.observer.registrations.firstIndex {
+        $0.selector == kAudioProcessPropertyIsRunningOutput
+      })
     source.inventory.processes = [observationProcess(10, pid: 100, running: false)]
     source.observer.callbacks[index]()
     #expect(source.monitor.activeApps.isEmpty)
@@ -386,7 +388,13 @@ struct AudioProcessGroupingTests {
     #expect(published == [1])
     #expect(source.clock.schedules == 1)
     #expect(
-      source.observer.registrations.contains { $0.selector == kAudioProcessPropertyIsRunning })
+      source.observer.registrations.contains {
+        $0.selector == kAudioProcessPropertyIsRunningOutput
+      })
+    #expect(
+      !source.observer.registrations.contains {
+        $0.selector == kAudioProcessPropertyIsRunning
+      })
     source.clock.fire()
     #expect(source.inventory.reads == 2)
     let callbacks = source.observer.callbacks
