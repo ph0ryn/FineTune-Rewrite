@@ -87,7 +87,8 @@ public final class OutputDevicePolicyController {
   }
 
   public func observe(
-    availableUIDs: [String], defaultUID: String?, bluetoothUIDs: Set<String>, failure: String? = nil
+    availableUIDs: [String], defaultUID: String?, bluetoothUIDs: Set<String>,
+    airPlayUIDs: Set<String> = [], failure: String? = nil
   ) {
     if let failure {
       explicitSelection?.canCorrect = false
@@ -96,7 +97,7 @@ public final class OutputDevicePolicyController {
     }
     let current = Set(availableUIDs)
     guard current.count == availableUIDs.count, !current.contains(""),
-      bluetoothUIDs.isSubset(of: current)
+      bluetoothUIDs.isSubset(of: current), airPlayUIDs.isSubset(of: current)
     else {
       explicitSelection?.canCorrect = false
       observationFailure = AudioRouteFailure(
@@ -173,6 +174,17 @@ public final class OutputDevicePolicyController {
       if !connectedOrder.isEmpty { restoredGraceUID = nil }
       var restoredThisObserve = false
       for uid in connectedOrder {
+        // AirPlay receivers are chosen from Control Center, not the priority order: accept the
+        // OS selection instead of treating the connection as an unwanted auto-switch.
+        if airPlayUIDs.contains(uid) {
+          grace.cancel()
+          restoredGraceUID = nil
+          if defaultUID == uid {
+            pendingRequest = nil
+            intendedDefaultUID = uid
+          }
+          continue
+        }
         if uid == highestPriority() {
           try request(uid)
         } else if defaultUID == uid, !ownEcho {
