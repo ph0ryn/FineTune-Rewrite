@@ -37,9 +37,9 @@ final class RootPresentation {
   /// Root calls this after a non-Observable diagnostic changes; snapshots still read the real owner.
   func invalidate() { revision &+= 1 }
 
-  func mixerSnapshot() -> MixerSnapshot {
+  func mixerSnapshot(includePeakLevels: Bool = true) -> MixerSnapshot {
     _ = revision
-    let apps = applications
+    let apps = applications(includePeakLevels: includePeakLevels)
     let visibleAppIDs = Set(apps.filter { !$0.isIgnored && ($0.isActive || $0.isPinned) }.map(\.id))
     let notice = captureNotice
     return MixerSnapshot(
@@ -77,10 +77,11 @@ final class RootPresentation {
       })
   }
 
-  private var applications: [MixerAppPresentation] {
+  private func applications(includePeakLevels: Bool) -> [MixerAppPresentation] {
     var rows = graph.engine.apps.map { app in
       application(
-        identifier: app.persistenceIdentifier, name: app.name, icon: app.icon, isActive: true)
+        identifier: app.persistenceIdentifier, name: app.name, icon: app.icon, isActive: true,
+        includePeakLevels: includePeakLevels)
     }
     var included = Set(rows.map(\.id))
     for info in graph.settings.getPinnedAppInfo() + graph.settings.getIgnoredAppInfo()
@@ -88,7 +89,8 @@ final class RootPresentation {
       rows.append(
         application(
           identifier: info.persistenceIdentifier, name: info.displayName,
-          icon: applicationIcon(info.bundleID), isActive: false
+          icon: applicationIcon(info.bundleID), isActive: false,
+          includePeakLevels: includePeakLevels
         ))
     }
     // Presentation has no alternate app-order policy: stable display name, then persistent identity.
@@ -96,7 +98,7 @@ final class RootPresentation {
   }
 
   private func application(
-    identifier: String, name: String, icon: NSImage?, isActive: Bool
+    identifier: String, name: String, icon: NSImage?, isActive: Bool, includePeakLevels: Bool
   ) -> MixerAppPresentation {
     let settings = graph.settings
     let savedUID = settings.getDeviceRouting(for: identifier)
@@ -112,10 +114,10 @@ final class RootPresentation {
       selectedDeviceUIDs: selected,
       eqSettings: settings.getEQSettings(for: identifier), isPinned: settings.isPinned(identifier),
       isIgnored: settings.isIgnored(identifier), routeStatus: routeStatus(for: identifier),
-      peakLevel: peakLevel(for: identifier, isActive: isActive))
+      peakLevel: includePeakLevels ? peakLevel(for: identifier, isActive: isActive) : nil)
   }
 
-  private func peakLevel(for identifier: String, isActive: Bool) -> Float? {
+  func peakLevel(for identifier: String, isActive: Bool) -> Float? {
     let controller = graph.controller
     let peakLevels = controller.routePeakLevels
     _ = controller.routeDiagnosticRevision

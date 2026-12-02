@@ -82,6 +82,7 @@ struct MixerAppEditGrid: View {
 @MainActor
 struct MixerView: View {
   let read: () -> MixerSnapshot
+  let readPeakLevel: ((String, Bool) -> Float?)?
   let actions: MixerActions
   let profiles: MixerProfileInterface
   let quit: () -> Void
@@ -99,12 +100,15 @@ struct MixerView: View {
   @FocusState private var anchorFocused: Bool
 
   init(
-    read: @escaping () -> MixerSnapshot, actions: MixerActions, profiles: MixerProfileInterface,
+    read: @escaping () -> MixerSnapshot,
+    readPeakLevel: ((String, Bool) -> Float?)? = nil,
+    actions: MixerActions, profiles: MixerProfileInterface,
     quit: @escaping () -> Void,
     initialEditing: Bool = false,
     initialExpandedAppID: String? = nil
   ) {
     self.read = read
+    self.readPeakLevel = readPeakLevel
     self.actions = actions
     self.profiles = profiles
     self.quit = quit
@@ -292,7 +296,8 @@ struct MixerView: View {
         ? keyboard.percentageDraft : nil,
       isEQExpanded: Binding(
         get: { expandedAppID == app.id }, set: { expandedAppID = $0 ? app.id : nil }),
-      isFocused: keyboard.isEngaged && keyboard.selectedRow == .app(persistenceID: app.id)
+      isFocused: keyboard.isEngaged && keyboard.selectedRow == .app(persistenceID: app.id),
+      readPeakLevel: readPeakLevel
     )
     .id(PopupKeyboardNavModel.RowID.app(persistenceID: app.id))
   }

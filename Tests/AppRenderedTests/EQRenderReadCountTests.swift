@@ -36,4 +36,55 @@ struct EQRenderReadCountTests {
     popover.contentViewController?.view.layoutSubtreeIfNeeded()
     return reads
   }
+
+  @Test("Closed menu-bar popover does not mount or re-evaluate SwiftUI content on model updates")
+  func closedPopoverDoesNotRenderInBackground() {
+    _ = NSApplication.shared
+    let counter = ObservableCounter()
+    var renders = 0
+    let visibility = PopupVisibilityService()
+    let presentation = MenuBarPresentation(
+      visibility: visibility,
+      willShow: {},
+      content: {
+        ObservedProbeView(counter: counter) { renders += 1 }
+      })
+    defer { presentation.shutdown() }
+
+    counter.value += 1
+    RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+    #expect(renders == 0, "closed popover should not render in the background; rendered \(renders)")
+
+    presentation.popupController.toggle()
+    RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+    let rendersWhileOpen = renders
+    #expect(rendersWhileOpen > 0)
+
+    presentation.popupController.toggle()
+    RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+    let rendersAfterClose = renders
+    counter.value += 1
+    RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+    #expect(
+      renders == rendersAfterClose,
+      "closed popover must not re-render after close: before=\(rendersAfterClose) after=\(renders)")
+  }
+}
+
+@Observable
+@MainActor
+private final class ObservableCounter {
+  var value = 0
+}
+
+@MainActor
+private struct ObservedProbeView: View {
+  let counter: ObservableCounter
+  let onRender: () -> Void
+
+  var body: some View {
+    let value = counter.value
+    onRender()
+    return Text("\(value)").frame(width: 120, height: 40)
+  }
 }

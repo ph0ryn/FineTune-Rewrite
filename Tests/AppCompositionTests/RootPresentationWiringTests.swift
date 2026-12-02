@@ -81,6 +81,36 @@ struct RootPresentationWiringTests {
     #expect(count == 1)
   }
 
+  @Test(
+    "Mixer snapshots without peak levels ignore peak-only updates while peakLevel(for:) observes them"
+  )
+  func mixerSnapshotsWithoutPeaksIsolatePeakLevelObservation() async throws {
+    let fixture = try RootPresentationFixture()
+    defer { fixture.cleanUp() }
+    let presentation = fixture.presentation()
+    let controller = fixture.graph.controller
+    let key = AudioRouteKey(appIdentifier: "unit.player", deviceUID: "speaker", generation: 1)
+    fixture.processes.apps = [fixture.app(id: 101, uid: "unit.player", name: "Player")]
+    controller.routeObservations[key] = AudioRouteObservation(
+      key: key, phase: .firstApplied, peakLevel: 0.25)
+
+    let snapshotInvalidations = await invalidationCount(
+      read: { _ = presentation.mixerSnapshot(includePeakLevels: false) },
+      mutate: {
+        controller.routeObservations[key] = AudioRouteObservation(
+          key: key, phase: .firstApplied, peakLevel: 0.5)
+      })
+    #expect(snapshotInvalidations == 0)
+
+    let peakInvalidations = await invalidationCount(
+      read: { _ = presentation.peakLevel(for: "unit.player", isActive: true) },
+      mutate: {
+        controller.routeObservations[key] = AudioRouteObservation(
+          key: key, phase: .firstApplied, peakLevel: 0.75)
+      })
+    #expect(peakInvalidations == 1)
+  }
+
   @Test("Route diagnostic changes still invalidate settings snapshots")
   func settingsSnapshotsObserveRouteDiagnostics() async throws {
     let fixture = try RootPresentationFixture()

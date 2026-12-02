@@ -86,7 +86,9 @@ final class ProductionRoot {
     willShow: { [unowned self] in deviceControl.backendActions.refreshBluetooth() },
     content: { [unowned self] in
       MixerView(
-        read: { self.presentation.mixerSnapshot() }, actions: mixerActions,
+        read: { self.presentation.mixerSnapshot(includePeakLevels: false) },
+        readPeakLevel: { self.presentation.peakLevel(for: $0, isActive: $1) },
+        actions: mixerActions,
         profiles: graph.autoEQAutomation.makeMixerInterface(), quit: quit)
     })
 

@@ -24,6 +24,7 @@ struct MixerAppRow: View {
   let percentageDraft: String?
   @Binding var isEQExpanded: Bool
   var isFocused = false
+  var readPeakLevel: ((String, Bool) -> Float?)? = nil
   @State private var isHovered = false
   @State private var isIconHovered = false
   @State private var isMuteHovered = false
@@ -42,8 +43,12 @@ struct MixerAppRow: View {
     VStack(alignment: .leading, spacing: 0) {
       HStack(spacing: DesignTokens.Spacing.sm) {
         if !isEditing {
-          MixerLevelMeter(level: app.peakLevel, isMuted: app.isMuted, appName: app.name)
-            .opacity(decorationOpacity)
+          MixerLevelMeter(
+            level: app.peakLevel,
+            readLevel: readPeakLevel.map { reader in { reader(app.id, app.isActive) } },
+            isMuted: app.isMuted, appName: app.name
+          )
+          .opacity(decorationOpacity)
         }
         if app.isActive && !isEditing {
           Button {
@@ -301,22 +306,26 @@ struct MixerAppRow: View {
 @MainActor
 struct MixerLevelMeter: View {
   let level: Float?
+  var readLevel: (() -> Float?)? = nil
   let isMuted: Bool
   let appName: String
 
-  private var decibels: Float? {
+  private func decibels(for level: Float?) -> Float? {
     level.map { $0 == 0 ? -.infinity : 20 * log10($0) }
   }
 
   var body: some View {
+    let currentLevel = readLevel?() ?? level
+    let currentDecibels = decibels(for: currentLevel)
+    let description = levelDescription(for: currentDecibels)
     Group {
-      if level == nil {
+      if currentLevel == nil {
         Text("—").font(DesignTokens.Typography.caption).foregroundStyle(.secondary)
       } else {
         VStack(spacing: 1) {
           ForEach((0..<DesignTokens.Dimensions.vuMeterBarCount).reversed(), id: \.self) { index in
             let threshold = Float([-40, -30, -20, -14, -10, -6, -3, 0][index])
-            let isLit = decibels.map { $0 >= threshold } ?? false
+            let isLit = currentDecibels.map { $0 >= threshold } ?? false
             RoundedRectangle(cornerRadius: 0.5)
               .fill(isLit ? barColor(index) : DesignTokens.Colors.vuUnlit)
           }
@@ -326,11 +335,11 @@ struct MixerLevelMeter: View {
     .frame(width: 10, height: DesignTokens.Dimensions.rowContentHeight - 4)
     .accessibilityElement(children: .ignore)
     .accessibilityLabel("Audio level for \(appName)")
-    .accessibilityValue(levelDescription)
-    .help(levelDescription)
+    .accessibilityValue(description)
+    .help(description)
   }
 
-  private var levelDescription: String {
+  private func levelDescription(for decibels: Float?) -> String {
     guard let decibels else { return "Audio level unavailable" }
     if isMuted { return "Muted" }
     return decibels == -.infinity ? "−∞ dB" : String(format: "%.1f dB", decibels)
