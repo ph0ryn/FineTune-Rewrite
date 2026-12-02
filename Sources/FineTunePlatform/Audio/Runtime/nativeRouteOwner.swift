@@ -191,11 +191,19 @@ private func retireNativeOwner(_ pointer: NativeRoutePointer) -> NativeRouteResu
 
 final class NativeRouteMonitor: @unchecked Sendable {
   private let source: DispatchSourceTimer
-  init(_ event: @escaping @Sendable () -> Void) {
+  private var interval: DispatchTimeInterval
+  init(interval: DispatchTimeInterval = .milliseconds(20), _ event: @escaping @Sendable () -> Void)
+  {
+    self.interval = interval
     source = DispatchSource.makeTimerSource(queue: .main)
-    source.schedule(deadline: .now(), repeating: .milliseconds(20))
+    source.schedule(deadline: .now(), repeating: interval)
     source.setEventHandler(handler: event)
     source.resume()
+  }
+  func setInterval(_ next: DispatchTimeInterval) {
+    guard next != interval else { return }
+    interval = next
+    source.schedule(deadline: .now() + next, repeating: next)
   }
   func cancel() { source.cancel() }
   deinit { source.cancel() }

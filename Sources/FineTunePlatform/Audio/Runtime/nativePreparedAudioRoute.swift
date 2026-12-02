@@ -8,6 +8,7 @@ final class NativePreparedAudioRoute: PreparedAudioRoute {
   let key: AudioRouteKey
   var onObservation: (@MainActor (AudioRouteObservation) -> Void)?
   private let owner: NativeRouteOwner
+  private let readMeterObservationActive: @MainActor () -> Bool
   private var monitor: NativeRouteMonitor?
   private var pollInFlight = false
   private var cancelled = false
@@ -18,6 +19,8 @@ final class NativePreparedAudioRoute: PreparedAudioRoute {
   private var deliveredSequence: UInt64 = 0
   private var latestFullRevision: UInt64
   private var lastObservation: AudioRouteObservation?
+  private static let fastPollInterval: DispatchTimeInterval = .milliseconds(20)
+  private static let idlePollInterval: DispatchTimeInterval = .milliseconds(250)
   private static let diagnosticLogger = Logger(
     subsystem: "com.finetune-rewrite", category: "AudioRoute")
   private let diagnosticsEnabled =
@@ -26,10 +29,14 @@ final class NativePreparedAudioRoute: PreparedAudioRoute {
   private var lastDiagnosticPhase: FTNativePhase?
   private var didTraceInvalidation = false
 
-  init(key: AudioRouteKey, owner: NativeRouteOwner, initialRevision: UInt64) {
+  init(
+    key: AudioRouteKey, owner: NativeRouteOwner, initialRevision: UInt64,
+    readMeterObservationActive: @escaping @MainActor () -> Bool = { true }
+  ) {
     self.key = key
     self.owner = owner
     self.latestFullRevision = initialRevision
+    self.readMeterObservationActive = readMeterObservationActive
     beginMonitoring()
   }
 
@@ -152,9 +159,18 @@ final class NativePreparedAudioRoute: PreparedAudioRoute {
     return observation
   }
 
+  func updatePollingCadence() {
+    guard let monitor, !retired else { return }
+    let settled =
+      !retiring && !cancelled && lastObservation?.phase == .firstApplied
+      && lastObservation?.failure == nil && lastObservation?.cleanupFailure == nil
+    let needsFastPoll = !settled || readMeterObservationActive()
+    monitor.setInterval(needsFastPoll ? Self.fastPollInterval : Self.idlePollInterval)
+  }
+
   private func beginMonitoring() {
     guard monitor == nil && !retired else { return }
-    monitor = NativeRouteMonitor { [weak self] in
+    monitor = NativeRouteMonitor(interval: Self.fastPollInterval) { [weak self] in
       Task { @MainActor [weak self] in await self?.poll() }
     }
   }
@@ -185,6 +201,7 @@ final class NativePreparedAudioRoute: PreparedAudioRoute {
     } else if !cancelled {
       emit(nativeRouteObservation(key: key, snapshot: result.snapshot), sequence: operationSequence)
     }
+    updatePollingCadence()
   }
 
   private func receiveRetirement(

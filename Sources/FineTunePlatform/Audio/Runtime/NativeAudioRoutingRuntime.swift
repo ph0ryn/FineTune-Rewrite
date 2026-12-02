@@ -13,6 +13,15 @@ public final class NativeAudioRoutingRuntime: AudioRoutingRuntime {
   private let cleanupOwnerID: UUID
   private let retirementPool: NativeRetirementPool
   private var cleanupRetry: Task<Void, Never>?
+  private var activeRoutes: [WeakPreparedRoute] = []
+  /// Enables 50Hz peak-meter polling when the mixer UI is visible; steady routes poll at 4Hz when hidden.
+  public var isMeterObservationActive = false {
+    didSet {
+      guard isMeterObservationActive != oldValue else { return }
+      activeRoutes.removeAll { $0.value == nil }
+      for entry in activeRoutes { entry.value?.updatePollingCadence() }
+    }
+  }
   private static let diagnosticLogger = Logger(
     subsystem: "com.finetune-rewrite", category: "AudioRoute")
   /// Historical cleanup diagnostic, not evidence of currently unresolved cleanup debt.
@@ -143,8 +152,12 @@ public final class NativeAudioRoutingRuntime: AudioRoutingRuntime {
     let owner = NativeRouteOwner(
       pointer: pointer, lane: lane, cleanupOwnerID: cleanupOwnerID, retirementPool: retirementPool,
       reportCleanup: reportCleanup, reportRetired: reportRetired)
-    return NativePreparedAudioRoute(
-      key: request.key, owner: owner, initialRevision: request.initialState.revision)
+    let route = NativePreparedAudioRoute(
+      key: request.key, owner: owner, initialRevision: request.initialState.revision,
+      readMeterObservationActive: { [weak self] in self?.isMeterObservationActive ?? false })
+    activeRoutes.removeAll { $0.value == nil }
+    activeRoutes.append(WeakPreparedRoute(value: route))
+    return route
   }
 
   func recordCleanup(_ key: AudioRouteKey, failure: AudioRouteFailure) {
@@ -167,6 +180,10 @@ public final class NativeAudioRoutingRuntime: AudioRoutingRuntime {
   private func cancelledPreparation() -> AudioRouteFailure {
     AudioRouteFailure(kind: .cancelled, stage: "prepare", message: "The audio route was cancelled.")
   }
+}
+
+private struct WeakPreparedRoute {
+  weak var value: NativePreparedAudioRoute?
 }
 
 private struct NativePreparationPacket: @unchecked Sendable {

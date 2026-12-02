@@ -436,7 +436,9 @@ extension AudioController {
       appliedRevision: maxRevision(prior?.appliedRevision, incoming.appliedRevision),
       failure: failure, cleanupFailure: cleanupFailure,
       peakLevel: hasPeak ? incoming.peakLevel : nil)
-    routeObservations[incoming.key] = merged
+    if merged != prior {
+      routeObservations[incoming.key] = merged
+    }
     if let error = merged.failure ?? merged.cleanupFailure {
       armWaiters.removeValue(forKey: incoming.key)?.resume(throwing: error)
     } else {

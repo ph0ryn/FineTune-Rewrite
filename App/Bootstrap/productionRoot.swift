@@ -96,14 +96,31 @@ final class ProductionRoot {
     settings: graph.settings, popupController: menuBar.popupController, resolver: targetResolver,
     audioEngine: graph.engine, hud: hud, keyboard: keyboard)
 
-  private lazy var settingsWindow: NSWindow = {
+  private var settingsWindow: NSWindow?
+  private var settingsWindowCloseObserver: (any NSObjectProtocol)?
+
+  private func makeSettingsWindow() -> NSWindow {
     let window = SettingsWindowFactory.make(
       content: FineTuneSettingsView(
         read: { [presentation = self.presentation] in presentation.settingsSnapshot() },
         actions: settingsActions, updates: updatesCapability))
     window.title = "FineTune-Rewrite Settings"
+    settingsWindowCloseObserver = NotificationCenter.default.addObserver(
+      forName: NSWindow.willCloseNotification, object: window, queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated { self?.releaseSettingsWindow() }
+    }
     return window
-  }()
+  }
+
+  private func releaseSettingsWindow() {
+    if let observer = settingsWindowCloseObserver {
+      NotificationCenter.default.removeObserver(observer)
+      settingsWindowCloseObserver = nil
+    }
+    settingsWindow?.contentView = nil
+    settingsWindow = nil
+  }
 
   /// Update checks need a comparable bundle version; without one no controller exists.
   private var updatesCapability: SettingsUpdateCapability {
@@ -265,6 +282,13 @@ final class ProductionRoot {
   private func startServices() {
     updates?.start()
     primeApplicationIcons()
+    lifecycle.observeWhileStarted(
+      read: { [weak popupVisibility] in _ = popupVisibility?.isVisible },
+      onChange: { [weak self] in
+        guard let self else { return }
+        self.native.isMeterObservationActive = self.popupVisibility.isVisible
+      })
+    native.isMeterObservationActive = popupVisibility.isVisible
     lifecycle.observeWhileStarted(
       read: { [weak settings = graph.settings] in
         _ = settings?.getPinnedAppInfo()
@@ -439,6 +463,7 @@ final class ProductionRoot {
     processes.stop()
     devices.stop()
     hud.shutdown()
+    releaseSettingsWindow()
     try Self.checkControllerCleanup(graph.controller)
   }
 
@@ -457,7 +482,9 @@ final class ProductionRoot {
 
   func openSettings() {
     if popupVisibility.isVisible { menuBar.toggle() }
-    settingsWindow.makeKeyAndOrderFront(nil)
+    let window = settingsWindow ?? makeSettingsWindow()
+    settingsWindow = window
+    window.makeKeyAndOrderFront(nil)
     NSApp.activate(ignoringOtherApps: true)
   }
 
