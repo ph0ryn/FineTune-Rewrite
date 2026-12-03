@@ -491,6 +491,7 @@ struct AudioControllerHandoffTests {
     controller.perform(.requestCaptureStart)
     await controller.waitForCurrentWork()
 
+    #expect(runtime.requests.count == 2)
     #expect(controller.captureRetryFailure == nil)
     #expect(controller.routeFailures[application.identifier] == nil)
 
@@ -508,6 +509,33 @@ struct AudioControllerHandoffTests {
     #expect(controller.captureRetryFailure == nil)
     #expect(controller.routeFailures[application.identifier] == nil)
     #expect(controller.lastFailure == nil)
+    await controller.shutdown()
+  }
+
+  @Test(
+    "A transient binding change while replacing a route restores attenuation without another observation"
+  )
+  func transientBindingChangeRestoresAttenuation() async throws {
+    let (controller, _, runtime) = makeController()
+    controller.observeOutputs([a], defaultUID: "A")
+    controller.observeApplications([application])
+    controller.perform(.requestCaptureStart)
+    await controller.waitForCurrentWork()
+    let old = try #require(runtime.handle("A"))
+
+    let failure = AudioRouteFailure(
+      kind: .bindingChanged, stage: "certifyFormat", code: -5101, message: "Binding changed")
+    runtime.onPrepareRequest = { _, attempt in attempt == 1 ? failure : nil }
+    old.rendering = false
+    old.onObservation?(AudioRouteObservation(key: old.key, phase: .failed, failure: failure))
+    await controller.waitForCurrentWork()
+
+    #expect(runtime.requests.count == 3)
+    let replacement = try #require(runtime.handle("A"))
+    #expect(replacement.key != old.key)
+    #expect(replacement.rendering && old.retired)
+    #expect(replacement.commits.last?.effectiveGain == a.processingGain)
+    #expect(controller.activeDeviceUIDs(for: application.identifier) == ["A"])
     await controller.shutdown()
   }
 

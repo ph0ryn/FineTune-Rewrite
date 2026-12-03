@@ -29,7 +29,10 @@ extension AudioController {
     }
   }
 
-  func reconcile(_ identifier: String, force: Bool = false, explicitRetry: Bool = false) {
+  func reconcile(
+    _ identifier: String, force: Bool = false, explicitRetry: Bool = false,
+    retryPreparationOnBindingChange: Bool = true
+  ) {
     guard let application = app(identifier), !settingsStore.isIgnored(identifier),
       case .userInitiated(let sessionID) = captureIntent
     else {
@@ -119,10 +122,16 @@ extension AudioController {
     )
     let task = Task { [weak self] in
       guard let self else { return }
-      await self.apply(
+      let preparationBindingChanged = await self.apply(
         plan, identifier: identifier, generation: generation, runtime: runtime, force: force,
         retryRevision: retryRevision)
       self.finishRoutingWork(workID)
+      if preparationBindingChanged, retryPreparationOnBindingChange,
+        self.generations[identifier] == generation
+      {
+        // The native binding may stabilize without another inventory notification.
+        self.reconcile(identifier, force: force, retryPreparationOnBindingChange: false)
+      }
     }
     routingTaskIDs[identifier] = workID
     routingTasks[identifier] = task
@@ -182,9 +191,10 @@ extension AudioController {
     _ plan: AudioRoutePlan, identifier: String, generation: UInt64,
     runtime: any AudioRoutingRuntime, force: Bool,
     retryRevision: (capture: UInt64, route: UInt64)
-  ) async {
+  ) async -> Bool {
     var candidates: [ManagedAudioRoute] = []
     var attemptedAcquisition = false
+    var preparingRoute = false
     var operationSessionID = plan.sessionID
     let reusable = force ? [:] : usableActiveRoutes(identifier, plan: plan)
     let retained = Set(reusable.values)
@@ -201,10 +211,12 @@ extension AudioController {
           appIdentifier: identifier, deviceUID: output.uid, generation: generation)
         let state = try makeState(identifier: identifier, output: currentOutput(output))
         attemptedAcquisition = true
+        preparingRoute = true
         let handle = try await prepareRoute(
           AudioRouteRequest(
             key: key, processRevision: plan.processRevision, initialState: state,
             captureIntent: .userInitiated(sessionID: plan.sessionID)), runtime: runtime)
+        preparingRoute = false
         guard handle.key == key else {
           handle.cancel()
           _ = await handle.retire()
@@ -296,7 +308,9 @@ extension AudioController {
         record.cancel()
         scheduleRetirement(record)
       }
+      return isCurrent && sameRetry && preparingRoute && reason.kind == .bindingChanged
     }
+    return false
   }
 
   func current(_ identifier: String, generation: UInt64) throws {
