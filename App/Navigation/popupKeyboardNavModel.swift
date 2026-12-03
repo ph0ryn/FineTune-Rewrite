@@ -6,19 +6,20 @@ import Observation
 final class PopupKeyboardNavModel {
   enum RowID: Hashable {
     case device(uid: String)
-    case app(persistenceID: String)
+    /// A live instance row id (`AudioApp.instanceIdentifier`), or a persisted row for inactive apps.
+    case app(rowID: String)
   }
 
   private(set) var orderedRowIDs: [RowID] = []
 
   func syncOrder(
-    activeDevices: [AudioDevice], appPersistenceIDs: [String], isEditingPriority: Bool
+    activeDevices: [AudioDevice], appRowIDs: [String], isEditingPriority: Bool
   ) {
     orderedRowIDs =
       isEditingPriority
       ? []
       : activeDevices.map { .device(uid: $0.uid) }
-        + appPersistenceIDs.map { .app(persistenceID: $0) }
+        + appRowIDs.map { .app(rowID: $0) }
   }
 
   func next(after current: RowID?) -> RowID? {

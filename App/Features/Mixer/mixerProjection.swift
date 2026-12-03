@@ -12,7 +12,11 @@ enum MixerDeviceScope: String, CaseIterable, Identifiable {
 
 /// A render value, never a second runtime or persistence store.
 struct MixerAppPresentation: Identifiable {
+  /// The row identity: a live `app.instanceIdentifier` for active rows, and the persisted
+  /// `persistenceIdentifier` for inactive pinned/ignored rows.
   var id: String
+  /// The durable settings identity every live instance of the app shares.
+  var persistenceIdentifier: String
   var name: String
   var icon: NSImage?
   var isActive: Bool
@@ -28,6 +32,32 @@ struct MixerAppPresentation: Identifiable {
   var routeStatus: String?
   /// Native's observed post-output peak; nil means no current telemetry, not silence.
   var peakLevel: Float? = nil
+
+  /// Inactive rows key their own settings, so the row identity is also their persistence identity.
+  init(
+    id: String, persistenceIdentifier: String? = nil, name: String, icon: NSImage?,
+    isActive: Bool, gain: Float, isMuted: Bool, boost: BoostLevel,
+    selectionMode: DeviceSelectionMode, isFollowingDefault: Bool,
+    selectedDeviceUIDs: Set<String>, eqSettings: EQSettings, isPinned: Bool, isIgnored: Bool,
+    routeStatus: String?, peakLevel: Float? = nil
+  ) {
+    self.id = id
+    self.persistenceIdentifier = persistenceIdentifier ?? id
+    self.name = name
+    self.icon = icon
+    self.isActive = isActive
+    self.gain = gain
+    self.isMuted = isMuted
+    self.boost = boost
+    self.selectionMode = selectionMode
+    self.isFollowingDefault = isFollowingDefault
+    self.selectedDeviceUIDs = selectedDeviceUIDs
+    self.eqSettings = eqSettings
+    self.isPinned = isPinned
+    self.isIgnored = isIgnored
+    self.routeStatus = routeStatus
+    self.peakLevel = peakLevel
+  }
 }
 
 struct MixerDevicePresentation: Identifiable {

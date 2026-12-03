@@ -73,7 +73,7 @@ struct MixerAppEditGrid: View {
           percentageDraft: nil,
           isEQExpanded: .constant(false)
         )
-        .id(PopupKeyboardNavModel.RowID.app(persistenceID: app.id))
+        .id(PopupKeyboardNavModel.RowID.app(rowID: app.id))
       }
     }
   }
@@ -129,7 +129,7 @@ struct MixerView: View {
 
   private func rowIDs(in bindings: MixerBindings) -> [PopupKeyboardNavModel.RowID] {
     bindings.devices(scope: scope, editing: isEditing).map { .device(uid: $0.id) }
-      + bindings.visibleApps(editing: isEditing).map { .app(persistenceID: $0.id) }
+      + bindings.visibleApps(editing: isEditing).map { .app(rowID: $0.id) }
   }
 
   var body: some View {
@@ -292,14 +292,14 @@ struct MixerView: View {
   private func appRow(_ app: MixerAppPresentation, bindings: MixerBindings) -> some View {
     MixerAppRow(
       app: app, bindings: bindings, isEditing: isEditing,
-      percentageDraft: keyboard.selectedRow == .app(persistenceID: app.id)
+      percentageDraft: keyboard.selectedRow == .app(rowID: app.id)
         ? keyboard.percentageDraft : nil,
       isEQExpanded: Binding(
         get: { expandedAppID == app.id }, set: { expandedAppID = $0 ? app.id : nil }),
-      isFocused: keyboard.isEngaged && keyboard.selectedRow == .app(persistenceID: app.id),
+      isFocused: keyboard.isEngaged && keyboard.selectedRow == .app(rowID: app.id),
       readPeakLevel: readPeakLevel
     )
-    .id(PopupKeyboardNavModel.RowID.app(persistenceID: app.id))
+    .id(PopupKeyboardNavModel.RowID.app(rowID: app.id))
   }
 
   private func deviceSection(bindings: MixerBindings) -> some View {
@@ -486,7 +486,7 @@ struct MixerView: View {
     let bindings = eventBindings
     navigation.syncOrder(
       activeDevices: bindings.devices(scope: scope, editing: false).map(\.device),
-      appPersistenceIDs: bindings.visibleApps(editing: false).map(\.id),
+      appRowIDs: bindings.visibleApps(editing: false).map(\.id),
       isEditingPriority: isEditing)
     if let selected = keyboard.selectedRow, !navigation.orderedRowIDs.contains(selected) {
       keyboard = MixerKeyboardState()
@@ -585,7 +585,10 @@ enum MixerKeyboardRouter {
     case .switchDeviceTab: scope = scope == .output ? .input : .output
     case .adjust(let row, let isUp, let shift):
       switch row {
-      case .app(let id): bindings.actions.app.stepVolume(id, isUp, shift)
+      case .app(let id):
+        // An exited row is ignored instead of writing settings for a dead identity.
+        guard hasVisibleApp(id, bindings) else { return }
+        bindings.actions.app.stepVolume(id, isUp, shift)
       case .device(let uid): bindings.actions.device.stepVolume(scope, uid, isUp, shift)
       }
     case .activate(let row):
@@ -604,7 +607,9 @@ enum MixerKeyboardRouter {
     case .setPercentage(let row, let percentage):
       let fraction = Double(percentage) / 100
       switch row {
-      case .app(let id): bindings.actions.app.setVolume(id, VolumeMapping.sliderToGain(fraction))
+      case .app(let id):
+        guard hasVisibleApp(id, bindings) else { return }
+        bindings.actions.app.setVolume(id, VolumeMapping.sliderToGain(fraction))
       case .device(let uid):
         if let device = bindings.devices(scope: scope, editing: false).first(where: {
           $0.id == uid
@@ -614,5 +619,9 @@ enum MixerKeyboardRouter {
         }
       }
     }
+  }
+
+  private static func hasVisibleApp(_ rowID: String, _ bindings: MixerBindings) -> Bool {
+    bindings.visibleApps(editing: false).contains { $0.id == rowID }
   }
 }
