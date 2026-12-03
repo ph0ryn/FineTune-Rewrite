@@ -2,6 +2,9 @@ import FineTuneDomain
 
 /// A canonical application from the single platform grouper. No HAL object enters Control.
 public struct AudioApplicationDescriptor: Equatable, Sendable {
+  /// Live process-owner identity, unique per running instance.
+  public let id: String
+  /// Durable persistence identifier shared across instances of the same app/executable.
   public let identifier: String
   public let processID: Int32
   public let processRevision: UInt64
@@ -10,9 +13,10 @@ public struct AudioApplicationDescriptor: Equatable, Sendable {
   public let isRunning: Bool
 
   public init(
-    identifier: String, processID: Int32, processRevision: UInt64, displayName: String,
-    bundleID: String?, isRunning: Bool = true
+    id: String? = nil, identifier: String, processID: Int32, processRevision: UInt64,
+    displayName: String, bundleID: String?, isRunning: Bool = true
   ) {
+    self.id = id ?? "\(identifier)#\(processID)"
     self.identifier = identifier
     self.processID = processID
     self.processRevision = processRevision

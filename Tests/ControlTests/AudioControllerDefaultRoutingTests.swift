@@ -69,7 +69,7 @@ struct AudioControllerDefaultRoutingTests {
     #expect(controller.activeDeviceUIDs(for: application.identifier) == ["B"])
     #expect(runtime.requests.count == 3 && runtime.requests.last?.key.deviceUID == "B")
     #expect(controller.activeDeviceUIDs(for: pinned.identifier).isEmpty)
-    #expect(runtime.requests.filter { $0.key.appIdentifier == pinned.identifier }.count == 1)
+    #expect(runtime.requests.filter { $0.key.appIdentifier == pinned.id }.count == 1)
     #expect(settings.getDeviceRouting(for: pinned.identifier) == "A")
     #expect(settings.isFollowingDefault(for: application.identifier))
     #expect(controller.captureIntent == session && !controller.knownPermissionDenied)

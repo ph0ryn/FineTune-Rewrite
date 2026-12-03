@@ -124,23 +124,44 @@ public final class AudioController: AudioCommandHandling {
   }
 
   public func gain(for identifier: String) -> Float {
-    if let app = app(identifier) { return volumeState.getVolume(for: app.processID) }
+    if let app = liveApp(identifier) { return volumeState.getVolume(for: app.processID) }
     return settingsStore.getVolume(for: identifier) ?? settingsStore.appSettings.defaultNewAppVolume
   }
 
   public func isMuted(for identifier: String) -> Bool {
-    if let app = app(identifier) { return volumeState.getMute(for: app.processID) }
+    if let app = liveApp(identifier) { return volumeState.getMute(for: app.processID) }
     return settingsStore.getMute(for: identifier) ?? false
   }
 
   public func boost(for identifier: String) -> BoostLevel {
-    if let app = app(identifier) { return volumeState.getBoost(for: app.processID) }
+    if let app = liveApp(identifier) { return volumeState.getBoost(for: app.processID) }
     return settingsStore.getBoost(for: identifier) ?? .x1
   }
 
+  /// One live instance only. A no-longer-observed id cannot borrow another instance's state.
+  public func gain(forInstance id: String) -> Float {
+    guard let app = appByID(id) else { return gain(for: id) }
+    return volumeState.getVolume(for: app.processID)
+  }
+
+  public func isMuted(forInstance id: String) -> Bool {
+    guard let app = appByID(id) else { return isMuted(for: id) }
+    return volumeState.getMute(for: app.processID)
+  }
+
+  public func boost(forInstance id: String) -> BoostLevel {
+    guard let app = appByID(id) else { return boost(for: id) }
+    return volumeState.getBoost(for: app.processID)
+  }
+
   public func activeDeviceUIDs(for identifier: String) -> Set<String> {
+    guard let liveID = liveApp(identifier)?.id else { return [] }
+    return activeDeviceUIDs(forLiveID: liveID)
+  }
+
+  private func activeDeviceUIDs(forLiveID liveID: String) -> Set<String> {
     Set(
-      (active[identifier] ?? [:]).compactMap { uid, key in
+      (active[liveID] ?? [:]).compactMap { uid, key in
         guard let observation = routeObservations[key], observation.failure == nil,
           observation.phase == .committed || observation.phase == .firstApplied
         else { return nil }
@@ -155,8 +176,9 @@ public final class AudioController: AudioCommandHandling {
         kind: .unavailable, stage: "applications", message: failure)
       return
     }
-    guard Set(values.map(\.identifier)).count == values.count,
-      values.allSatisfy({ !$0.identifier.isEmpty && $0.processID > 0 })
+    guard Set(values.map(\.id)).count == values.count,
+      Set(values.map(\.processID)).count == values.count,
+      values.allSatisfy({ !$0.id.isEmpty && !$0.identifier.isEmpty && $0.processID > 0 })
     else {
       applicationObservationFailure = AudioRouteFailure(
         kind: .unsupported, stage: "applications",
@@ -168,18 +190,15 @@ public final class AudioController: AudioCommandHandling {
     hasApplications = true
     applicationObservationFailure = nil
     volumeState.cleanup(keeping: Set(values.map(\.processID)))
-    for value in values {
-      if !previous.contains(where: {
-        $0.identifier == value.identifier && $0.processID == value.processID
-          && $0.processRevision == value.processRevision
-      }) {
-        volumeState.removeVolume(for: value.processID)
-        restore(value)
-      }
+    // A surviving live instance keeps its independent runtime state even when its process
+    // revision changes (for example a helper process joins); reloading saved prefs here would
+    // let another instance's last write clobber this instance's unsaved live gain or mute.
+    for value in values where !previous.contains(where: { $0.id == value.id }) {
+      volumeState.removeVolume(for: value.processID)
+      restore(value)
     }
-    for vanished in previous where !values.contains(where: { $0.identifier == vanished.identifier })
-    {
-      stopRoutes(for: vanished.identifier, cancelPending: false)
+    for vanished in previous where !values.contains(where: { $0.id == vanished.id }) {
+      stopRoutes(for: vanished.id, cancelPending: false)
     }
     reconcileAll()
   }
@@ -206,80 +225,98 @@ public final class AudioController: AudioCommandHandling {
     defaultOutputUID = defaultUID
     hasOutputs = true
     outputObservationFailure = nil
-    changed(applications.map(\.identifier))
+    changed(applications.map(\.id))
   }
 
   public func perform(_ command: AudioCommand) {
     commandFailure = nil
     do {
       switch command {
-      case .setGain(let identifier, let value):
-        try setGain(value, identifier: identifier, unmute: false)
-      case .editGain(let identifier, let value):
-        try setGain(value, identifier: identifier, unmute: true)
-      case .setMuted(let identifier, let muted): setMute(muted, identifier: identifier)
-      case .toggleMuted(let identifier): setMute(!isMuted(for: identifier), identifier: identifier)
-      case .setBoost(let identifier, let value):
-        if let app = app(identifier) {
-          volumeState.setBoost(for: app.processID, to: value, identifier: identifier)
-        } else {
-          settingsStore.setBoost(for: identifier, to: value)
-        }
-        changed([identifier])
-      case .setEQ(let identifier, let settings):
-        settingsStore.setEQSettings(settings, for: identifier)
-        changed([identifier])
-      case .followDefault(let identifier):
-        settingsStore.setFollowDefault(for: identifier)
-        changed([identifier], explicitRetry: true)
-      case .setRoute(let identifier, let mode, let uids):
-        settingsStore.setDeviceSelectionMode(for: identifier, to: mode)
-        settingsStore.setSelectedDeviceUIDs(for: identifier, to: uids)
+      case .setGain(let identifier, let value, let instanceID):
+        try setGain(value, identifier: identifier, instanceID: instanceID, unmute: false)
+      case .editGain(let identifier, let value, let instanceID):
+        try setGain(value, identifier: identifier, instanceID: instanceID, unmute: true)
+      case .setMuted(let identifier, let muted, let instanceID):
+        setMute(muted, identifier: identifier, instanceID: instanceID)
+      case .toggleMuted(let identifier, let instanceID):
+        setMute(
+          !(instanceID.map { isMuted(forInstance: $0) } ?? isMuted(for: identifier)),
+          identifier: identifier, instanceID: instanceID)
+      case .setBoost(let identifier, let value, let instanceID):
+        setBoost(value, identifier: identifier, instanceID: instanceID)
+      case .setEQ(let identifier, let settings, let instanceID):
+        guard let persistenceID = persistenceID(identifier, instanceID: instanceID) else { return }
+        settingsStore.setEQSettings(settings, for: persistenceID)
+        changed(apps(sharing: persistenceID).map(\.id))
+      case .followDefault(let identifier, let instanceID):
+        guard let persistenceID = persistenceID(identifier, instanceID: instanceID) else { return }
+        settingsStore.setFollowDefault(for: persistenceID)
+        changed(apps(sharing: persistenceID).map(\.id), explicitRetry: true)
+      case .setRoute(let identifier, let mode, let uids, let instanceID):
+        guard let persistenceID = persistenceID(identifier, instanceID: instanceID) else { return }
+        settingsStore.setDeviceSelectionMode(for: persistenceID, to: mode)
+        settingsStore.setSelectedDeviceUIDs(for: persistenceID, to: uids)
         if let first = orderedUIDs(uids).first {
-          settingsStore.setDeviceRouting(for: identifier, deviceUID: first)
+          settingsStore.setDeviceRouting(for: persistenceID, deviceUID: first)
         } else {
-          settingsStore.setFollowDefault(for: identifier)
+          settingsStore.setFollowDefault(for: persistenceID)
         }
-        if let app = app(identifier) { restore(app) }
-        changed([identifier], explicitRetry: true)
-      case .setPinned(let identifier, let pinned):
-        let current = app(identifier)
+        let matching = apps(sharing: persistenceID)
+        for app in matching { restore(app) }
+        changed(matching.map(\.id), explicitRetry: true)
+      case .setPinned(let identifier, let pinned, let instanceID):
+        guard let persistenceID = persistenceID(identifier, instanceID: instanceID) else { return }
+        let current = instanceID.flatMap { appByID($0) } ?? liveApp(identifier)
         try settingsStore.setAppPinned(
-          identifier, pinned: pinned, displayName: current?.displayName, bundleID: current?.bundleID
-        )
-      case .setIgnored(let identifier, let ignored):
-        let current = app(identifier)
-        try settingsStore.setAppIgnored(
-          identifier, ignored: ignored, displayName: current?.displayName,
+          persistenceID, pinned: pinned, displayName: current?.displayName,
           bundleID: current?.bundleID)
-        if let current {
-          volumeState.removeVolume(for: current.processID)
-          restore(current)
+      case .setIgnored(let identifier, let ignored, let instanceID):
+        guard let persistenceID = persistenceID(identifier, instanceID: instanceID) else { return }
+        let current = instanceID.flatMap { appByID($0) } ?? liveApp(identifier)
+        try settingsStore.setAppIgnored(
+          persistenceID, ignored: ignored, displayName: current?.displayName,
+          bundleID: current?.bundleID)
+        let matching = apps(sharing: persistenceID)
+        for app in matching {
+          volumeState.removeVolume(for: app.processID)
+          restore(app)
         }
-        changed([identifier])
-      case .stepVolume(let identifier, let isUp, let shift):
+        changed(matching.map(\.id))
+      case .stepVolume(let identifier, let isUp, let shift, let instanceID):
         var planner = VolumeKeyPlanner()
         if let change = planner.plan(
           event: isUp ? .volumeUp(isRepeat: false) : .volumeDown(isRepeat: false), tier: .software,
-          currentGain: gain(for: identifier), currentMute: isMuted(for: identifier),
+          currentGain: instanceID.map { gain(forInstance: $0) } ?? gain(for: identifier),
+          currentMute: instanceID.map { isMuted(forInstance: $0) } ?? isMuted(for: identifier),
           step: settingsStore.appSettings.volumeHotkeyStep, nowNanoseconds: 0,
           stepMultiplier: shift ? 2 : 1)
         {
-          if let value = change.gain { try setGain(value, identifier: identifier, unmute: false) }
-          if let muted = change.mute { setMute(muted, identifier: identifier) }
+          if let value = change.gain {
+            try setGain(value, identifier: identifier, instanceID: instanceID, unmute: false)
+          }
+          if let muted = change.mute {
+            setMute(muted, identifier: identifier, instanceID: instanceID)
+          }
         }
-      case .stepSlider(let identifier, let delta):
-        guard app(identifier) != nil else { return }
+      case .stepSlider(let identifier, let delta, let instanceID):
+        // Active targets only: an inactive app keeps its saved gain.
+        guard isLiveTarget(identifier, instanceID: instanceID) else { return }
         guard delta.isFinite else { throw invalidCommand("The slider delta must be finite.") }
+        let current = instanceID.map { gain(forInstance: $0) } ?? gain(for: identifier)
         try setGain(
           VolumeMapping.sliderToGain(
-            max(0, min(1, VolumeMapping.gainToSlider(gain(for: identifier)) + Double(delta)))),
-          identifier: identifier, unmute: false)
-      case .setOutputDevice(let identifier, let uid):
-        guard app(identifier) != nil else { return }
-        perform(.setRoute(identifier: identifier, mode: .single, uids: [uid]))
+            max(0, min(1, VolumeMapping.gainToSlider(current) + Double(delta)))),
+          identifier: identifier, instanceID: instanceID, unmute: false)
+      case .setOutputDevice(let identifier, let uid, let instanceID):
+        // Active targets only: an inactive app keeps its saved route.
+        guard isLiveTarget(identifier, instanceID: instanceID) else { return }
+        perform(
+          .setRoute(
+            identifier: identifier, mode: .single, uids: [uid], instanceID: instanceID))
       case .resetGainAndMute(let identifier):
-        for id in identifier.map({ [$0] }) ?? applications.map(\.identifier) {
+        let targets =
+          identifier.map { [appByID($0)?.identifier ?? $0] } ?? applications.map(\.identifier)
+        for id in targets {
           try setGain(1, identifier: id, unmute: true)
         }
       case .resetAllSettings:
@@ -294,17 +331,17 @@ public final class AudioController: AudioCommandHandling {
         if oldWish != settings.explicitUserCaptureEnabled {
           if settings.explicitUserCaptureEnabled { resume() } else { suspend() }
         }
-        changed(applications.map(\.identifier))
+        changed(applications.map(\.id))
       case .setAutoEQSelection(let uid, let selection):
         settingsStore.setAutoEQSelection(for: uid, to: selection)
-        changed(applications.map(\.identifier))
+        changed(applications.map(\.id))
       case .setAutoEQPreampEnabled(let enabled):
         settingsStore.autoEQPreampEnabled = enabled
-        changed(applications.map(\.identifier))
+        changed(applications.map(\.id))
       case .setAutoEQFavorite(let profileID, let favorite):
         settingsStore.setAutoEQFavorite(profileID: profileID, favorite: favorite)
       case .profileAvailabilityChanged:
-        changed(applications.map(\.identifier))
+        changed(applications.map(\.id))
       case .requestCaptureStart:
         captureRetryRevision &+= 1
         captureRetryFailures.removeAll()
@@ -337,7 +374,7 @@ public final class AudioController: AudioCommandHandling {
           // A successful user selection is an explicit retry only for following apps.
           // The device policy supplies the approved UID before its OS observation arrives.
           changed(
-            applications.map(\.identifier).filter { settingsStore.isFollowingDefault(for: $0) },
+            applications.filter { settingsStore.isFollowingDefault(for: $0.identifier) }.map(\.id),
             explicitRetry: true)
         }
       }
@@ -347,8 +384,8 @@ public final class AudioController: AudioCommandHandling {
   /// Internal lifecycle stop, unlike the explicit user command, preserves the durable wish.
   public func suspend() {
     captureIntent = .none
-    for identifier in Set(applications.map(\.identifier)).union(owned.keys.map(\.appIdentifier)) {
-      stopRoutes(for: identifier)
+    for liveID in Set(applications.map(\.id)).union(owned.keys.map(\.appIdentifier)) {
+      stopRoutes(for: liveID)
     }
   }
 
@@ -381,8 +418,26 @@ public final class AudioController: AudioCommandHandling {
     }
   }
 
-  func app(_ identifier: String) -> AudioApplicationDescriptor? {
-    applications.first { $0.identifier == identifier }
+  func appByID(_ id: String) -> AudioApplicationDescriptor? {
+    applications.first { $0.id == id }
+  }
+  /// A caller addresses either one live process owner (`id`) or its durable identifier.
+  func liveApp(_ target: String) -> AudioApplicationDescriptor? {
+    appByID(target) ?? applications.first { $0.identifier == target }
+  }
+  func apps(sharing identifier: String) -> [AudioApplicationDescriptor] {
+    applications.filter { $0.identifier == identifier }
+  }
+  /// The saved-settings key for a command, or nil when an explicit instance is already gone.
+  /// A stale live id is a silent no-op: it must not write preferences under a dead identity.
+  func persistenceID(_ identifier: String, instanceID: String?) -> String? {
+    guard let instanceID else { return identifier }
+    return appByID(instanceID)?.identifier
+  }
+  /// Active-only commands ignore inactive targets, including an exited instance's stale id.
+  func isLiveTarget(_ identifier: String, instanceID: String?) -> Bool {
+    guard let instanceID else { return !apps(sharing: identifier).isEmpty }
+    return appByID(instanceID) != nil
   }
   func restore(_ app: AudioApplicationDescriptor) {
     volumeState.loadSavedVolume(for: app.processID, identifier: app.identifier)
@@ -391,31 +446,57 @@ public final class AudioController: AudioCommandHandling {
     volumeState.loadSavedDeviceSelectionMode(for: app.processID, identifier: app.identifier)
     volumeState.loadSavedSelectedDeviceUIDs(for: app.processID, identifier: app.identifier)
   }
-  func setGain(_ value: Float, identifier: String, unmute: Bool) throws {
+  func setGain(
+    _ value: Float, identifier: String, instanceID: String? = nil, unmute: Bool
+  ) throws {
     guard !identifier.isEmpty, value.isFinite, (0...1).contains(value) else {
       throw invalidCommand("App gain must be finite and within 0...1.")
     }
-    if let app = app(identifier) {
-      volumeState.setVolume(for: app.processID, to: value, identifier: identifier)
-    } else {
-      settingsStore.setVolume(for: identifier, to: value)
-    }
-    if unmute {
-      if let app = app(identifier) {
-        volumeState.setMute(for: app.processID, to: false, identifier: identifier)
-      } else {
-        settingsStore.setMute(for: identifier, to: false)
+    applyToLiveTargets(identifier, instanceID: instanceID) { app in
+      // The durable identifier keys the saved write so instances stay last-write-wins.
+      volumeState.setVolume(for: app.processID, to: value, identifier: app.identifier)
+      if unmute {
+        volumeState.setMute(for: app.processID, to: false, identifier: app.identifier)
       }
+    } saveInactive: {
+      settingsStore.setVolume(for: identifier, to: value)
+      if unmute { settingsStore.setMute(for: identifier, to: false) }
     }
-    changed([identifier])
   }
-  func setMute(_ value: Bool, identifier: String) {
-    if let app = app(identifier) {
-      volumeState.setMute(for: app.processID, to: value, identifier: identifier)
-    } else {
+  func setMute(_ value: Bool, identifier: String, instanceID: String? = nil) {
+    applyToLiveTargets(identifier, instanceID: instanceID) { app in
+      volumeState.setMute(for: app.processID, to: value, identifier: app.identifier)
+    } saveInactive: {
       settingsStore.setMute(for: identifier, to: value)
     }
-    changed([identifier])
+  }
+  func setBoost(_ value: BoostLevel, identifier: String, instanceID: String? = nil) {
+    applyToLiveTargets(identifier, instanceID: instanceID) { app in
+      volumeState.setBoost(for: app.processID, to: value, identifier: app.identifier)
+    } saveInactive: {
+      settingsStore.setBoost(for: identifier, to: value)
+    }
+  }
+  /// Live instances update in place; an inactive target only saves the wish. An exited explicit
+  /// instance is a no-op instead of a write under its dead identity.
+  func applyToLiveTargets(
+    _ identifier: String, instanceID: String?, update: (AudioApplicationDescriptor) -> Void,
+    saveInactive: () -> Void
+  ) {
+    if let instanceID {
+      guard let app = appByID(instanceID) else { return }
+      update(app)
+      changed([app.id])
+      return
+    }
+    let matching = apps(sharing: identifier)
+    if matching.isEmpty {
+      saveInactive()
+      changed([])
+      return
+    }
+    for app in matching { update(app) }
+    changed(matching.map(\.id))
   }
   func orderedUIDs(_ values: Set<String>) -> [String] {
     let priority = settingsStore.devicePriorityOrder

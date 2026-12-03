@@ -1,23 +1,26 @@
 import FineTuneDomain
 
 /// Normalized user operations. Applying these to desired/store state is synchronous.
+/// `instanceID` addresses one live process owner; nil addresses the durable identifier, fanning
+/// out across every live instance of that app and saving preferences for inactive targets.
 public enum AudioCommand: Equatable, Sendable {
-  case setGain(identifier: String, gain: Float)
+  case setGain(identifier: String, gain: Float, instanceID: String? = nil)
   /// A UI slider edit also unmutes, without changing the independent boost.
-  case editGain(identifier: String, gain: Float)
-  case setMuted(identifier: String, muted: Bool)
-  case toggleMuted(identifier: String)
-  case setBoost(identifier: String, boost: BoostLevel)
-  case setEQ(identifier: String, settings: EQSettings)
-  case followDefault(identifier: String)
-  case setRoute(identifier: String, mode: DeviceSelectionMode, uids: Set<String>)
-  case setPinned(identifier: String, pinned: Bool)
-  case setIgnored(identifier: String, ignored: Bool)
-  case stepVolume(identifier: String, isUp: Bool, shift: Bool)
+  case editGain(identifier: String, gain: Float, instanceID: String? = nil)
+  case setMuted(identifier: String, muted: Bool, instanceID: String? = nil)
+  case toggleMuted(identifier: String, instanceID: String? = nil)
+  case setBoost(identifier: String, boost: BoostLevel, instanceID: String? = nil)
+  case setEQ(identifier: String, settings: EQSettings, instanceID: String? = nil)
+  case followDefault(identifier: String, instanceID: String? = nil)
+  case setRoute(
+    identifier: String, mode: DeviceSelectionMode, uids: Set<String>, instanceID: String? = nil)
+  case setPinned(identifier: String, pinned: Bool, instanceID: String? = nil)
+  case setIgnored(identifier: String, ignored: Bool, instanceID: String? = nil)
+  case stepVolume(identifier: String, isUp: Bool, shift: Bool, instanceID: String? = nil)
   /// URL-only slider delta. Active targets only; mute is unchanged.
-  case stepSlider(identifier: String, delta: Float)
+  case stepSlider(identifier: String, delta: Float, instanceID: String? = nil)
   /// URL-only single-output selection. Inactive targets are unchanged.
-  case setOutputDevice(identifier: String, uid: String)
+  case setOutputDevice(identifier: String, uid: String, instanceID: String? = nil)
   /// nil resets all active targets; an explicit identity also saves inactive preferences.
   case resetGainAndMute(identifier: String?)
   /// Only the confirmed reset UI dispatches this destructive preference operation.
