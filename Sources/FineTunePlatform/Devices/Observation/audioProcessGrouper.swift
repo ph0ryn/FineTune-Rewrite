@@ -59,37 +59,32 @@ struct AudioProcessGrouper {
         info = app
         // The owner is the identity. If AppKit has no bundle ID for it, helpers must not supply
         // their own: that would change persistenceIdentifier between two helpers of one app.
-        bundleID = app.bundleID
+        bundleID = Self.nonEmpty(app.bundleID)
       case .standalone:
         // Idle background daemons/helpers without an owning .app are never prewarmed.
         guard process.isRunning else { continue }
         info = applications[process.pid]
-        bundleID = info?.bundleID ?? process.bundleID
+        // An empty bundle ID from either source means "no bundle ID", not a distinct identity.
+        bundleID = Self.nonEmpty(info?.bundleID) ?? Self.nonEmpty(process.bundleID)
       }
       let pid = if let info, info.isApplication { info.pid } else { process.pid }
-      if bundleID?.isEmpty == true {
-        if process.isRunning {
-          throw AudioObservationFailure(
-            message: "An audio process returned an empty bundle identifier.")
-        }
-        continue
-      }
       if !process.isRunning && bundleID == nil { continue }
       // The owner, not the first enumerated helper, supplies the display name. Without this,
       // helper ordering could change the saved identifier and process revision of one app.
-      let ownerName: String? = {
-        switch owner {
-        case .app(let app):
-          return app.name ?? (try? metadata.processName(for: app.pid)) ?? "Process \(app.pid)"
-        case .standalone:
-          return applications[process.pid]?.name
-        case .excluded:
-          return nil
-        }
-      }()
-      let name =
-        try ownerName ?? metadata.processName(for: process.pid)
-        ?? bundleID?.components(separatedBy: ".").last
+      let name: String?
+      switch owner {
+      case .app(let app):
+        name =
+          Self.nonEmpty(app.name) ?? Self.nonEmpty(try? metadata.processName(for: app.pid))
+          ?? "Process \(app.pid)"
+      case .standalone:
+        name =
+          try Self.nonEmpty(applications[process.pid]?.name)
+          ?? Self.nonEmpty(metadata.processName(for: process.pid))
+          ?? Self.nonEmpty(bundleID?.components(separatedBy: ".").last)
+      case .excluded:
+        name = nil
+      }
       guard let name, !name.isEmpty else {
         if process.isRunning {
           throw AudioObservationFailure(
@@ -132,6 +127,11 @@ struct AudioProcessGrouper {
       guard !runningIDs.contains(identifier) else { return false }
       return seenIdleIDs.insert(identifier).inserted
     }
+  }
+
+  private static func nonEmpty(_ value: String?) -> String? {
+    guard let value, !value.isEmpty else { return nil }
+    return value
   }
 
   private func resolve(

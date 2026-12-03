@@ -1,5 +1,6 @@
 import AppKit
 import AudioToolbox
+import Darwin
 import Testing
 
 @testable import FineTunePlatform
@@ -472,6 +473,123 @@ struct AudioProcessGroupingTests {
       source.monitor.observation.presentApps.map(\.persistenceIdentifier) == [
         "com.google.Chrome"
       ])
+  }
+
+  @Test("A running bare executable with an empty bundle ID keeps its full executable name")
+  func runningBareExecutableWithEmptyBundleID() throws {
+    let source = ProcessObservationFixture()
+    source.metadata.apps = []
+    // Longer than the 15-byte `p_comm` truncation, so a truncated name would fail here.
+    source.metadata.names = [200: "AVeryLongExecutableName"]
+    source.inventory.processes = [observationProcess(40, pid: 200, bundle: "")]
+
+    source.monitor.refresh()
+
+    #expect(source.monitor.observation.health == .healthy)
+    let app = try #require(source.monitor.activeApps.only)
+    #expect(app.id == 200)
+    #expect(app.name == "AVeryLongExecutableName")
+    #expect(app.bundleID == nil)
+    #expect(app.persistenceIdentifier == "name:AVeryLongExecutableName")
+    #expect(app.instanceIdentifier == "name:AVeryLongExecutableName#200")
+    #expect(
+      try source.monitor.resolveApp(
+        identifier: app.instanceIdentifier, processRevision: app.processRevision
+      ).id == 200)
+  }
+
+  @Test("Two live instances sharing one saved identity stay distinct and resolve unambiguously")
+  func twoLiveInstancesShareSavedIdentityButResolveByInstance() throws {
+    let source = ProcessObservationFixture()
+    source.metadata.apps = []
+    source.metadata.names = [300: "Player", 301: "Player"]
+    source.inventory.processes = [
+      observationProcess(30, pid: 300, bundle: ""),
+      observationProcess(31, pid: 301, bundle: ""),
+    ]
+
+    source.monitor.refresh()
+
+    #expect(source.monitor.observation.health == .healthy)
+    #expect(source.monitor.activeApps.map(\.id) == [300, 301])
+    #expect(Set(source.monitor.activeApps.map(\.persistenceIdentifier)) == ["name:Player"])
+    #expect(
+      Set(source.monitor.activeApps.map(\.instanceIdentifier)) == [
+        "name:Player#300", "name:Player#301",
+      ])
+    for app in source.monitor.activeApps {
+      #expect(
+        try source.monitor.resolveApp(
+          identifier: app.instanceIdentifier, processRevision: app.processRevision
+        ).id == app.id)
+    }
+    // The shared saved identity is ambiguous, so it never selects one instance.
+    #expect(throws: AudioAppObservationResolutionError.unavailable("name:Player")) {
+      try source.monitor.resolveApp(
+        identifier: "name:Player",
+        processRevision: source.monitor.activeApps[0].processRevision)
+    }
+  }
+
+  @Test("Helpers of an empty-bundle-ID .app owner keep the owner's identity")
+  func helpersOfEmptyBundleOwnerKeepOwnerIdentity() throws {
+    let source = ProcessObservationFixture()
+    source.metadata.apps = [observationApp(pid: 100, bundle: "")]
+    source.metadata.responsibility = [200: 100, 201: 100]
+    source.inventory.processes = [
+      observationProcess(41, pid: 200, bundle: "Com.HelperA"),
+      observationProcess(42, pid: 201, bundle: "Com.HelperB"),
+    ]
+
+    source.monitor.refresh()
+
+    #expect(source.monitor.observation.health == .healthy)
+    let app = try #require(source.monitor.activeApps.only)
+    #expect(app.id == 100)
+    #expect(app.name == "Player")
+    #expect(app.bundleID == nil)
+    #expect(app.persistenceIdentifier == "name:Player")
+    #expect(app.instanceIdentifier == "name:Player#100")
+    #expect(app.isHelperBacked)
+    #expect(app.processObjectIDs == [41, 42])
+  }
+
+  @Test("A running bare process with no resolvable name still fails closed")
+  func namelessRunningBareProcessFailsClosed() throws {
+    let source = ProcessObservationFixture()
+    source.monitor.refresh()
+    let previous = try #require(source.monitor.activeApps.only)
+    source.metadata.apps = []
+    source.metadata.names = [:]
+    source.inventory.processes = [observationProcess(50, pid: 500, bundle: "")]
+
+    source.monitor.refresh()
+
+    #expect(source.monitor.lastError != nil)
+    #expect(source.monitor.activeApps.map(\.id) == [previous.id])
+    #expect(
+      source.monitor.observation.health
+        == .failed("Cannot resolve audio process metadata for PID 500."))
+  }
+
+  @Test("An idle process with an empty bundle ID is still skipped without failing")
+  func idleEmptyBundleProcessIsSkipped() throws {
+    let source = ProcessObservationFixture()
+    source.metadata.apps = [observationApp(pid: 100, name: "Idle Player", bundle: "")]
+    source.inventory.processes = [observationProcess(60, pid: 100, running: false)]
+
+    source.monitor.refresh()
+
+    #expect(source.monitor.observation.health == .healthy)
+    #expect(source.monitor.observation.presentApps.isEmpty)
+  }
+
+  @Test("ProcessNameLookup returns the basename of the current process executable")
+  func processNameLookupMatchesCurrentExecutable() throws {
+    let name = try #require(ProcessNameLookup.name(for: getpid()))
+    #expect(!name.isEmpty)
+    let executable = try #require(Bundle.main.executableURL)
+    #expect(name == executable.lastPathComponent)
   }
 }
 

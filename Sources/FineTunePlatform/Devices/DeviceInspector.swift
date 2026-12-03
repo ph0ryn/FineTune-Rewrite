@@ -172,17 +172,14 @@ extension AudioDeviceID {
 }
 
 public enum ProcessNameLookup {
+  /// The executable basename, not the 15-byte `kp_proc.p_comm` truncation, so long names stay whole.
   public static func name(for pid: pid_t) -> String? {
     guard pid > 0 else { return nil }
-    var process = kinfo_proc()
-    var size = MemoryLayout<kinfo_proc>.size
-    var selector: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
-    guard sysctl(&selector, UInt32(selector.count), &process, &size, nil, 0) == 0, size > 0 else {
-      return nil
-    }
-    let name = withUnsafePointer(to: &process.kp_proc.p_comm) {
-      String(cString: UnsafeRawPointer($0).assumingMemoryBound(to: CChar.self))
-    }
+    var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
+    guard proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 else { return nil }
+    let path = String(
+      decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+    let name = (path as NSString).lastPathComponent
     return name.isEmpty ? nil : name
   }
 }
