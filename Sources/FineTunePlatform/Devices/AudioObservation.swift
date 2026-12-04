@@ -213,13 +213,8 @@ public final class AudioProcessMonitor: AudioProcessObservationProviding {
   public func refresh() {
     let currentGeneration = generation
     do {
-      let raw = try inventory.readProcesses()
-      let grouped = try AudioProcessGrouper().group(
-        raw, metadata: metadata, currentPID: currentPID())
-      var nextProjection = projection
-      let present = nextProjection.project(grouped, previous: observation.presentApps)
-      let active = present.filter(\.isRunning)
-      if running {
+      var raw = try inventory.readProcesses()
+      while running {
         var targets: Set<AudioObservationTarget> = [
           .init(object: .system, selector: kAudioHardwarePropertyProcessObjectList)
         ]
@@ -227,11 +222,20 @@ public final class AudioProcessMonitor: AudioProcessObservationProviding {
           targets.insert(
             .init(object: row.objectID, selector: kAudioProcessPropertyIsRunningOutput))
         }
+        let addedTargets = !targets.isSubset(of: subscriptions.registeredTargets)
         try subscriptions.sync(targets) { [weak self] in
           guard let self, self.running, self.generation == currentGeneration else { return }
           self.refresh()
         }
+        guard addedTargets else { break }
+        // Output can start before its listener is installed. Re-read with the listeners in place.
+        raw = try inventory.readProcesses()
       }
+      let grouped = try AudioProcessGrouper().group(
+        raw, metadata: metadata, currentPID: currentPID())
+      var nextProjection = projection
+      let present = nextProjection.project(grouped, previous: observation.presentApps)
+      let active = present.filter(\.isRunning)
       projection = nextProjection
       let activeChanged = !sameProcessObservation(activeApps, active)
       let presentChanged = !sameProcessObservation(observation.presentApps, present)

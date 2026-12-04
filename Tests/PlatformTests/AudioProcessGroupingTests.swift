@@ -360,6 +360,27 @@ struct AudioProcessGroupingTests {
     source.monitor.stop()
   }
 
+  @Test("Output starting before listener registration is published without waiting for a poll")
+  func publishesOutputStartedBeforeListenerRegistration() throws {
+    let source = ProcessObservationFixture()
+    source.inventory.processes = []
+    source.monitor.start()
+    let listListener = try #require(
+      source.observer.registrations.firstIndex {
+        $0.selector == kAudioHardwarePropertyProcessObjectList
+      })
+
+    source.inventory.processes = [observationProcess(10, pid: 100, running: false)]
+    source.inventory.afterRead = { [weak inventory = source.inventory] in
+      inventory?.processes = [observationProcess(10, pid: 100)]
+    }
+    source.observer.callbacks[listListener]()
+
+    #expect(source.monitor.activeApps.map(\.id) == [100])
+    source.clock.fire()
+    #expect(source.monitor.activeApps.map(\.id) == [100])
+  }
+
   @Test("Deinitialization owns listener and timer cancellation without a self-retaining callback")
   func deinitializationCancels() {
     let reader = ObservationTestProcessReader()
@@ -395,8 +416,9 @@ struct AudioProcessGroupingTests {
       !source.observer.registrations.contains {
         $0.selector == kAudioProcessPropertyIsRunning
       })
+    let readsBeforePoll = source.inventory.reads
     source.clock.fire()
-    #expect(source.inventory.reads == 2)
+    #expect(source.inventory.reads == readsBeforePoll + 1)
     let callbacks = source.observer.callbacks
     let lateTick = source.clock.tick
     source.monitor.stop()
@@ -501,10 +523,13 @@ final class ObservationTestProcessReader: AudioProcessInventoryReading {
   var processes = [observationProcess(10, pid: 100)]
   var failure: (any Error)?
   var reads = 0
+  var afterRead: (() -> Void)?
   func readProcesses() throws -> [AudioProcessRecord] {
     reads += 1
     if let failure { throw failure }
-    return processes
+    let snapshot = processes
+    afterRead?()
+    return snapshot
   }
 }
 
