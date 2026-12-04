@@ -233,7 +233,8 @@ extension AudioController {
         handle.onObservation = { [weak self] observation in self?.receive(observation) }
         try current(identifier, generation: generation)
       }
-      if !previous.isEmpty {
+      // A binding-invalidated owner is already retiring and provides no playback to preserve.
+      if previous.contains(where: { routeObservations[$0.key]?.failure?.kind != .bindingChanged }) {
         for record in candidates {
           let receipt = try await record.handle.startMuted(state: makeState(record))
           receive(receipt)
@@ -244,10 +245,10 @@ extension AudioController {
           try await waitUntilArmed(record.key)
           try current(identifier, generation: generation)
         }
-        for record in previous {
-          operationSessionID = record.sessionID
-          try await retire(record)
-        }
+      }
+      for record in previous {
+        operationSessionID = record.sessionID
+        try await retire(record)
       }
       for task in previousRetirements.values { try await task.value }
       operationSessionID = plan.sessionID
@@ -490,6 +491,11 @@ extension AudioController {
           phase != .retiring, phase != .retired, retirementTasks[incoming.key] == nil,
           captureIntent != .none
         {
+          if incoming.failure?.kind == .bindingChanged {
+            // An invalidated route cannot render, but its tap can still mute the source.
+            record.cancel()
+            scheduleRetirement(record)
+          }
           reconcile(record.key.appIdentifier, force: true)
         }
       }

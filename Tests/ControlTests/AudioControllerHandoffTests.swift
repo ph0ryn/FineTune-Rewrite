@@ -440,6 +440,44 @@ struct AudioControllerHandoffTests {
     #expect(current.retired && !settings.appSettings.explicitUserCaptureEnabled)
   }
 
+  @Test("An invalidated route releases IO without waiting for an idle replacement to arm")
+  func invalidatedRouteRecoversAcrossPlaybackPause() async throws {
+    let (controller, _, runtime) = makeController()
+    controller.observeOutputs([a], defaultUID: "A")
+    controller.observeApplications([application])
+    controller.perform(.requestCaptureStart)
+    await controller.waitForCurrentWork()
+    let old = try #require(runtime.handle("A"))
+
+    let idle = AudioApplicationDescriptor(
+      identifier: application.identifier, processID: application.processID,
+      processRevision: application.processRevision, displayName: application.displayName,
+      bundleID: application.bundleID, isRunning: false)
+    controller.observeApplications([idle])
+    runtime.holdArmed = ["A"]
+    runtime.holdRetirement = ["A"]
+    let failure = AudioRouteFailure(
+      kind: .bindingChanged, stage: "certifyFormat", code: -5101, message: "Old binding changed")
+    old.rendering = false
+    old.onObservation?(AudioRouteObservation(key: old.key, phase: .failed, failure: failure))
+
+    try await runtime.wait("retire:A")
+    try await runtime.wait("prepare:A:2")
+    let replacement = try #require(runtime.handle("A"))
+    #expect(!old.ioRunning && replacement.commits.isEmpty)
+    #expect(controller.lastFailure == failure)
+
+    controller.observeApplications([application])
+    old.finishRetirement(failure: failure)
+    runtime.holdRetirement = []
+    await controller.waitForCurrentWork()
+
+    #expect(replacement.rendering && old.retired)
+    #expect(replacement.commits.last?.effectiveGain == a.processingGain)
+    #expect(controller.lastFailure == nil)
+    await controller.shutdown()
+  }
+
   @Test(
     "A binding failure remains diagnostic history, not a failure of successful old-route retirement",
     arguments: [false, true], [false, true])
@@ -462,6 +500,7 @@ struct AudioControllerHandoffTests {
         .setRoute(identifier: application.identifier, mode: .single, uids: [target]))
     }
     try await runtime.wait("retire:A")
+    try await runtime.wait("prepare:\(target):2")
     let replacement = try #require(runtime.handle(target))
     #expect(replacement.key != old.key)
     if pending {
