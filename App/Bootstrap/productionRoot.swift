@@ -547,9 +547,10 @@ final class ProductionRoot {
 
   private var mixerActions: MixerActions {
     MixerActions(
-      app: graph.bindings.appActions(activate: { [unowned self] identifier in
+      app: graph.bindings.appActions(activate: { [unowned self] rowID in
         guard processes.observation.health == .healthy,
-          let app = processes.activeApps.first(where: { $0.persistenceIdentifier == identifier }),
+          // One live instance only: sibling instances share the saved identifier below.
+          let app = processes.activeApps.first(where: { $0.instanceIdentifier == rowID }),
           let running = NSRunningApplication(processIdentifier: app.id)
         else { return }
         let applicationName = app.name

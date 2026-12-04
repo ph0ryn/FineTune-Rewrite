@@ -493,7 +493,7 @@ struct AudioControllerHandoffTests {
 
     #expect(runtime.requests.count == 2)
     #expect(controller.captureRetryFailure == nil)
-    #expect(controller.routeFailures[application.identifier] == nil)
+    #expect(controller.routeFailures[application.id] == nil)
 
     runtime.prepareFailure = nil
 
@@ -507,7 +507,7 @@ struct AudioControllerHandoffTests {
     #expect(recovered.rendering && !recovered.retired)
     #expect(controller.activeDeviceUIDs(for: application.identifier) == ["A"])
     #expect(controller.captureRetryFailure == nil)
-    #expect(controller.routeFailures[application.identifier] == nil)
+    #expect(controller.routeFailures[application.id] == nil)
     #expect(controller.lastFailure == nil)
     await controller.shutdown()
   }

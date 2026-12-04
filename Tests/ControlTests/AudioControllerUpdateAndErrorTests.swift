@@ -77,7 +77,7 @@ struct AudioControllerUpdateAndErrorTests {
     controller.perform(.requestCaptureStart)
     await controller.waitForCurrentWork()
     let failed = try #require(
-      runtime.handles.first { $0.key.appIdentifier == silentApplication.identifier })
+      runtime.handles.first { $0.key.appIdentifier == silentApplication.id })
     #expect(settings.isFollowingDefault(for: application.identifier))
     #expect(settings.isFollowingDefault(for: silentApplication.identifier))
     #expect(failed.rendering && runtime.requests.count == 2)
@@ -103,7 +103,7 @@ struct AudioControllerUpdateAndErrorTests {
     runtime.holdRetirement = ["B"]
     controller.perform(
       .setRoute(identifier: silentApplication.identifier, mode: .single, uids: ["C"]))
-    try await runtime.wait("retire:\(silentApplication.identifier):B")
+    try await runtime.wait("retire:\(silentApplication.id):B")
     #expect(!failed.retired && runtime.handle("C")?.commits.isEmpty == true)
     #expect(controller.lastFailure == failure)
     runtime.releaseUpdates("B")
@@ -291,14 +291,16 @@ struct AudioControllerUpdateAndErrorTests {
     retained.rendering = false
     retained.onObservation?(
       AudioRouteObservation(key: retained.key, phase: .failed, failure: failure))
-    #expect(controller.routeFailures["unit.player"] == failure && controller.lastFailure == failure)
+    #expect(
+      controller.routeFailures[application.id] == failure && controller.lastFailure == failure)
 
     runtime.releaseOperation("B")
     await controller.waitForCurrentWork()
     #expect(healthy.rendering && !healthy.retired && healthy.retirementAttempts == 0)
     #expect(!retained.rendering && !retained.retired && retained.retirementAttempts == 0)
     #expect(controller.activeDeviceUIDs(for: application.identifier) == ["B"])
-    #expect(controller.routeFailures["unit.player"] == failure && controller.lastFailure == failure)
+    #expect(
+      controller.routeFailures[application.id] == failure && controller.lastFailure == failure)
 
     runtime.holdArmed = ["A"]
     controller.perform(
@@ -306,14 +308,14 @@ struct AudioControllerUpdateAndErrorTests {
     try await runtime.wait("started:A")
     let recovered = try #require(runtime.handle("A"))
     #expect(recovered !== retained && recovered.commits.isEmpty)
-    #expect(controller.routeFailures["unit.player"] == failure)
+    #expect(controller.routeFailures[application.id] == failure)
 
     recovered.arm()
     await controller.waitForCurrentWork()
     #expect(controller.activeDeviceUIDs(for: application.identifier) == ["A", "B"])
     #expect(recovered.rendering && retained.retired && runtime.requests.count == 3)
     #expect(runtime.handle("B") === healthy && healthy.rendering)
-    #expect(controller.routeFailures["unit.player"] == nil && controller.lastFailure == nil)
+    #expect(controller.routeFailures[application.id] == nil && controller.lastFailure == nil)
     await controller.shutdown()
     #expect(recovered.retired && healthy.retired)
   }

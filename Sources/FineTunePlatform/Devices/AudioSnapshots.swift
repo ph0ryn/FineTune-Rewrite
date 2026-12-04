@@ -63,6 +63,10 @@ public struct AudioApp: Identifiable, Hashable {
 
   public var persistenceIdentifier: String { bundleID ?? "name:\(name)" }
 
+  /// Live process-owner identity, unique per running instance even when multiple instances
+  /// share one `persistenceIdentifier`.
+  public var instanceIdentifier: String { "\(persistenceIdentifier)#\(id)" }
+
   public static func == (lhs: AudioApp, rhs: AudioApp) -> Bool { lhs.id == rhs.id }
 
   public func hash(into hasher: inout Hasher) { hasher.combine(id) }

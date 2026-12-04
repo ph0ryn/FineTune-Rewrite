@@ -165,25 +165,25 @@ struct UpstreamNavigationCompatibilityTests {
     let d1 = makeCompatDevice(id: 1, uid: "dev-1", name: "Built-in")
     let d2 = makeCompatDevice(id: 2, uid: "dev-2", name: "USB DAC")
     model.syncOrder(
-      activeDevices: [d1, d2], appPersistenceIDs: ["app-1", "app-2"], isEditingPriority: false)
+      activeDevices: [d1, d2], appRowIDs: ["app-1", "app-2"], isEditingPriority: false)
 
     #expect(
       model.orderedRowIDs == [
         .device(uid: "dev-1"),
         .device(uid: "dev-2"),
-        .app(persistenceID: "app-1"),
-        .app(persistenceID: "app-2"),
+        .app(rowID: "app-1"),
+        .app(rowID: "app-2"),
       ])
     #expect(model.defaultFocus(defaultOutputUID: "dev-2") == .device(uid: "dev-2"))
     #expect(model.defaultFocus(defaultOutputUID: "missing") == .device(uid: "dev-1"))
 
     #expect(model.next(after: nil) == .device(uid: "dev-1"))
-    #expect(model.next(after: .device(uid: "dev-2")) == .app(persistenceID: "app-1"))
-    #expect(model.next(after: .app(persistenceID: "app-2")) == nil)
+    #expect(model.next(after: .device(uid: "dev-2")) == .app(rowID: "app-1"))
+    #expect(model.next(after: .app(rowID: "app-2")) == nil)
     #expect(model.previous(before: .device(uid: "dev-1")) == nil)
-    #expect(model.previous(before: .app(persistenceID: "app-1")) == .device(uid: "dev-2"))
+    #expect(model.previous(before: .app(rowID: "app-1")) == .device(uid: "dev-2"))
 
-    model.syncOrder(activeDevices: [d1, d2], appPersistenceIDs: ["app-1"], isEditingPriority: true)
+    model.syncOrder(activeDevices: [d1, d2], appRowIDs: ["app-1"], isEditingPriority: true)
     #expect(model.orderedRowIDs.isEmpty)
   }
 

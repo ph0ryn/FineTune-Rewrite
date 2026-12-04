@@ -7,6 +7,8 @@ private let routeRebuildDiagnosticsEnabled =
   ProcessInfo.processInfo.environment["FINETUNE_AUDIO_DIAGNOSTICS"] == "1"
 
 extension AudioController {
+  // Route ownership, plans, generations, and failures are keyed by the live application `id`
+  // ("identifier#processID"), while persisted preferences stay keyed by `identifier`.
   func changed(_ identifiers: [String], explicitRetry: Bool = false) {
     revision &+= 1
     for identifier in Set(identifiers) {
@@ -25,36 +27,39 @@ extension AudioController {
 
   func reconcileAll(force: Bool = false, explicitRetry: Bool = false) {
     for application in applications {
-      reconcile(application.identifier, force: force, explicitRetry: explicitRetry)
+      reconcile(application.id, force: force, explicitRetry: explicitRetry)
     }
   }
 
+  /// `identifier` is a live application `id`; saved settings use its durable `identifier`.
   func reconcile(
     _ identifier: String, force: Bool = false, explicitRetry: Bool = false,
     retryPreparationOnBindingChange: Bool = true
   ) {
-    guard let application = app(identifier), !settingsStore.isIgnored(identifier),
+    guard let application = appByID(identifier),
+      !settingsStore.isIgnored(application.identifier),
       case .userInitiated(let sessionID) = captureIntent
     else {
       stopRoutes(for: identifier, cancelPending: false)
       return
     }
+    let persistenceID = application.identifier
     guard hasApplications, hasOutputs, applicationObservationFailure == nil,
       outputObservationFailure == nil, !knownPermissionDenied,
       captureRetryFailures[identifier] == nil
     else { return }
     let available = Dictionary(uniqueKeysWithValues: outputs.map { ($0.uid, $0) })
     let wanted: Set<String>
-    let followsDefault = settingsStore.isFollowingDefault(for: identifier)
+    let followsDefault = settingsStore.isFollowingDefault(for: persistenceID)
     if followsDefault {
       wanted = Set(defaultRoutingUID().map { [$0] } ?? [])
     } else {
       wanted =
-        settingsStore.getSelectedDeviceUIDs(for: identifier)
-        ?? Set(settingsStore.getDeviceRouting(for: identifier).map { [$0] } ?? [])
+        settingsStore.getSelectedDeviceUIDs(for: persistenceID)
+        ?? Set(settingsStore.getDeviceRouting(for: persistenceID).map { [$0] } ?? [])
     }
     var chosen = orderedUIDs(wanted).compactMap { available[$0] }
-    if settingsStore.getDeviceSelectionMode(for: identifier) != .multi {
+    if settingsStore.getDeviceSelectionMode(for: persistenceID) != .multi {
       chosen = Array(chosen.prefix(1))
     }
     if chosen.isEmpty, !followsDefault, let fallback = defaultOutputUID.flatMap({ available[$0] }) {
@@ -65,7 +70,7 @@ extension AudioController {
       if application.isRunning {
         routeFailures[identifier] = AudioRouteFailure(
           kind: .unavailable, stage: "outputs",
-          message: "No output is currently available for \(identifier).")
+          message: "No output is currently available for \(persistenceID).")
       }
       return
     }
@@ -170,7 +175,8 @@ extension AudioController {
   }
 
   func defaultPlanIsCurrent(_ identifier: String) -> Bool {
-    guard settingsStore.isFollowingDefault(for: identifier) else { return true }
+    guard let application = appByID(identifier) else { return false }
+    guard settingsStore.isFollowingDefault(for: application.identifier) else { return true }
     guard let plan = plans[identifier] else { return false }
     return plan.outputs.map(\.uid) == (defaultRoutingUID().map { [$0] } ?? [])
   }
@@ -315,8 +321,9 @@ extension AudioController {
 
   func current(_ identifier: String, generation: UInt64) throws {
     try Task.checkCancellation()
-    guard generations[identifier] == generation, captureIntent != .none,
-      app(identifier) != nil, !settingsStore.isIgnored(identifier), defaultPlanIsCurrent(identifier)
+    guard let application = appByID(identifier), generations[identifier] == generation,
+      captureIntent != .none, !settingsStore.isIgnored(application.identifier),
+      defaultPlanIsCurrent(identifier)
     else { throw CancellationError() }
   }
 
@@ -333,11 +340,12 @@ extension AudioController {
   func shouldPrewarm(
     identifier: String, followsDefault: Bool, outputs: [AudioOutputDescriptor]
   ) -> Bool {
+    guard let application = appByID(identifier) else { return false }
     if !followsDefault { return true }
     if isMuted(for: identifier) || gain(for: identifier) != 1 || boost(for: identifier) != .x1 {
       return true
     }
-    let eq = settingsStore.getEQSettings(for: identifier)
+    let eq = settingsStore.getEQSettings(for: application.identifier)
     if eq.isEnabled && !eq.isFlat { return true }
     let settings = settingsStore.appSettings
     if settings.loudnessCompensationEnabled || settings.loudnessEqualizationEnabled { return true }
@@ -352,6 +360,7 @@ extension AudioController {
 
   func makeState(identifier: String, output: AudioOutputDescriptor) throws -> AudioOutputState {
     let appGain = gain(for: identifier)
+    let persistenceID = appByID(identifier)?.identifier ?? identifier
     let profile: AutoEQProfile?
     if output.supportsAutoEQ, let selection = settingsStore.getAutoEQSelection(for: output.uid),
       selection.isEnabled
@@ -373,7 +382,7 @@ extension AudioController {
       effectiveGain: appGain * boost(for: identifier).rawValue * output.processingGain,
       isMuted: isMuted(for: identifier) || output.isMuted == true,
       processing: TapInitialState(
-        eqSettings: settingsStore.getEQSettings(for: identifier), autoEQProfile: profile,
+        eqSettings: settingsStore.getEQSettings(for: persistenceID), autoEQProfile: profile,
         autoEQPreampEnabled: settingsStore.autoEQPreampEnabled,
         // Unity is only an unused input while loudness is disabled, never an observed scalar.
         loudnessVolume: appGain * (output.volume ?? 1),

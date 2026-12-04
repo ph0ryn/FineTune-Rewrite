@@ -65,7 +65,16 @@ extension AudioProcessObservationProviding {
     guard observation.health == .healthy else {
       throw AudioAppObservationResolutionError.unavailable(identifier)
     }
-    let matches = observation.presentApps.filter { $0.persistenceIdentifier == identifier }
+    var matches = observation.presentApps.filter { $0.instanceIdentifier == identifier }
+    if matches.isEmpty {
+      // A saved identity is only a fallback while one live instance owns it. Two instances
+      // sharing one persistenceIdentifier must be resolved by their instanceIdentifier.
+      let saved = observation.presentApps.filter { $0.persistenceIdentifier == identifier }
+      guard saved.count <= 1 else {
+        throw AudioAppObservationResolutionError.unavailable(identifier)
+      }
+      matches = saved
+    }
     guard !matches.isEmpty else { throw AudioAppObservationResolutionError.unavailable(identifier) }
     guard processRevision > 0,
       let app = matches.first(where: { $0.processRevision == processRevision })

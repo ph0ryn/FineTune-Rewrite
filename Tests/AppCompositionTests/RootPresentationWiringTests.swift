@@ -131,6 +131,131 @@ struct RootPresentationWiringTests {
     #expect(count == 1)
   }
 
+  @Test("Two live instances of one executable keep distinct rows and one shared saved identity")
+  func liveInstancesSharePersistenceIdentity() async throws {
+    let fixture = try RootPresentationFixture()
+    defer { fixture.cleanUp() }
+    let identifier = "com.example.instanced"
+    fixture.processes.apps = [
+      fixture.app(id: 401, uid: identifier, name: "Player"),
+      fixture.app(id: 402, uid: identifier, name: "Player"),
+    ]
+    fixture.graph.engine.ingestObservations()
+    fixture.graph.controller.perform(.setPinned(identifier: identifier, pinned: true))
+    fixture.graph.controller.perform(.setGain(identifier: identifier, gain: 0.4))
+    let liveBaseline = fixture.hal.calls
+    let presentation = fixture.presentation()
+
+    let live = presentation.mixerSnapshot()
+    #expect(live.apps.map(\.id) == ["\(identifier)#401", "\(identifier)#402"])
+    #expect(Set(live.apps.map(\.persistenceIdentifier)) == [identifier])
+    #expect(live.apps.allSatisfy { $0.isActive && $0.isPinned && $0.gain == 0.4 })
+    await fixture.expectPassivePorts(halBaseline: liveBaseline)
+
+    // Both instances exit: the pinned metadata collapses into exactly one inactive row.
+    fixture.processes.apps = []
+    fixture.processes.revision += 1
+    fixture.graph.engine.ingestObservations()
+    let inactiveBaseline = fixture.hal.calls
+    let inactive = presentation.mixerSnapshot()
+    #expect(inactive.apps.map(\.id) == [identifier])
+    #expect(inactive.apps.first?.persistenceIdentifier == identifier)
+    #expect(inactive.apps.first?.isActive == false && inactive.apps.first?.isPinned == true)
+    await fixture.expectPassivePorts(halBaseline: inactiveBaseline)
+  }
+
+  @Test("Per-instance edits stay on their live row and an exited row never writes settings")
+  func instanceScopedEditsStayOnOneLiveRow() async throws {
+    let fixture = try RootPresentationFixture()
+    defer { fixture.cleanUp() }
+    let identifier = "com.example.instanced"
+    fixture.settings.setVolume(for: identifier, to: 0.6)
+    fixture.settings.setMute(for: identifier, to: false)
+    fixture.processes.apps = [
+      fixture.app(id: 401, uid: identifier, name: "Player"),
+      fixture.app(id: 402, uid: identifier, name: "Player"),
+    ]
+    fixture.graph.engine.ingestObservations()
+    let halBaseline = fixture.hal.calls
+    let presentation = fixture.presentation()
+    let actions = fixture.graph.bindings.appActions(activate: { _ in
+      Issue.record("An instance edit must not activate an application")
+    })
+
+    // A slider edit unmutes, so mute is the last intent applied to instance 1.
+    actions.setVolume("\(identifier)#401", 0.2)
+    actions.setMute("\(identifier)#401", true)
+    let edited = presentation.mixerSnapshot().apps
+    let first = try #require(edited.first { $0.id == "\(identifier)#401" })
+    let second = try #require(edited.first { $0.id == "\(identifier)#402" })
+    #expect(first.isMuted && first.gain == 0.2)
+    #expect(!second.isMuted && second.gain == 0.6)
+    // The durable preference follows the last live-instance write.
+    #expect(fixture.settings.getMute(for: identifier) == true)
+    #expect(fixture.settings.getVolume(for: identifier) == 0.2)
+
+    // A row that is neither live nor persisted is a stale instance, not a settings identity.
+    let stale = "\(identifier)#999"
+    actions.setMute(stale, true)
+    actions.setVolume(stale, 0.01)
+    actions.setBoost(stale, .x4)
+    #expect(fixture.settings.getMute(for: stale) == nil)
+    #expect(fixture.settings.getVolume(for: stale) == nil)
+    #expect(fixture.settings.getBoost(for: stale) == nil)
+    let unchanged = presentation.mixerSnapshot().apps
+    #expect(unchanged.first { $0.id == "\(identifier)#401" }?.gain == 0.2)
+    #expect(unchanged.first { $0.id == "\(identifier)#402" }?.gain == 0.6)
+    await fixture.expectPassivePorts(halBaseline: halBaseline)
+  }
+
+  @Test("Peak level and route status are scoped to one live instance row")
+  func routeTelemetryIsScopedPerInstance() async throws {
+    let runtime = RoutingProbeRuntime()
+    let fixture = try RootPresentationFixture(runtime: runtime)
+    defer { fixture.cleanUp() }
+    let identifier = "com.example.instanced"
+    fixture.processes.apps = [
+      fixture.app(id: 401, uid: identifier, name: "Player"),
+      fixture.app(id: 402, uid: identifier, name: "Player"),
+    ]
+    fixture.graph.engine.ingestObservations()
+    let controller = fixture.graph.controller
+    controller.observeOutputs(
+      [
+        AudioOutputDescriptor(
+          uid: "speaker", bindingRevision: 1, supportsAutoEQ: false, processingGain: 1,
+          volume: 0.5, isMuted: false)
+      ], defaultUID: "speaker")
+    controller.perform(.requestCaptureStart)
+    await controller.waitForCurrentWork()
+    let first = try #require(
+      runtime.handles.first { $0.key.appIdentifier == "\(identifier)#401" })
+    let second = try #require(
+      runtime.handles.first { $0.key.appIdentifier == "\(identifier)#402" })
+    #expect(first.key != second.key)
+    let presentation = fixture.presentation()
+
+    first.onObservation?(
+      AudioRouteObservation(key: first.key, phase: .firstApplied, peakLevel: 0.9))
+    second.onObservation?(
+      AudioRouteObservation(key: second.key, phase: .firstApplied, peakLevel: 0.1))
+    let measured = presentation.mixerSnapshot().apps
+    #expect(measured.first { $0.id == "\(identifier)#401" }?.peakLevel == 0.9)
+    #expect(measured.first { $0.id == "\(identifier)#402" }?.peakLevel == 0.1)
+
+    let failure = AudioRouteFailure(kind: .nativeFailure, stage: "commit", message: "Second row")
+    second.onObservation?(
+      AudioRouteObservation(key: second.key, phase: .failed, failure: failure))
+    let faulted = presentation.mixerSnapshot()
+    #expect(faulted.apps.first { $0.id == "\(identifier)#401" }?.routeStatus == nil)
+    #expect(
+      faulted.apps.first { $0.id == "\(identifier)#402" }?.routeStatus
+        == "Second row (stage: commit)")
+    // Each visible row owns its warning, so the shared banner does not duplicate it.
+    #expect(faulted.error == nil)
+    await controller.shutdown()
+  }
+
   private func invalidationCount(
     read: () -> Void, mutate: () -> Void
   ) async -> Int {
@@ -217,12 +342,18 @@ struct RootPresentationWiringTests {
     let snapshot = presentation.mixerSnapshot()
     #expect(snapshot.apps.count == 4)
     #expect(
-      Set(snapshot.apps.map(\.id)) == ["unit.live-a", "unit.live-b", "unit.saved", "unit.ignored"])
-    #expect(snapshot.apps.filter(\.isActive).map(\.id) == ["unit.live-a", "unit.live-b"])
-    let live = try #require(snapshot.apps.first { $0.id == "unit.live-a" })
+      Set(snapshot.apps.map(\.id)) == [
+        "unit.live-a#102", "unit.live-b#101", "unit.saved", "unit.ignored",
+      ])
+    #expect(
+      snapshot.apps.filter(\.isActive).map(\.persistenceIdentifier).sorted()
+        == ["unit.live-a", "unit.live-b"])
+    let live = try #require(snapshot.apps.first { $0.persistenceIdentifier == "unit.live-a" })
     let saved = try #require(snapshot.apps.first { $0.id == "unit.saved" })
+    #expect(live.id == "unit.live-a#102" && live.isActive)
     #expect(live.gain == 0.5 && live.isMuted && live.isPinned)
     #expect(!saved.isActive && saved.isPinned && saved.gain == 0.25)
+    #expect(saved.persistenceIdentifier == saved.id)
     #expect(saved.selectionMode == .multi && !saved.isFollowingDefault)
     #expect(saved.selectedDeviceUIDs == ["speaker", "gone"])
     #expect(snapshot.apps.first { $0.id == "unit.ignored" }?.isIgnored == true)

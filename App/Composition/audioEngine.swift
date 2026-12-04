@@ -32,30 +32,38 @@ final class AudioEngine {
   var apps: [AudioApp] { processObservations.observation.activeApps }
   var volumeState: VolumeState { controller.volumeState }
 
+  /// One live process owner, never another instance that shares the same saved identifier.
   func currentVolume(for app: AudioApp) -> Float {
-    controller.gain(for: app.persistenceIdentifier)
+    controller.gain(forInstance: app.instanceIdentifier)
   }
 
   func isMuted(for app: AudioApp) -> Bool {
-    controller.isMuted(for: app.persistenceIdentifier)
+    controller.isMuted(forInstance: app.instanceIdentifier)
   }
 
   func toggleMute(for app: AudioApp) {
-    controller.perform(.toggleMuted(identifier: app.persistenceIdentifier))
+    controller.perform(
+      .toggleMuted(identifier: app.persistenceIdentifier, instanceID: app.instanceIdentifier))
   }
 
   /// Raw/key volume changes preserve mute. UI slider editing uses the common editGain command.
   func setVolume(for app: AudioApp, to volume: Float) {
-    controller.perform(.setGain(identifier: app.persistenceIdentifier, gain: volume))
+    controller.perform(
+      .setGain(
+        identifier: app.persistenceIdentifier, gain: volume, instanceID: app.instanceIdentifier))
   }
 
   func setMute(for app: AudioApp, to muted: Bool) {
-    controller.perform(.setMuted(identifier: app.persistenceIdentifier, muted: muted))
+    controller.perform(
+      .setMuted(
+        identifier: app.persistenceIdentifier, muted: muted, instanceID: app.instanceIdentifier))
   }
 
   func setDevice(for app: AudioApp, deviceUID: String) {
     controller.perform(
-      .setRoute(identifier: app.persistenceIdentifier, mode: .single, uids: [deviceUID]))
+      .setRoute(
+        identifier: app.persistenceIdentifier, mode: .single, uids: [deviceUID],
+        instanceID: app.instanceIdentifier))
   }
 
   /// The canonical producer already verifies running eligible process objects. No getter performs HAL I/O.
@@ -75,7 +83,7 @@ final class AudioEngine {
       controller.observeApplications(
         processes.presentApps.map { app in
           AudioApplicationDescriptor(
-            identifier: app.persistenceIdentifier, processID: app.id,
+            id: app.instanceIdentifier, identifier: app.persistenceIdentifier, processID: app.id,
             processRevision: app.processRevision, displayName: app.name, bundleID: app.bundleID,
             isRunning: app.isRunning)
         })
