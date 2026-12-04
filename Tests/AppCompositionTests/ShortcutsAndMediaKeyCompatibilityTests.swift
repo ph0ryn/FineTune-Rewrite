@@ -795,6 +795,62 @@ struct UpstreamShortcutsAndTargetResolverCompatibilityTests {
     #expect(hud.notControlledCalls.count == 2)
   }
 
+  @Test("A shortcut targets every live instance sharing one persistent identifier")
+  func dispatchFansOutAcrossLiveInstances() {
+    let settings = makeCompatSettingsManager()
+    let devices = CompatDeviceObs()
+    let processes = CompatProcessObs()
+    let deviceVolume = CompatDeviceVolume()
+    let controller = AudioController(
+      settings: settings, runtime: nil, profileLookup: { _ in nil },
+      readDefaultRoutingDecision: { .followObserved })
+    let engine = AudioEngine(
+      controller: controller, settingsManager: settings,
+      deviceObservations: devices, processObservations: processes,
+      deviceVolumeMonitor: deviceVolume, readOutputFailure: { nil })
+    let hud = CompatPerAppHUD()
+    let resolver = CompatTargetResolver()
+    resolver.resolvedBundleID = "com.test.multi"
+    let registry = ShortcutsRegistry(
+      settings: settings, popupController: CompatPopupController(), resolver: resolver,
+      audioEngine: engine, hud: hud, keyboard: CompatShortcutRegistrar())
+
+    let first = makeCompatAudioApp(id: 80, bundleID: "com.test.multi", processObjects: [11])
+    let second = makeCompatAudioApp(id: 81, bundleID: "com.test.multi", processObjects: [12])
+    processes.observation = AudioProcessObservationSnapshot(
+      activeApps: [first, second], health: .healthy)
+    engine.ingestObservations()
+    #expect(engine.apps.count == 2)
+    let firstID = first.instanceIdentifier
+    let secondID = second.instanceIdentifier
+    #expect(firstID != secondID)
+
+    // Both instances start unmuted: one dispatch mutes every instance, not only the resolved one.
+    registry.dispatch(.targetAppMuteToggle)
+    #expect(controller.isMuted(forInstance: firstID))
+    #expect(controller.isMuted(forInstance: secondID))
+    #expect(hud.muteHUDCalls.count == 1)
+    #expect(hud.muteHUDCalls.first?.1 == true)
+
+    // Siblings that diverged converge on one state instead of flipping apart.
+    controller.perform(.setMuted(identifier: "com.test.multi", muted: false, instanceID: secondID))
+    #expect(controller.isMuted(forInstance: firstID))
+    #expect(!controller.isMuted(forInstance: secondID))
+    registry.dispatch(.targetAppMuteToggle)
+    #expect(!controller.isMuted(forInstance: firstID))
+    #expect(!controller.isMuted(forInstance: secondID))
+    #expect(hud.muteHUDCalls.count == 2)
+    #expect(hud.muteHUDCalls.last?.1 == false)
+
+    #expect(controller.gain(forInstance: firstID) == 1)
+    #expect(controller.gain(forInstance: secondID) == 1)
+    registry.dispatch(.targetAppVolumeDown)
+    let firstGain = controller.gain(forInstance: firstID)
+    #expect(firstGain < 1)
+    #expect(controller.gain(forInstance: secondID) == firstGain)
+    #expect(hud.volumeHUDCalls.count == 1)
+  }
+
   @Test(
     "ShortcutsRegistry registration loads stored shortcuts, updates AppSettings, and neutralizes after stop"
   )

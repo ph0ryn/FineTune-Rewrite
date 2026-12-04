@@ -261,8 +261,14 @@ public final class AudioController: AudioCommandHandling {
         } else {
           settingsStore.setFollowDefault(for: persistenceID)
         }
+        // A user device change reloads routing only: live gain, mute, and boost stay per instance.
         let matching = apps(sharing: persistenceID)
-        for app in matching { restore(app) }
+        for app in matching {
+          volumeState.loadSavedDeviceSelectionMode(
+            for: app.processID, identifier: app.identifier)
+          volumeState.loadSavedSelectedDeviceUIDs(
+            for: app.processID, identifier: app.identifier)
+        }
         changed(matching.map(\.id), explicitRetry: true)
       case .setPinned(let identifier, let pinned, let instanceID):
         guard let persistenceID = persistenceID(identifier, instanceID: instanceID) else { return }
@@ -314,8 +320,11 @@ public final class AudioController: AudioCommandHandling {
           .setRoute(
             identifier: identifier, mode: .single, uids: [uid], instanceID: instanceID))
       case .resetGainAndMute(let identifier):
+        // Instances share one saved key, so fan-out must run once per identifier, not per instance.
+        var seen: Set<String> = []
         let targets =
-          identifier.map { [appByID($0)?.identifier ?? $0] } ?? applications.map(\.identifier)
+          (identifier.map { [appByID($0)?.identifier ?? $0] } ?? applications.map(\.identifier))
+          .filter { seen.insert($0).inserted }
         for id in targets {
           try setGain(1, identifier: id, unmute: true)
         }

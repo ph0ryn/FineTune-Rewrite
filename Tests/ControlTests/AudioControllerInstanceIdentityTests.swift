@@ -113,6 +113,77 @@ struct AudioControllerInstanceIdentityTests {
     #expect(controller.isMuted(forInstance: second.id))
   }
 
+  @Test("A device-route change keeps each instance's independent live gain, mute, and boost")
+  func routeChangeKeepsPerInstanceLiveState() async throws {
+    let fixture = makeFixture()
+    let controller = fixture.controller
+    let first = app(100)
+    let second = app(200)
+    controller.observeOutputs([makeOutput("A"), makeOutput("B")], defaultUID: "A")
+    controller.observeApplications([first, second])
+    controller.perform(.requestCaptureStart)
+    await controller.waitForCurrentWork()
+
+    controller.perform(.setGain(identifier: shared, gain: 0.3, instanceID: first.id))
+    controller.perform(.setMuted(identifier: shared, muted: true, instanceID: first.id))
+    controller.perform(.setBoost(identifier: shared, boost: .x2, instanceID: first.id))
+    controller.perform(.setGain(identifier: shared, gain: 0.8, instanceID: second.id))
+
+    controller.perform(.setRoute(identifier: shared, mode: .multi, uids: ["A", "B"]))
+    await controller.waitForCurrentWork()
+
+    // Routing is shared, so both live instances move to the new device set.
+    for app in [first, second] {
+      #expect(controller.volumeState.getDeviceSelectionMode(for: app.processID) == .multi)
+      #expect(
+        controller.volumeState.getSelectedDeviceUIDs(for: app.processID) == ["A", "B"])
+      #expect(controller.activeDeviceUIDs(for: app.id) == ["A", "B"])
+    }
+    // Gain, mute, and boost stay per instance instead of reverting to the shared saved value.
+    #expect(controller.gain(forInstance: first.id) == 0.3)
+    #expect(controller.isMuted(forInstance: first.id))
+    #expect(controller.boost(forInstance: first.id) == .x2)
+    #expect(controller.gain(forInstance: second.id) == 0.8)
+    #expect(!controller.isMuted(forInstance: second.id))
+    #expect(controller.boost(forInstance: second.id) == .x1)
+    await controller.shutdown()
+  }
+
+  @Test("Resetting gain and mute fans out once per saved identifier, not once per instance")
+  func resetGainAndMuteFansOutOncePerIdentifier() async throws {
+    let fixture = makeFixture()
+    let controller = fixture.controller
+    let runtime = fixture.runtime
+    let first = app(100)
+    let second = app(200)
+    controller.observeOutputs([makeOutput("A")], defaultUID: "A")
+    controller.observeApplications([first, second])
+    controller.perform(.setGain(identifier: shared, gain: 0.3, instanceID: first.id))
+    controller.perform(.setMuted(identifier: shared, muted: true, instanceID: first.id))
+    controller.perform(.setGain(identifier: shared, gain: 0.4, instanceID: second.id))
+    controller.perform(.setMuted(identifier: shared, muted: true, instanceID: second.id))
+    controller.perform(.requestCaptureStart)
+    await controller.waitForCurrentWork()
+    let firstHandle = try #require(runtime.handles.first { $0.key.appIdentifier == first.id })
+    let secondHandle = try #require(runtime.handles.first { $0.key.appIdentifier == second.id })
+    let firstLevels = firstHandle.levels.count
+    let secondLevels = secondHandle.levels.count
+
+    controller.perform(.resetGainAndMute(identifier: nil))
+    await controller.waitForCurrentWork()
+
+    for instance in [first.id, second.id] {
+      #expect(controller.gain(forInstance: instance) == 1)
+      #expect(!controller.isMuted(forInstance: instance))
+    }
+    #expect(fixture.store.getVolume(for: shared) == 1)
+    #expect(fixture.store.getMute(for: shared) == false)
+    // One fan-out per identifier means one level delivery per live route.
+    #expect(firstHandle.levels.count - firstLevels == 1)
+    #expect(secondHandle.levels.count - secondLevels == 1)
+    await controller.shutdown()
+  }
+
   @Test("A command without an instance id fans out to every live instance")
   func identifierCommandFansOutAcrossLiveInstances() {
     let fixture = makeFixture()

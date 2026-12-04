@@ -70,9 +70,16 @@ final class ShortcutsRegistry {
       return
     }
     guard let app = resolveApp() else { return }
+    // A shortcut targets the durable identifier, so every live instance of it changes together.
+    let siblings = audioEngine.apps.filter {
+      $0.persistenceIdentifier == app.persistenceIdentifier
+    }
+    let targets = siblings.isEmpty ? [app] : siblings
     if action == .targetAppMuteToggle {
-      audioEngine.toggleMute(for: app)
-      hud.showPerAppMuteHUD(app: app, isMuted: audioEngine.isMuted(for: app))
+      // One state for every instance: divergent siblings must converge, not flip apart.
+      let nextMuted = !audioEngine.isMuted(for: app)
+      for target in targets { audioEngine.setMute(for: target, to: nextMuted) }
+      hud.showPerAppMuteHUD(app: app, isMuted: nextMuted)
       return
     }
     let event: MediaKeyEvent =
@@ -86,8 +93,10 @@ final class ShortcutsRegistry {
         nowNanoseconds: DispatchTime.now().uptimeNanoseconds
       )
     else { return }
-    if let muted = change.mute { audioEngine.setMute(for: app, to: muted) }
-    if let gain = change.gain { audioEngine.setVolume(for: app, to: gain) }
+    for target in targets {
+      if let muted = change.mute { audioEngine.setMute(for: target, to: muted) }
+      if let gain = change.gain { audioEngine.setVolume(for: target, to: gain) }
+    }
     hud.showPerAppVolumeHUD(app: app, sliderFraction: change.sliderFraction)
   }
 
