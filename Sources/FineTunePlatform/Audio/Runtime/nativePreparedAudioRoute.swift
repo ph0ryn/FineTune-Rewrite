@@ -28,6 +28,7 @@ final class NativePreparedAudioRoute: PreparedAudioRoute {
   private var lastDiagnosticTime: TimeInterval?
   private var lastDiagnosticPhase: FTNativePhase?
   private var didTraceInvalidation = false
+  private var didTraceFailure = false
 
   init(
     key: AudioRouteKey, owner: NativeRouteOwner, initialRevision: UInt64,
@@ -94,7 +95,7 @@ final class NativePreparedAudioRoute: PreparedAudioRoute {
       return NativeRouteResult(
         result: result, snapshot: snapshot, failure: error,
         timing: nativeTimingSnapshot(pointer, enabled: diagnostics),
-        invalidation: nativeInvalidationSnapshot(pointer, enabled: diagnostics))
+        invalidation: nativeInvalidationSnapshot(pointer, enabled: true))
     }
     trace(result, operation: "retire", force: true)
     return receiveRetirement(result, sequence: operationSequence)
@@ -134,7 +135,8 @@ final class NativePreparedAudioRoute: PreparedAudioRoute {
         return NativeRouteResult(
           result: result, snapshot: snapshot, failure: error,
           timing: nativeTimingSnapshot(pointer, enabled: diagnostics),
-          invalidation: nativeInvalidationSnapshot(pointer, enabled: diagnostics))
+          invalidation: nativeInvalidationSnapshot(
+            pointer, enabled: result == FT_NATIVE_FAILED || diagnostics))
       }
     }
     trace(result, operation: String(describing: action), force: true)
@@ -191,7 +193,9 @@ final class NativePreparedAudioRoute: PreparedAudioRoute {
         result: snapshotResult == FT_NATIVE_OK ? result : FT_NATIVE_FAILED,
         snapshot: snapshot, failure: error,
         timing: nativeTimingSnapshot(pointer, enabled: diagnostics),
-        invalidation: nativeInvalidationSnapshot(pointer, enabled: diagnostics))
+        invalidation: nativeInvalidationSnapshot(
+          pointer, enabled: shouldRetire || snapshot.phase == FT_NATIVE_ROUTE_FAILED || diagnostics)
+      )
     }
     pollInFlight = false
     guard pollEpoch == epoch else { return }
@@ -231,16 +235,27 @@ final class NativePreparedAudioRoute: PreparedAudioRoute {
     return .failed(failure)
   }
 
-  // Opt-in NRT metadata only. No samples are recorded and no logging enters the HAL callback.
+  // The first failure is logged at normal verbosity. Timing and periodic route snapshots are opt-in.
   private func trace(_ result: NativeRouteResult, operation: String, force: Bool = false) {
-    guard diagnosticsEnabled else { return }
     if let invalidation = result.invalidation, !didTraceInvalidation {
       didTraceInvalidation = true
       let detail = nativeInvalidationDescription(invalidation)
+      let app = diagnosticsEnabled ? key.appIdentifier : "<private>"
+      let output = diagnosticsEnabled ? key.deviceUID : "<private>"
       Self.diagnosticLogger.notice(
-        "invalidation app=\(self.key.appIdentifier, privacy: .public) output=\(self.key.deviceUID, privacy: .public) generation=\(self.key.generation) \(detail, privacy: .public)"
+        "invalidation app=\(app, privacy: .public) output=\(output, privacy: .public) generation=\(self.key.generation) \(detail, privacy: .public)"
       )
     }
+    let error = result.result == FT_NATIVE_FAILED ? result.failure : result.snapshot.failure
+    if error.kind != FT_NATIVE_CANCELLED,
+      result.result == FT_NATIVE_FAILED || (!didTraceFailure && error.kind != FT_NATIVE_NO_FAILURE)
+    {
+      didTraceFailure = true
+      Self.diagnosticLogger.error(
+        "route failed app=\(self.key.appIdentifier, privacy: .private) output=\(self.key.deviceUID, privacy: .private) generation=\(self.key.generation) operation=\(operation, privacy: .public) failure=\(error.kind.rawValue)/\(error.operation.rawValue)/\(error.code)"
+      )
+    }
+    guard diagnosticsEnabled else { return }
     let now = ProcessInfo.processInfo.systemUptime
     let snapshot = result.snapshot
     if !force, snapshot.phase == lastDiagnosticPhase,

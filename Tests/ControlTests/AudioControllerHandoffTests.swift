@@ -578,6 +578,59 @@ struct AudioControllerHandoffTests {
     await controller.shutdown()
   }
 
+  @Test("Repeated binding invalidation during commit stops after one rebuild and can recover later")
+  func repeatedCandidateInvalidationStopsRebuilding() async throws {
+    let (controller, _, runtime) = makeController()
+    let failure = AudioRouteFailure(
+      kind: .bindingChanged, stage: "certifyFormat", code: -5101, message: "Binding changed")
+    runtime.commitBindingFailures = Array(repeating: failure, count: 3)
+    controller.observeOutputs([a], defaultUID: "A")
+    controller.observeApplications([application])
+    controller.perform(.requestCaptureStart)
+    await controller.waitForCurrentWork()
+
+    #expect(runtime.requests.count == 2)
+    #expect(controller.lastFailure == failure)
+    #expect(controller.activeDeviceUIDs(for: application.identifier).isEmpty)
+    #expect(runtime.handles.allSatisfy { $0.cancelled && $0.commits.isEmpty })
+
+    runtime.commitBindingFailures = []
+    controller.perform(.requestCaptureStart)
+    await controller.waitForCurrentWork()
+    #expect(runtime.requests.count == 3)
+    #expect(controller.activeDeviceUIDs(for: application.identifier) == ["A"])
+    #expect(controller.lastFailure == nil)
+    await controller.shutdown()
+  }
+
+  @Test("An invalidated candidate retires while the previous route is still releasing")
+  func candidateInvalidationDuringRetirementRestoresRouting() async throws {
+    let (controller, _, runtime) = makeController()
+    controller.observeOutputs([a, b], defaultUID: "A")
+    controller.observeApplications([application])
+    controller.perform(.requestCaptureStart)
+    await controller.waitForCurrentWork()
+    let old = try #require(runtime.handle("A"))
+
+    runtime.holdRetirement = ["A"]
+    controller.perform(.setRoute(identifier: application.identifier, mode: .single, uids: ["B"]))
+    try await runtime.wait("retire:A")
+    let invalidated = try #require(runtime.handle("B"))
+    let failure = AudioRouteFailure(
+      kind: .bindingChanged, stage: "certifyFormat", code: -5101, message: "Binding changed")
+    invalidated.onObservation?(
+      AudioRouteObservation(key: invalidated.key, phase: .failed, failure: failure))
+    try await runtime.wait("retired:B")
+    #expect(!old.retired && invalidated.commits.isEmpty)
+
+    old.finishRetirement()
+    await controller.waitForCurrentWork()
+    #expect(runtime.requests.count == 3)
+    #expect(controller.activeDeviceUIDs(for: application.identifier) == ["B"])
+    #expect(controller.lastFailure == nil)
+    await controller.shutdown()
+  }
+
   @Test(
     "A failed old route still rejects handoff on a new retirement or cleanup error",
     arguments: [false, true])

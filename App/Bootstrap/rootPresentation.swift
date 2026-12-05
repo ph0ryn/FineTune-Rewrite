@@ -162,13 +162,13 @@ final class RootPresentation {
       ? [currentFailureMessage(for: identifier)].compactMap { $0 } : []
     // Only an actual retirement acknowledgement resolves cleanup debt. A newer prepared or
     // committed route cannot release another owner's resources; retired diagnostics remain history.
-    messages += observations.filter { $0.phase != .retired }
-      .sorted { ($0.key.deviceUID, $0.key.generation) < ($1.key.deviceUID, $1.key.generation) }
-      .compactMap { $0.cleanupFailure.map { failureMessage($0, isCleanup: true) } }
-    messages += controller.unresolvedRetirementFailures
-      .filter { $0.key.appIdentifier == identifier }
-      .sorted { ($0.key.deviceUID, $0.key.generation) < ($1.key.deviceUID, $1.key.generation) }
-      .map { failureMessage($0.value, isCleanup: true) }
+    if observations.contains(where: { $0.phase != .retired && $0.cleanupFailure != nil })
+      || controller.unresolvedRetirementFailures.keys.contains(where: {
+        $0.appIdentifier == identifier
+      })
+    {
+      messages.append(cleanupWarning)
+    }
     let generation = observations.map(\.key.generation).max()
     if isRouteRequested(for: identifier), messages.isEmpty,
       observations.contains(where: {
@@ -176,7 +176,7 @@ final class RootPresentation {
           && $0.failure == nil && $0.cleanupFailure == nil
       })
     {
-      messages.append("Audio routing failed.")
+      messages.append(routeWarning)
     }
     var included: Set<String> = []
     return messages.filter { included.insert($0).inserted }
@@ -195,7 +195,15 @@ final class RootPresentation {
       }
       || (!observations.contains { $0.failure == failure }
         && observations.contains { $0.cleanupFailure == failure })
-    return failureMessage(failure, isCleanup: cleanupOnly)
+    if cleanupOnly { return cleanupWarning }
+    switch failure.kind {
+    case .captureNotRequested: return nil
+    case .permissionDenied:
+      return "Allow audio recording for FineTune-Rewrite in System Settings."
+    case .unsupported where failure.scope == .outputBinding:
+      return "This output doesn’t support app audio processing. Choose another output."
+    default: return routeWarning
+    }
   }
 
   private func error(
@@ -218,13 +226,7 @@ final class RootPresentation {
     messages += appIDs.subtracting(excludingAppIDs).sorted().flatMap {
       routeMessages(for: $0, includePermissionFailure: includePermissionFailure)
     }
-    messages += native.unresolvedCleanupFailures.values.sorted {
-      let lhs = $0.key
-      let rhs = $1.key
-      if lhs.appIdentifier != rhs.appIdentifier { return lhs.appIdentifier < rhs.appIdentifier }
-      if lhs.deviceUID != rhs.deviceUID { return lhs.deviceUID < rhs.deviceUID }
-      return lhs.generation < rhs.generation
-    }.compactMap { $0.cleanupFailure.map { failureMessage($0, isCleanup: true) } }
+    if !native.unresolvedCleanupFailures.isEmpty { messages.append(cleanupWarning) }
     var included: Set<String> = []
     let visible = messages.compactMap { $0 }.filter {
       $0 != notice && included.insert($0).inserted
@@ -232,12 +234,12 @@ final class RootPresentation {
     return visible.isEmpty ? nil : visible.joined(separator: "\n")
   }
 
-  private func failureMessage(_ failure: AudioRouteFailure, isCleanup: Bool = false) -> String {
-    let stageLabel = isCleanup ? "cleanup stage" : "stage"
-    if let code = failure.code {
-      return "\(failure.message) (\(stageLabel): \(failure.stage), native code: \(code))"
-    }
-    return "\(failure.message) (\(stageLabel): \(failure.stage))"
+  private var routeWarning: String {
+    "App audio processing stopped. Use Retry Audio in the mixer."
+  }
+
+  private var cleanupWarning: String {
+    "An app’s audio controls couldn’t be reset. Use Retry Audio in the mixer."
   }
 
   private var captureNotice: MixerCaptureNotice? {

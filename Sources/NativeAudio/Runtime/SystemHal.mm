@@ -422,7 +422,7 @@ OSStatus certify(void *, AudioObjectID aggregate, AudioDeviceIOProcID io,
     output.ioStreamsEnabled = status == noErr;
     return status;
 }
-OSStatus aggregatePresent(void *, AudioObjectID object, bool &present) {
+OSStatus objectPresent(void *, AudioObjectID object, bool &present) {
     AudioClassID type = 0;
     const auto status = scalar(object, kAudioObjectPropertyClass, type);
     if (status == kAudioHardwareBadObjectError) {
@@ -448,7 +448,7 @@ const HalAPI &systemHalAPI() noexcept {
         [](void *, AudioObjectID aggregate) {
             return AudioHardwareDestroyAggregateDevice(aggregate);
         },
-        aggregatePresent,
+        objectPresent,
         [](void *, AudioObjectID device, AudioDeviceIOProc callback, void *data,
            AudioDeviceIOProcID &io) {
             return AudioDeviceCreateIOProcID(device, callback, data, &io);

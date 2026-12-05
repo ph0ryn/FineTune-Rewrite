@@ -60,6 +60,7 @@ struct FakeHAL {
     OSStatus stopStatus = noErr, destroyIOStatus = noErr, destroyAggregateStatus = noErr;
     OSStatus destroyTapStatus = noErr;
     OSStatus presenceStatus = noErr;
+    AudioObjectID presenceOverrideObject = kAudioObjectUnknown;
     bool overridePresence = false, presenceValue = true;
     AudioObjectID removeListenerFailureObject = kAudioObjectUnknown;
     OSStatus removeListenerStatus = cleanupError;
@@ -205,10 +206,11 @@ struct FakeHAL {
                 std::erase_if(f.aggregates, [id](const auto &a) { return a.id == id; });
             return noErr;
         };
-        a.aggregatePresent = [](void *c, AudioObjectID id, bool &present) -> OSStatus {
+        a.objectPresent = [](void *c, AudioObjectID id, bool &present) -> OSStatus {
             auto &f = at(c);
             ++f.presenceQueries;
-            if (f.overridePresence) {
+            if (f.overridePresence && (f.presenceOverrideObject == kAudioObjectUnknown ||
+                                       f.presenceOverrideObject == id)) {
                 present = f.presenceValue;
                 return f.presenceStatus;
             }
@@ -217,7 +219,9 @@ struct FakeHAL {
                 std::erase_if(f.aggregates,
                               [id](const auto &a) { return a.id == id && a.destroyRequested; });
             present = std::any_of(f.aggregates.begin(), f.aggregates.end(),
-                                  [id](const auto &a) { return a.id == id; });
+                                  [id](const auto &a) { return a.id == id; }) ||
+                      std::any_of(f.taps.begin(), f.taps.end(),
+                                  [id](const auto &tap) { return tap.id == id; });
             return noErr;
         };
         a.createIOProc = [](void *c, AudioObjectID device, AudioDeviceIOProc callback, void *data,

@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <bit>
 #include <cstring>
+#include <mach/message.h>
 #include <mutex>
 #include <new>
 #include <unistd.h>
@@ -337,6 +338,7 @@ struct FTNativeRoute {
     FTNativeTimingSnapshot timingArchive{};
     FTNativeInvalidationSnapshot invalidationArchive{};
     std::uint64_t accepted = 0;
+    unsigned disconnectedCleanupPolls = 0;
     std::atomic<bool> cancelled{false};
     bool startAttempted = false, stopped = false, aggregateDestroyRequested = false;
 };
@@ -870,25 +872,36 @@ extern "C" FTNativeResult ft_native_route_retire(FTNativeRoute *route, FTNativeE
         route->render
             .reset(); // All DSP/stage/window/scratch destruction is NRT after actual reader-zero.
     }
-    auto cleanup = [&](OSStatus status, FTNativeOperation operation) {
+    const auto confirmedAbsent = [&](AudioObjectID object) {
+        bool present = true;
+        return route->api.objectPresent(route->api.context, object, present) == noErr && !present;
+    };
+    auto cleanup = [&](OSStatus status, FTNativeOperation operation,
+                       AudioObjectID object = kAudioObjectUnknown) {
         if (status == noErr || status == kAudioHardwareBadObjectError)
             return FT_NATIVE_OK;
+        // The server may exit mid-retirement. Failed IPC does not certify resource loss;
+        // confirm absence through HAL, or keep the owner while the connection recovers.
+        if (status == MACH_SEND_INVALID_DEST) {
+            if (object != kAudioObjectUnknown && confirmedAbsent(object))
+                return FT_NATIVE_OK;
+            // Existing retirement monitors poll pending work at 20 ms.
+            constexpr unsigned maxDisconnectedPolls = 50;
+            if (route->disconnectedCleanupPolls < maxDisconnectedPolls) {
+                ++route->disconnectedCleanupPolls;
+                return FT_NATIVE_PENDING;
+            }
+        }
         const auto problem = failure(FT_NATIVE_FAILURE, operation, status);
         if (route->cleanup.kind == FT_NATIVE_NO_FAILURE)
             route->cleanup = problem;
         return fail(problem, error);
     };
     // Device APIs can report !dev after external removal of our private aggregate.
-    // The status alone is not absence evidence; a separate successful query must agree.
     auto aggregateDeviceCleanup = [&](OSStatus status, FTNativeOperation operation) {
-        if (status == kAudioHardwareBadDeviceError && route->aggregate) {
-            bool present = true;
-            if (route->api.aggregatePresent(route->api.context, route->aggregate, present) ==
-                    noErr &&
-                !present)
-                return FT_NATIVE_OK;
-        }
-        return cleanup(status, operation);
+        if (status == kAudioHardwareBadDeviceError && confirmedAbsent(route->aggregate))
+            return FT_NATIVE_OK;
+        return cleanup(status, operation, route->aggregate);
     };
     if (route->startAttempted && !route->stopped && route->io) {
         const auto result = aggregateDeviceCleanup(
@@ -910,7 +923,7 @@ extern "C" FTNativeResult ft_native_route_retire(FTNativeRoute *route, FTNativeE
         const auto result = cleanup(route->api.removeListener(route->api.context, listener.object,
                                                               listener.property, propertyChanged,
                                                               route->cookie.opaque()),
-                                    FT_NATIVE_REMOVE_LISTENER);
+                                    FT_NATIVE_REMOVE_LISTENER, listener.object);
         if (result != FT_NATIVE_OK)
             return result;
         route->listeners.pop_back();
@@ -925,9 +938,8 @@ extern "C" FTNativeResult ft_native_route_retire(FTNativeRoute *route, FTNativeE
             route->aggregateDestroyRequested = true;
         }
         bool present = true;
-        const auto result =
-            cleanup(route->api.aggregatePresent(route->api.context, route->aggregate, present),
-                    FT_NATIVE_AWAIT_AGGREGATE_REMOVAL);
+        const auto status = route->api.objectPresent(route->api.context, route->aggregate, present);
+        const auto result = cleanup(status, FT_NATIVE_AWAIT_AGGREGATE_REMOVAL);
         if (result != FT_NATIVE_OK)
             return result;
         if (present)
@@ -935,8 +947,8 @@ extern "C" FTNativeResult ft_native_route_retire(FTNativeRoute *route, FTNativeE
         route->aggregate = kAudioObjectUnknown;
     }
     if (route->tap) {
-        const auto result =
-            cleanup(route->api.destroyTap(route->api.context, route->tap), FT_NATIVE_DESTROY_TAP);
+        const auto result = cleanup(route->api.destroyTap(route->api.context, route->tap),
+                                    FT_NATIVE_DESTROY_TAP, route->tap);
         if (result != FT_NATIVE_OK)
             return result;
         route->tap = kAudioObjectUnknown;

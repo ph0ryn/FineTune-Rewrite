@@ -90,7 +90,7 @@ struct HalAPI {
                                 AudioObjectID &) = nullptr;
     OSStatus (*destroyAggregate)(void *, AudioObjectID) = nullptr;
     // noErr/present=false only after an actual bad-object observation, not a guessed delay.
-    OSStatus (*aggregatePresent)(void *, AudioObjectID, bool &) = nullptr;
+    OSStatus (*objectPresent)(void *, AudioObjectID, bool &) = nullptr;
     OSStatus (*createIOProc)(void *, AudioObjectID, AudioDeviceIOProc, void *,
                              AudioDeviceIOProcID &) = nullptr;
     OSStatus (*destroyIOProc)(void *, AudioObjectID, AudioDeviceIOProcID) = nullptr;

@@ -161,7 +161,8 @@ Keep strict validation for physical/aggregate output channels 1/2 and input owne
 Mute the source app while tapping. Audible continuity verification is scoped in the [verification policy](verification.md).
 
 `PENDING` reclamation re-checks actual reader and aggregate conditions on the existing 20ms poll. `FAILED` retains the owner, reports the failure, and halts automatic failure retries.
-If stop, IOProc destruction, or aggregate destruction on an owned aggregate returns `!dev`, do not treat that alone as reclaimed; mark that device operation complete only when a separate presence query succeeds and confirms absence. Reclaim listeners and taps individually, retaining ownership on confirmation failure or any other cleanup error.
+If stop, IOProc destruction, or aggregate destruction on an owned aggregate returns `!dev`, mark that step complete only when a separate presence query succeeds and confirms absence.
+An invalid Mach destination signals a temporary loss of HAL contact. Confirm absence through a separate HAL read or keep the current step pending for a bounded number of polls. If HAL remains unavailable through the poll limit, report a terminal cleanup failure and retain the owner.
 Elapsed 20ms intervals are not a safe-free timer. Never infer full private-pool drain or global zero-orphan state from one route's retired ACK or leftover historical diagnostics.
 Normal OS and input observers stop on shutdown/stop, while the single factory's weak passive cleanup change notification stays connected to the presentation model.
 The factory tracks latest historical diagnostics separately from per-route unresolved cleanups. The pool notifies completion only when native release succeeds for that owner, clearing that route's warning.

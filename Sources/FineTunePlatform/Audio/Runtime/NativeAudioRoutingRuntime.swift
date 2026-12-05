@@ -137,10 +137,9 @@ public final class NativeAudioRoutingRuntime: AudioRoutingRuntime {
           Self.diagnosticLogger.notice(
             "prepare failed app=\(request.key.appIdentifier, privacy: .public) output=\(request.key.deviceUID, privacy: .public) generation=\(request.key.generation) failure=\(error.kind.rawValue)/\(error.operation.rawValue)/\(error.code)"
           )
-        } else if failure.scope == .outputBinding || error.code == FT_NATIVE_ACTIVE_OUTPUT_MISMATCH
-        {
-          Self.diagnosticLogger.notice(
-            "output preparation rejected app=\(request.key.appIdentifier, privacy: .private) output=\(request.key.deviceUID, privacy: .private) generation=\(request.key.generation) failure=\(error.kind.rawValue)/\(error.operation.rawValue)/\(error.code)"
+        } else {
+          Self.diagnosticLogger.error(
+            "prepare failed app=\(request.key.appIdentifier, privacy: .private) output=\(request.key.deviceUID, privacy: .private) generation=\(request.key.generation) failure=\(error.kind.rawValue)/\(error.operation.rawValue)/\(error.code)"
           )
         }
       }
@@ -178,6 +177,11 @@ public final class NativeAudioRoutingRuntime: AudioRoutingRuntime {
     let observation = AudioRouteObservation(key: key, phase: .failed, cleanupFailure: failure)
     let changed = unresolvedCleanupFailures[key] != observation
     unresolvedCleanupFailures[key] = observation
+    if changed {
+      Self.diagnosticLogger.error(
+        "cleanup failed app=\(key.appIdentifier, privacy: .private) output=\(key.deviceUID, privacy: .private) generation=\(key.generation) stage=\(failure.stage, privacy: .public) code=\(failure.code ?? 0)"
+      )
+    }
     if observation != lastCleanupFailure {
       lastCleanupFailure = observation
       onCleanupFailure?(observation)

@@ -75,6 +75,7 @@ final class ControlledRoutingRuntime: AudioRoutingRuntime {
   var retirementFailureOrder: ControlRetirementFailureOrder = .errorBeforePending
   var startCleanupFailure: AudioRouteFailure?
   var commitCleanupFailure: AudioRouteFailure?
+  var commitBindingFailures: [AudioRouteFailure] = []
 
   private static let waitTimeout: Duration = .seconds(5)
   private var outstandingPreparations = 0
@@ -283,6 +284,12 @@ final class ControlledPreparedRoute: PreparedAudioRoute {
     try checkAdmission()
     await runtime.suspendOperation(.commit, uid: key.deviceUID)
     try checkAdmission(latchPrimary: true)
+    if !runtime.commitBindingFailures.isEmpty {
+      let failure = runtime.commitBindingFailures.removeFirst()
+      primaryFailure = failure
+      onObservation?(AudioRouteObservation(key: key, phase: .failed, failure: failure))
+      throw failure
+    }
     runtime.recordCommit()
     commits.append(state)
     ioRunning = true

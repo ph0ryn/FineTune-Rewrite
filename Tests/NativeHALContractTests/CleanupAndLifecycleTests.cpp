@@ -1,4 +1,5 @@
 #include "HALContractHarness.hpp"
+#include <mach/message.h>
 
 namespace native_hal_contract {
 namespace {
@@ -402,6 +403,57 @@ void disappearedAggregateSurvivingDebt() {
     }
 }
 
+void lostHALDestinationDuringRetirement() {
+    inputs = 4;
+    for (unsigned mode = 0; mode < 4; ++mode) {
+        resetFixture();
+        auto p = prepare(request(state()));
+        REQUIRE(p && !hal.taps.empty());
+        commit(p, state());
+        const auto tap = hal.taps.back().id;
+        hal.destroyTapStatus = MACH_SEND_INVALID_DEST;
+        if (mode == 0) {
+            hal.taps.clear();
+        } else if (mode == 1) {
+            // An unavailable query cannot prove absence, even if it writes false.
+            hal.overridePresence = true;
+            hal.presenceValue = false;
+            hal.presenceStatus = MACH_SEND_INVALID_DEST;
+            hal.presenceOverrideObject = tap;
+        }
+        FTNativeError error{};
+        const auto first = ft_native_route_retire(p.get(), &error);
+        CHECK(first == (mode == 0 ? FT_NATIVE_OK : FT_NATIVE_PENDING));
+        if (mode != 0) {
+            CHECK(ft_native_route_release(p.get()) == FT_NATIVE_PENDING);
+            CHECK(snapshot(p).cleanup_failure.kind == FT_NATIVE_NO_FAILURE);
+            if (mode == 1) {
+                hal.overridePresence = false;
+                hal.taps.clear();
+                CHECK(ft_native_route_retire(p.get(), &error) == FT_NATIVE_OK);
+            } else if (mode == 2) {
+                hal.destroyTapStatus = noErr;
+                CHECK(ft_native_route_retire(p.get(), &error) == FT_NATIVE_OK);
+            } else {
+                auto result = first;
+                for (unsigned attempt = 0; attempt < 200 && result == FT_NATIVE_PENDING; ++attempt)
+                    result = ft_native_route_retire(p.get(), &error);
+                CHECK(result == FT_NATIVE_FAILED);
+                CHECK(error.operation == FT_NATIVE_DESTROY_TAP &&
+                      error.code == MACH_SEND_INVALID_DEST);
+                CHECK(ft_native_route_release(p.get()) == FT_NATIVE_PENDING);
+                CHECK(!hal.taps.empty());
+                hal.destroyTapStatus = noErr;
+                CHECK(ft_native_route_retire(p.get(), &error) == FT_NATIVE_OK);
+            }
+        }
+        CHECK(hal.resources() == 0);
+        hal.overridePresence = false;
+        hal.destroyTapStatus = noErr;
+        p.reset();
+    }
+}
+
 void savedTargetsAndPermit() {
     inputs = 3;
     resetFixture();
@@ -498,7 +550,7 @@ void callbackSilenceAndInput() {
     }
 }
 
-constexpr std::array<CaseUnit, 11> cases{{
+constexpr std::array<CaseUnit, 12> cases{{
     {"Tests/NativeHALContractTests/main.cpp::partialAcquisition", partialAcquisition},
     {"Tests/NativeHALContractTests/main.cpp::privateSubTapUsesAggregatePolicy",
      privateSubTapUsesAggregatePolicy},
@@ -515,6 +567,8 @@ constexpr std::array<CaseUnit, 11> cases{{
      aggregateBadDeviceCounterexamples},
     {"Tests/NativeHALContractTests/main.cpp::disappearedAggregateSurvivingDebt",
      disappearedAggregateSurvivingDebt},
+    {"Tests/NativeHALContractTests/main.cpp::lostHALDestinationDuringRetirement",
+     lostHALDestinationDuringRetirement},
     {"Tests/NativeHALContractTests/main.cpp::savedTargetsAndPermit", savedTargetsAndPermit},
     {"Tests/NativeHALContractTests/main.cpp::callbackSilenceAndInput", callbackSilenceAndInput},
 }};

@@ -60,6 +60,7 @@ struct Release {
         hal.fault = hal.cleanupFault = Fault::none;
         hal.stopStatus = hal.destroyIOStatus = hal.destroyAggregateStatus = noErr;
         hal.destroyTapStatus = noErr;
+        hal.presenceOverrideObject = kAudioObjectUnknown;
         hal.overridePresence = false;
         hal.removeListenerFailureObject = kAudioObjectUnknown;
         hal.holdAggregate = false;

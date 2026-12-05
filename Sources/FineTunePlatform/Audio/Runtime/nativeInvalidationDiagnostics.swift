@@ -1,6 +1,6 @@
 import NativeAudio
 
-// Passive, opt-in NRT read on the owner lane. No samples or pointer addresses are recorded.
+// Passive NRT read on the owner lane. No samples or pointer addresses are recorded.
 func nativeInvalidationSnapshot(
   _ pointer: OpaquePointer, enabled: Bool
 ) -> FTNativeInvalidationSnapshot? {

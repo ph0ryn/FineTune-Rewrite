@@ -310,9 +310,9 @@ struct RootPresentationWiringTests {
   }
 
   @Test(
-    "Native diagnostics format stage, optional code, cleanup role, and fallback message",
+    "Route warnings give a recovery action without exposing native diagnostics",
     arguments: [Int32?(560_947_818), nil],
-    [AudioRouteFailureKind.nativeFailure, .cancelled])
+    [AudioRouteFailureKind.nativeFailure, .bindingChanged])
   func routeStatusFormatting(code: Int32?, kind: AudioRouteFailureKind) async throws {
     let runtime = RoutingProbeRuntime()
     let fixture = try RootPresentationFixture(runtime: runtime)
@@ -336,20 +336,15 @@ struct RootPresentationWiringTests {
     route.onObservation?(
       AudioRouteObservation(
         key: route.key, phase: .failed, failure: failure, cleanupFailure: failure))
-    let expectedPrimary =
-      code.map { "\(failure.message) (stage: createAggregate, native code: \($0))" }
-      ?? "\(failure.message) (stage: createAggregate)"
-    let expectedCleanup =
-      code.map { "\(failure.message) (cleanup stage: createAggregate, native code: \($0))" }
-      ?? "\(failure.message) (cleanup stage: createAggregate)"
-    let expected = "\(expectedPrimary)\n\(expectedCleanup)"
+    let expected =
+      "App audio processing stopped. Use Retry Audio in the mixer.\n"
+      + "An app’s audio controls couldn’t be reset. Use Retry Audio in the mixer."
 
     let presentation = fixture.presentation()
     let snapshot = presentation.mixerSnapshot()
     #expect(snapshot.error == nil && snapshot.captureNotice == nil)
     #expect(snapshot.apps.first?.routeStatus == expected)
     #expect(presentation.settingsSnapshot().error == expected)
-    if code == nil { #expect(!expected.contains("native code")) }
     await controller.shutdown()
   }
 
@@ -373,7 +368,9 @@ struct RootPresentationWiringTests {
     route.onObservation?(AudioRouteObservation(key: route.key, phase: .failed))
 
     let presentation = fixture.presentation()
-    #expect(presentation.mixerSnapshot().apps.first?.routeStatus == "Audio routing failed.")
+    #expect(
+      presentation.mixerSnapshot().apps.first?.routeStatus
+        == "App audio processing stopped. Use Retry Audio in the mixer.")
 
     controller.perform(.stopCapture)
     await controller.shutdown()
@@ -398,14 +395,13 @@ struct RootPresentationWiringTests {
 
     let presentation = fixture.presentation()
     let snapshot = presentation.mixerSnapshot()
-    #expect(snapshot.error?.contains(firstFailure.message) == true)
-    #expect(snapshot.error?.contains(secondFailure.message) == true)
+    let warning = "An app’s audio controls couldn’t be reset. Use Retry Audio in the mixer."
+    #expect(snapshot.error == warning)
     #expect(presentation.settingsSnapshot().error == snapshot.error)
 
     fixture.native.recordRetired(second)
-    let remaining = "First cleanup failed (cleanup stage: stop, native code: 11)"
-    #expect(presentation.mixerSnapshot().error == remaining)
-    #expect(presentation.settingsSnapshot().error == remaining)
+    #expect(presentation.mixerSnapshot().error == warning)
+    #expect(presentation.settingsSnapshot().error == warning)
 
     fixture.native.recordRetired(first)
     #expect(presentation.mixerSnapshot().error == nil)
