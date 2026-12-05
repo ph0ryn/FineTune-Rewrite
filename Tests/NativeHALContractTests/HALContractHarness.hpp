@@ -218,7 +218,9 @@ inline void enableTiming(const Route &p) {
 inline bool sameTiming(const FTNativeTimingSnapshot &a, const FTNativeTimingSnapshot &b) {
     return a.enabled == b.enabled && a.last_valid_mask == b.last_valid_mask &&
            a.sample_rate == b.sample_rate && a.observed_callbacks == b.observed_callbacks &&
-           a.idle_callbacks == b.idle_callbacks && a.missing_now_host == b.missing_now_host &&
+           a.idle_callbacks == b.idle_callbacks &&
+           a.zero_input_callbacks == b.zero_input_callbacks &&
+           a.missing_now_host == b.missing_now_host &&
            a.missing_input_sample == b.missing_input_sample &&
            a.missing_output_sample == b.missing_output_sample &&
            a.nonincreasing_now_host == b.nonincreasing_now_host &&

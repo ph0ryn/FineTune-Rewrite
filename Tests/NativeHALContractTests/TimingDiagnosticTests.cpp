@@ -222,6 +222,7 @@ void timingValidIdleAndZeroFrames() {
     CHECK(snapshot(p).applied_revision == 0);
     const auto idleTiming = timingSnapshot(p);
     CHECK(idleTiming.observed_callbacks == 2 && idleTiming.idle_callbacks == 2);
+    CHECK(idleTiming.zero_input_callbacks == 0);
     CHECK(idleTiming.last_valid_mask == 7 && idleTiming.last_input_sample_time == 1016 &&
           idleTiming.last_output_sample_time == 2016);
     // Previous frame count was zero. Resumption at the same sample time is continuous.
@@ -330,6 +331,15 @@ void timingIgnoresMutedWaveform() {
     spike.render(io);
     CHECK(spike.zero());
     CHECK(timingSnapshot(p).output_discontinuities == 0);
+    CHECK(timingSnapshot(p).zero_input_callbacks == 0);
+
+    Signal silent;
+    silent.input.fill(-0.0F);
+    silent.render(io);
+    const auto timing = timingSnapshot(p);
+    CHECK(timing.zero_input_callbacks == 1 && timing.idle_callbacks == 0);
+    spike.render(io);
+    CHECK(timingSnapshot(p).zero_input_callbacks == 1);
 }
 
 void timingDetectsCallbackBoundaryDiscontinuity() {

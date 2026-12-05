@@ -195,6 +195,7 @@ OSStatus audioCallback(AudioObjectID device, const AudioTimeStamp *now,
             state.input[f * 2 + 1] = right[f];
         }
     }
+    state.timing.observeInput(state.input.get(), inputFrames * 2);
     state.levels.tryRead(state.cachedFastLevels); // Exactly one bounded attempt; keep the last
                                                   // coherent tuple on interference.
     state.commands.apply(state.pipeline.get(), state.installedRevision, state.cachedFullLevels);

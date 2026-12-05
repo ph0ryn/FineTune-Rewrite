@@ -44,6 +44,7 @@ When launched with `FINETUNE_AUDIO_DIAGNOSTICS=1`, route state, callback counts,
 | --- | --- |
 | `inputJumps` / `outputJumps` | Number of times sample time differed from the expected value (based on previous frame count) by more than 1 frame; does not confirm audible artifacts or dropouts |
 | `hostGapsOver2Periods` | Number of times the HAL host-time interval exceeded 2 nominal periods of the previous output buffer; not a direct underrun detector |
+| `zeroInput` | Number of present, nonempty tap buffers containing only zeros, before DSP and gain/mute. Separate from `idle` (no input data or zero frames); does not distinguish intentional source silence from a stale capture. |
 | `maxEntryGapNs` / `maxProcessingNs` | Cumulative maximums (in ns) of entry-to-entry gap and processing duration, measured from after callback intake/format validation until right before return (not total HAL callback time) |
 | `validMask` | Most recent valid timestamps (`1` = HAL host, `2` = input sample, `4` = output sample). Missing or non-finite values reset the comparison baseline so recovery does not fabricate jumps |
 | `lastIOOffsetFrames` | Output sample time minus input sample time. Because origins may differ, do not interpret this as physical audible latency |

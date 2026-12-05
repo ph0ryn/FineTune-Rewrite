@@ -178,6 +178,7 @@ typedef struct FTNativeTimingSnapshot {
     uint32_t last_valid_mask; // Latest flags: 1=now host, 2=input sample, 4=output sample valid.
     uint64_t observed_callbacks;
     uint64_t idle_callbacks;
+    uint64_t zero_input_callbacks; // Present, nonempty tap buffers containing only zeros.
     uint64_t missing_now_host;
     uint64_t missing_input_sample;
     uint64_t missing_output_sample;
