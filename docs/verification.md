@@ -35,6 +35,8 @@ Status-item tests temporarily add an item to `NSStatusBar.system` to verify real
 
 Non-rendering routing, Root, and policy suites live in `AppCompositionTests` and share routing fixtures via `AppTestSupport`. Both bundles reference the product App module (`FineTune`) and may link AppKit/SwiftUI, with the boundary being that tests themselves do not execute rendering paths.
 
+The [handoff tests](<../Tests/ControlTests/AudioControllerHandoffTests.swift>) check recovery across preparation, muted start, commit, active invalidation, and retirement overlap. Assert which route actually renders, which owner retires, and whether the app warning clears. Verify that output-specific failure does not block a different binding, unrelated observations do not restart an exhausted attempt, and invalidation on one output does not interrupt healthy siblings.
+
 Visual regression checks stay outside automated gates via representative screenshots and human review. No claims are made about improved render time or screenshot capture reliability.
 
 ### Bounded Hardware Observation

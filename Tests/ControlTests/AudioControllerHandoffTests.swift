@@ -440,6 +440,31 @@ struct AudioControllerHandoffTests {
     #expect(current.retired && !settings.appSettings.explicitUserCaptureEnabled)
   }
 
+  @Test("Invalidating one output repairs that route without restarting healthy siblings")
+  func activeInvalidationPreservesHealthySibling() async throws {
+    let (controller, settings, runtime) = makeController()
+    settings.setDeviceSelectionMode(for: application.identifier, to: .multi)
+    settings.setSelectedDeviceUIDs(for: application.identifier, to: ["A", "B"])
+    settings.setDeviceRouting(for: application.identifier, deviceUID: "A")
+    controller.observeOutputs([a, b], defaultUID: "A")
+    controller.observeApplications([application])
+    controller.perform(.requestCaptureStart)
+    await controller.waitForCurrentWork()
+    let invalidated = try #require(runtime.handle("A"))
+    let healthy = try #require(runtime.handle("B"))
+
+    let failure = AudioRouteFailure(
+      kind: .bindingChanged, stage: "certifyFormat", code: -5101, message: "Output A changed")
+    invalidated.onObservation?(
+      AudioRouteObservation(key: invalidated.key, phase: .failed, failure: failure))
+    await controller.waitForCurrentWork()
+    #expect(runtime.requests.map(\.key.deviceUID) == ["A", "B", "A"])
+    #expect(invalidated.retired && healthy.rendering && healthy.retirementAttempts == 0)
+    #expect(controller.activeDeviceUIDs(for: application.identifier) == ["A", "B"])
+    #expect(controller.lastFailure == nil)
+    await controller.shutdown()
+  }
+
   @Test("An invalidated route releases IO without waiting for an idle replacement to arm")
   func invalidatedRouteRecoversAcrossPlaybackPause() async throws {
     let (controller, _, runtime) = makeController()
@@ -518,11 +543,18 @@ struct AudioControllerHandoffTests {
     await controller.shutdown()
   }
 
-  @Test("A binding change during acquisition does not latch captureRetryFailure or block recovery")
-  func bindingChangeDuringAcquisitionDoesNotLatchFailure() async throws {
+  @Test(
+    "Exhausted preparation retries wait for a new binding or resumed playback",
+    arguments: [false, true])
+  func bindingChangeDuringAcquisitionDoesNotLatchFailure(resumePlayback: Bool) async throws {
     let (controller, _, runtime) = makeController()
     controller.observeOutputs([a], defaultUID: "A")
-    controller.observeApplications([application])
+    let idle = AudioApplicationDescriptor(
+      identifier: application.identifier, processID: application.processID,
+      processRevision: application.processRevision, displayName: application.displayName,
+      bundleID: application.bundleID, isRunning: false)
+    let observedApp = resumePlayback ? idle : application
+    controller.observeApplications([observedApp])
     let failure = AudioRouteFailure(
       kind: .bindingChanged, stage: "certifyFormat", code: -5101,
       message: "The app or output changed. Prepare a new audio route.")
@@ -532,14 +564,23 @@ struct AudioControllerHandoffTests {
 
     #expect(runtime.requests.count == 2)
     #expect(controller.captureRetryFailure == nil)
-    #expect(controller.routeFailures[application.identifier] == nil)
+    #expect(controller.routeFailures[application.identifier] == failure)
 
     runtime.prepareFailure = nil
+    controller.observeApplications([observedApp])
+    controller.perform(.setGain(identifier: application.identifier, gain: 0.5))
+    await controller.waitForCurrentWork()
+    #expect(runtime.requests.count == 2)
+    #expect(controller.routeFailures[application.identifier] == failure)
 
     let refreshed = AudioOutputDescriptor(
       uid: "A", bindingRevision: 2, supportsAutoEQ: true, processingGain: 0.25, volume: 0.6,
       isMuted: false)
-    controller.observeOutputs([refreshed], defaultUID: "A")
+    if resumePlayback {
+      controller.observeApplications([application])
+    } else {
+      controller.observeOutputs([refreshed], defaultUID: "A")
+    }
     await controller.waitForCurrentWork()
 
     let recovered = try #require(runtime.handle("A"))
@@ -578,27 +619,77 @@ struct AudioControllerHandoffTests {
     await controller.shutdown()
   }
 
-  @Test("Repeated binding invalidation during commit stops after one rebuild and can recover later")
-  func repeatedCandidateInvalidationStopsRebuilding() async throws {
+  @Test(
+    "Repeated invalidation during activation stops after one rebuild and can recover later",
+    arguments: ControlDeferredOperation.allCases)
+  func repeatedCandidateInvalidationStopsRebuilding(operation: ControlDeferredOperation)
+    async throws
+  {
     let (controller, _, runtime) = makeController()
-    let failure = AudioRouteFailure(
-      kind: .bindingChanged, stage: "certifyFormat", code: -5101, message: "Binding changed")
-    runtime.commitBindingFailures = Array(repeating: failure, count: 3)
-    controller.observeOutputs([a], defaultUID: "A")
+    controller.observeOutputs([a, b], defaultUID: "A")
     controller.observeApplications([application])
     controller.perform(.requestCaptureStart)
     await controller.waitForCurrentWork()
 
-    #expect(runtime.requests.count == 2)
-    #expect(controller.lastFailure == failure)
-    #expect(controller.activeDeviceUIDs(for: application.identifier).isEmpty)
-    #expect(runtime.handles.allSatisfy { $0.cancelled && $0.commits.isEmpty })
+    let failure = AudioRouteFailure(
+      kind: .bindingChanged, stage: "certifyFormat", code: -5101, message: "Binding changed")
+    runtime.failingActivation = operation
+    runtime.activationFailures = Array(repeating: failure, count: 3)
+    controller.observeOutputs([a, b], defaultUID: "B")
+    await controller.waitForCurrentWork()
 
-    runtime.commitBindingFailures = []
-    controller.perform(.requestCaptureStart)
+    #expect(runtime.requests.map(\.key.deviceUID) == ["A", "B", "B"])
+    #expect(controller.lastFailure == failure)
+    #expect(
+      runtime.handles.filter { $0.key.deviceUID == "B" }.allSatisfy {
+        $0.cancelled && $0.commits.isEmpty
+      })
+
+    runtime.activationFailures = []
+    controller.observeOutputs([a, b], defaultUID: "B")
+    controller.observeApplications([application])
     await controller.waitForCurrentWork()
     #expect(runtime.requests.count == 3)
-    #expect(controller.activeDeviceUIDs(for: application.identifier) == ["A"])
+    #expect(controller.lastFailure == failure)
+
+    controller.perform(.requestCaptureStart)
+    await controller.waitForCurrentWork()
+    #expect(runtime.requests.count == 4)
+    #expect(controller.activeDeviceUIDs(for: application.identifier) == ["B"])
+    #expect(controller.lastFailure == nil)
+    await controller.shutdown()
+  }
+
+  @Test(
+    "An output-specific activation rejection leaves a different output eligible",
+    arguments: ControlDeferredOperation.allCases)
+  func activationRejectionDoesNotBlockAnotherOutput(operation: ControlDeferredOperation)
+    async throws
+  {
+    let (controller, _, runtime) = makeController()
+    controller.observeOutputs([a, b, c], defaultUID: "A")
+    controller.observeApplications([application])
+    controller.perform(.requestCaptureStart)
+    await controller.waitForCurrentWork()
+
+    let failure = AudioRouteFailure(
+      kind: .nativeFailure, stage: "certifyFormat", code: -5900, message: "Output B rejected",
+      scope: .outputBinding)
+    runtime.failingActivation = operation
+    runtime.activationFailures = [failure]
+    controller.observeOutputs([a, b, c], defaultUID: "B")
+    await controller.waitForCurrentWork()
+    #expect(controller.lastFailure == failure)
+    #expect(controller.captureRetryFailure == failure)
+
+    controller.observeOutputs([a, b, c], defaultUID: "B")
+    await controller.waitForCurrentWork()
+    #expect(runtime.requests.map(\.key.deviceUID) == ["A", "B"])
+
+    controller.observeOutputs([a, c], defaultUID: "C")
+    await controller.waitForCurrentWork()
+    #expect(runtime.requests.map(\.key.deviceUID) == ["A", "B", "C"])
+    #expect(controller.activeDeviceUIDs(for: application.identifier) == ["C"])
     #expect(controller.lastFailure == nil)
     await controller.shutdown()
   }

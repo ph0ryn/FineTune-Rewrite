@@ -75,7 +75,8 @@ final class ControlledRoutingRuntime: AudioRoutingRuntime {
   var retirementFailureOrder: ControlRetirementFailureOrder = .errorBeforePending
   var startCleanupFailure: AudioRouteFailure?
   var commitCleanupFailure: AudioRouteFailure?
-  var commitBindingFailures: [AudioRouteFailure] = []
+  var activationFailures: [AudioRouteFailure] = []
+  var failingActivation: ControlDeferredOperation = .commit
 
   private static let waitTimeout: Duration = .seconds(5)
   private var outstandingPreparations = 0
@@ -268,6 +269,7 @@ final class ControlledPreparedRoute: PreparedAudioRoute {
     try checkAdmission()
     await runtime.suspendOperation(.start, uid: key.deviceUID)
     try checkAdmission(latchPrimary: true)
+    try failActivationIfRequested(.start)
     if let failure = runtime.startCleanupFailure {
       onObservation?(AudioRouteObservation(key: key, phase: .started, cleanupFailure: failure))
     }
@@ -284,12 +286,7 @@ final class ControlledPreparedRoute: PreparedAudioRoute {
     try checkAdmission()
     await runtime.suspendOperation(.commit, uid: key.deviceUID)
     try checkAdmission(latchPrimary: true)
-    if !runtime.commitBindingFailures.isEmpty {
-      let failure = runtime.commitBindingFailures.removeFirst()
-      primaryFailure = failure
-      onObservation?(AudioRouteObservation(key: key, phase: .failed, failure: failure))
-      throw failure
-    }
+    try failActivationIfRequested(.commit)
     runtime.recordCommit()
     commits.append(state)
     ioRunning = true
@@ -369,6 +366,16 @@ final class ControlledPreparedRoute: PreparedAudioRoute {
         key: key, phase: .retired, failure: failure ?? primaryFailure,
         cleanupFailure: cleanupFailure))
     runtime.emit("retired:\(key.deviceUID)")
+  }
+
+  private func failActivationIfRequested(_ operation: ControlDeferredOperation) throws {
+    guard runtime.failingActivation == operation, !runtime.activationFailures.isEmpty else {
+      return
+    }
+    let failure = runtime.activationFailures.removeFirst()
+    primaryFailure = failure
+    onObservation?(AudioRouteObservation(key: key, phase: .failed, failure: failure))
+    throw failure
   }
 
   private func checkAdmission(latchPrimary: Bool = false) throws {

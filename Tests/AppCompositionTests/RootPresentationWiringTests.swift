@@ -337,7 +337,7 @@ struct RootPresentationWiringTests {
       AudioRouteObservation(
         key: route.key, phase: .failed, failure: failure, cleanupFailure: failure))
     let expected =
-      "App audio processing stopped. Use Retry Audio in the mixer.\n"
+      "FineTune couldn’t apply this app’s audio settings. Use Retry Audio in the mixer.\n"
       + "An app’s audio controls couldn’t be reset. Use Retry Audio in the mixer."
 
     let presentation = fixture.presentation()
@@ -370,7 +370,7 @@ struct RootPresentationWiringTests {
     let presentation = fixture.presentation()
     #expect(
       presentation.mixerSnapshot().apps.first?.routeStatus
-        == "App audio processing stopped. Use Retry Audio in the mixer.")
+        == "FineTune couldn’t apply this app’s audio settings. Use Retry Audio in the mixer.")
 
     controller.perform(.stopCapture)
     await controller.shutdown()

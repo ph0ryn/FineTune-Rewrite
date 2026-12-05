@@ -40,6 +40,7 @@ public final class AudioController: AudioCommandHandling {
   var owned: [AudioRouteKey: ManagedAudioRoute] = [:]
   var active: [String: [String: AudioRouteKey]] = [:]
   var captureRetryFailures: [String: AudioCaptureRetryFailure] = [:]
+  @ObservationIgnored var exhaustedBindingPlans: [String: AudioRoutePlan] = [:]
   var captureRetryRevision: UInt64 = 0
   var routeRetryRevisions: [String: UInt64] = [:]
   @ObservationIgnored var inFlightPreparations: Set<AudioRouteWorkID> = []
@@ -169,10 +170,11 @@ public final class AudioController: AudioCommandHandling {
     applicationObservationFailure = nil
     volumeState.cleanup(keeping: Set(values.map(\.processID)))
     for value in values {
-      if !previous.contains(where: {
-        $0.identifier == value.identifier && $0.processID == value.processID
-          && $0.processRevision == value.processRevision
-      }) {
+      let prior = previous.first { $0.identifier == value.identifier }
+      if value.isRunning, prior?.isRunning == false {
+        exhaustedBindingPlans[value.identifier] = nil
+      }
+      if prior?.processID != value.processID || prior?.processRevision != value.processRevision {
         volumeState.removeVolume(for: value.processID)
         restore(value)
       }

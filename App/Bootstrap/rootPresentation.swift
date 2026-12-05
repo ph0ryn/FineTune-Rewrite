@@ -235,7 +235,7 @@ final class RootPresentation {
   }
 
   private var routeWarning: String {
-    "App audio processing stopped. Use Retry Audio in the mixer."
+    "FineTune couldn’t apply this app’s audio settings. Use Retry Audio in the mixer."
   }
 
   private var cleanupWarning: String {

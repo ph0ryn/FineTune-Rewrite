@@ -31,8 +31,9 @@ extension AudioController {
 
   func reconcile(
     _ identifier: String, force: Bool = false, explicitRetry: Bool = false,
-    retryOnBindingChange: Bool = true
+    retryOnBindingChange: Bool = true, supersedeHandoff: Bool = false
   ) {
+    if explicitRetry { exhaustedBindingPlans[identifier] = nil }
     guard let application = app(identifier), !settingsStore.isIgnored(identifier),
       case .userInitiated(let sessionID) = captureIntent
     else {
@@ -79,6 +80,10 @@ extension AudioController {
     }
     let plan = AudioRoutePlan(
       processRevision: application.processRevision, sessionID: sessionID, outputs: chosen)
+    if let exhausted = exhaustedBindingPlans[identifier] {
+      guard !plan.hasSameBindings(as: exhausted) else { return }
+      exhaustedBindingPlans[identifier] = nil
+    }
     if routeRebuildDiagnosticsEnabled, let previous = plans[identifier],
       !plan.hasSameBindings(as: previous)
     {
@@ -95,7 +100,7 @@ extension AudioController {
       )
     }
     if !force, let previous = plans[identifier], plan.hasSameBindings(as: previous),
-      (!explicitRetry && routingTasks[identifier] != nil)
+      (!explicitRetry && !supersedeHandoff && routingTasks[identifier] != nil)
         || ((active[identifier] ?? [:]).count == plan.outputs.count
           && usableActiveRoutes(identifier, plan: plan).count == plan.outputs.count)
     {
@@ -124,15 +129,17 @@ extension AudioController {
     )
     let task = Task { [weak self] in
       guard let self else { return }
-      let bindingChanged = await self.apply(
+      let bindingFailure = await self.apply(
         plan, identifier: identifier, generation: generation, runtime: runtime, force: force,
         retryRevision: retryRevision)
       self.finishRoutingWork(workID)
-      if bindingChanged, retryOnBindingChange,
-        self.generations[identifier] == generation
-      {
+      guard let bindingFailure, self.generations[identifier] == generation else { return }
+      if retryOnBindingChange {
         // The native binding may stabilize without another inventory notification.
         self.reconcile(identifier, force: force, retryOnBindingChange: false)
+      } else {
+        self.exhaustedBindingPlans[identifier] = plan
+        self.routeFailures[identifier] = bindingFailure
       }
     }
     routingTaskIDs[identifier] = workID
@@ -193,10 +200,10 @@ extension AudioController {
     _ plan: AudioRoutePlan, identifier: String, generation: UInt64,
     runtime: any AudioRoutingRuntime, force: Bool,
     retryRevision: (capture: UInt64, route: UInt64)
-  ) async -> Bool {
+  ) async -> AudioRouteFailure? {
     var candidates: [ManagedAudioRoute] = []
     var attemptedAcquisition = false
-    var preparingOutput: AudioOutputDescriptor?
+    var operationOutput: AudioOutputDescriptor?
     var operationSessionID = plan.sessionID
     let reusable = force ? [:] : usableActiveRoutes(identifier, plan: plan)
     let retained = Set(reusable.values)
@@ -213,12 +220,11 @@ extension AudioController {
           appIdentifier: identifier, deviceUID: output.uid, generation: generation)
         let state = try makeState(identifier: identifier, output: currentOutput(output))
         attemptedAcquisition = true
-        preparingOutput = output
+        operationOutput = output
         let handle = try await prepareRoute(
           AudioRouteRequest(
             key: key, processRevision: plan.processRevision, initialState: state,
             captureIntent: .userInitiated(sessionID: plan.sessionID)), runtime: runtime)
-        preparingOutput = nil
         guard handle.key == key else {
           handle.cancel()
           _ = await handle.retire()
@@ -238,6 +244,7 @@ extension AudioController {
       // A binding-invalidated owner is already retiring and provides no playback to preserve.
       if previous.contains(where: { routeObservations[$0.key]?.failure?.kind != .bindingChanged }) {
         for record in candidates {
+          operationOutput = record.output
           if let observation = routeObservations[record.key] { try receiptSucceeded(observation) }
           let receipt = try await record.handle.startMuted(state: makeState(record))
           receive(receipt)
@@ -245,10 +252,12 @@ extension AudioController {
           try current(identifier, generation: generation)
         }
         for record in candidates {
+          operationOutput = record.output
           try await waitUntilArmed(record.key)
           try current(identifier, generation: generation)
         }
       }
+      operationOutput = nil
       for record in previous {
         operationSessionID = record.sessionID
         try await retire(record)
@@ -258,6 +267,7 @@ extension AudioController {
       try current(identifier, generation: generation)
       var committed = reusable
       for record in candidates {
+        operationOutput = record.output
         if let observation = routeObservations[record.key] { try receiptSucceeded(observation) }
         let receipt = try await record.handle.commit(state: makeState(record))
         receive(receipt)
@@ -275,6 +285,7 @@ extension AudioController {
       }
       // A candidate can invalidate while another output is being committed.
       for record in candidates {
+        operationOutput = record.output
         if let observation = routeObservations[record.key] { try receiptSucceeded(observation) }
       }
       active[identifier] = committed
@@ -303,7 +314,7 @@ extension AudioController {
       {
         // Preserve the actual failure even if it arrived late. Output rejection only blocks
         // another attempt on the failed physical binding; capture/cleanup failures stay latched.
-        let output = reason.scope == .outputBinding ? preparingOutput : nil
+        let output = reason.scope == .outputBinding ? operationOutput : nil
         captureRetryFailures[identifier] = AudioCaptureRetryFailure(
           failure: reason, output: output.map { ($0.uid, $0.bindingRevision) })
         routeFailures[identifier] = reason
@@ -326,9 +337,11 @@ extension AudioController {
         record.cancel()
         scheduleRetirement(record)
       }
-      return isCurrent && sameRetry && attemptedAcquisition && reason.kind == .bindingChanged
+      if isCurrent, sameRetry, operationOutput != nil, reason.kind == .bindingChanged {
+        return reason
+      }
     }
-    return false
+    return nil
   }
 
   func current(_ identifier: String, generation: UInt64) throws {
@@ -511,7 +524,7 @@ extension AudioController {
           record.cancel()
           scheduleRetirement(record)
           // In-flight candidates report through the handoff's bounded retry.
-          if isActive { reconcile(record.key.appIdentifier, force: true) }
+          if isActive { reconcile(record.key.appIdentifier, supersedeHandoff: true) }
         }
       }
     }
@@ -659,6 +672,7 @@ extension AudioController {
     }
     pendingReconciliations[identifier] = nil
     plans[identifier] = nil
+    exhaustedBindingPlans[identifier] = nil
     for record in owned.values where record.key.appIdentifier == identifier {
       record.cancel()
       scheduleRetirement(record)
