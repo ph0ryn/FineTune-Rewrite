@@ -40,8 +40,7 @@ extension AudioController {
       return
     }
     guard hasApplications, hasOutputs, applicationObservationFailure == nil,
-      outputObservationFailure == nil, !knownPermissionDenied,
-      captureRetryFailures[identifier] == nil
+      outputObservationFailure == nil, !knownPermissionDenied
     else { return }
     let available = Dictionary(uniqueKeysWithValues: outputs.map { ($0.uid, $0) })
     let wanted: Set<String>
@@ -59,6 +58,9 @@ extension AudioController {
     }
     if chosen.isEmpty, !followsDefault, let fallback = defaultOutputUID.flatMap({ available[$0] }) {
       chosen = [fallback]
+    }
+    if let failure = captureRetryFailures[identifier], chosen.isEmpty || failure.blocks(chosen) {
+      return
     }
     guard !chosen.isEmpty else {
       stopRoutes(for: identifier, cancelPending: false)
@@ -194,7 +196,7 @@ extension AudioController {
   ) async -> Bool {
     var candidates: [ManagedAudioRoute] = []
     var attemptedAcquisition = false
-    var preparingRoute = false
+    var preparingOutput: AudioOutputDescriptor?
     var operationSessionID = plan.sessionID
     let reusable = force ? [:] : usableActiveRoutes(identifier, plan: plan)
     let retained = Set(reusable.values)
@@ -211,12 +213,12 @@ extension AudioController {
           appIdentifier: identifier, deviceUID: output.uid, generation: generation)
         let state = try makeState(identifier: identifier, output: currentOutput(output))
         attemptedAcquisition = true
-        preparingRoute = true
+        preparingOutput = output
         let handle = try await prepareRoute(
           AudioRouteRequest(
             key: key, processRevision: plan.processRevision, initialState: state,
             captureIntent: .userInitiated(sessionID: plan.sessionID)), runtime: runtime)
-        preparingRoute = false
+        preparingOutput = nil
         guard handle.key == key else {
           handle.cancel()
           _ = await handle.retire()
@@ -286,9 +288,11 @@ extension AudioController {
         reason.kind != .bindingChanged,
         reason.kind != .permissionDenied || operationSessionID == plan.sessionID
       {
-        // A passive revision change is not a fresh permission attempt. Preserve the real
-        // returned failure even when its binding is stale; only an explicit retry releases it.
-        captureRetryFailures[identifier] = reason
+        // Preserve the actual failure even if it arrived late. Output rejection only blocks
+        // another attempt on the failed physical binding; capture/cleanup failures stay latched.
+        let output = reason.scope == .outputBinding ? preparingOutput : nil
+        captureRetryFailures[identifier] = AudioCaptureRetryFailure(
+          failure: reason, output: output.map { ($0.uid, $0.bindingRevision) })
         routeFailures[identifier] = reason
         if reason.kind == .permissionDenied { knownPermissionDenied = true }
       }
@@ -309,7 +313,7 @@ extension AudioController {
         record.cancel()
         scheduleRetirement(record)
       }
-      return isCurrent && sameRetry && preparingRoute && reason.kind == .bindingChanged
+      return isCurrent && sameRetry && preparingOutput != nil && reason.kind == .bindingChanged
     }
     return false
   }

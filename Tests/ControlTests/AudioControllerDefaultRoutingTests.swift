@@ -25,7 +25,8 @@ struct AudioControllerDefaultRoutingTests {
     settings.setDeviceRouting(for: pinned.identifier, deviceUID: "A")
     let runtime = ControlledRoutingRuntime()
     let failure = AudioRouteFailure(
-      kind: .unsupported, stage: "certifyFormat", code: -5101, message: "Initial format rejected")
+      kind: .unsupported, stage: "certifyFormat", code: -5101, message: "Initial format rejected",
+      scope: .outputBinding)
     runtime.prepareFailure = failure
     let writerFailure = MutableBox<AudioRouteFailure?>(
       AudioRouteFailure(stage: "output-write", message: "Write rejected"))

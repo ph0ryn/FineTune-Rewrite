@@ -79,6 +79,25 @@ struct NativeRouteFailureClassificationTests {
     #expect(failure.code == 7)
   }
 
+  @Test(
+    "Only output rejections are scoped to the physical binding",
+    arguments: [
+      (FT_NATIVE_UNAVAILABLE, FT_NATIVE_RESOLVE_OUTPUT, AudioRouteFailureScope.outputBinding),
+      (FT_NATIVE_UNSUPPORTED, FT_NATIVE_CERTIFY_FORMAT, AudioRouteFailureScope.outputBinding),
+      (FT_NATIVE_FAILURE, FT_NATIVE_CERTIFY_FORMAT, AudioRouteFailureScope.outputBinding),
+      (
+        FT_NATIVE_PERMISSION_DENIED, FT_NATIVE_CERTIFY_FORMAT, AudioRouteFailureScope.captureAttempt
+      ),
+      (FT_NATIVE_UNSUPPORTED, FT_NATIVE_READ_TAP, AudioRouteFailureScope.captureAttempt),
+      (FT_NATIVE_FAILURE, FT_NATIVE_STOP, AudioRouteFailureScope.captureAttempt),
+    ])
+  func failureScope(
+    kind: FTNativeFailureKind, operation: FTNativeOperation, expected: AudioRouteFailureScope
+  ) {
+    let failure = nativeRouteFailure(FTNativeError(kind: kind, operation: operation, code: 0))
+    #expect(failure.scope == expected)
+  }
+
   @Test("An operation outside the known native set still names a stage explicitly")
   func unknownOperationStaysExplicit() {
     let failure = nativeRouteFailure(
@@ -123,6 +142,17 @@ struct NativeRouteFailureMessageTests {
     #expect(
       failure.message
         == "This route has an unsupported format, processing configuration, or input topology.")
+  }
+
+  @Test("An inactive aggregate member names the active output mismatch")
+  func inactiveAggregateMemberIsNotAnUnsupportedFormat() {
+    let failure = nativeRouteFailure(
+      FTNativeError(
+        kind: FT_NATIVE_BINDING_CHANGED, operation: FT_NATIVE_CERTIFY_FORMAT,
+        code: Int32(FT_NATIVE_ACTIVE_OUTPUT_MISMATCH)))
+    #expect(failure.kind == .bindingChanged)
+    #expect(
+      failure.message == "The selected output is no longer the active device for this audio route.")
   }
 
   @Test("Other operations keep their existing message")

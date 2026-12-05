@@ -49,6 +49,73 @@ void acquisitionGuards() {
     }
 }
 
+void activeMemberMismatchRejected() {
+    inputs = 4;
+    // A wrong or empty active member list is a binding change, not an unsupported format.
+    for (const bool empty : {false, true}) {
+        resetFixture();
+        hal.activeMembersSet = true;
+        if (empty)
+            hal.activeMembers = {};
+        else
+            hal.activeMembers = {999};
+        const auto r = request(state());
+        FTNativeRoute *p = nullptr;
+        FTNativeError error{};
+        CHECK(ft_native_route_prepare(&r, &p, &error) == FT_NATIVE_FAILED);
+        CHECK(p == nullptr && hal.starts == 0 && hal.resources() == 0);
+        CHECK(error.kind == FT_NATIVE_BINDING_CHANGED);
+        CHECK(error.operation == FT_NATIVE_CERTIFY_FORMAT);
+        CHECK(error.code == FT_NATIVE_ACTIVE_OUTPUT_MISMATCH);
+    }
+    // A failed active-member read is an operational failure carrying the raw status.
+    resetFixture();
+    hal.activeMembersStatus = acquisitionError;
+    const auto r = request(state());
+    FTNativeRoute *p = nullptr;
+    FTNativeError error{};
+    CHECK(ft_native_route_prepare(&r, &p, &error) == FT_NATIVE_FAILED);
+    CHECK(p == nullptr && hal.starts == 0 && hal.resources() == 0);
+    CHECK(error.kind == FT_NATIVE_FAILURE && error.operation == FT_NATIVE_CERTIFY_FORMAT &&
+          error.code == acquisitionError);
+}
+
+void activeMemberChangeBlocksHandoff() {
+    inputs = 2;
+    // Start re-verifies active membership after the listeners are installed.
+    resetFixture();
+    auto initial = state();
+    auto started = prepare(request(initial));
+    REQUIRE(started);
+    hal.activeMembersSet = true;
+    hal.activeMembers = {999};
+    FTNativeError error{};
+    CHECK(ft_native_route_commit(started.get(), &initial, &error) == FT_NATIVE_FAILED);
+    CHECK(error.kind == FT_NATIVE_BINDING_CHANGED && error.operation == FT_NATIVE_CERTIFY_FORMAT &&
+          error.code == FT_NATIVE_ACTIVE_OUTPUT_MISMATCH);
+    CHECK(snapshot(started).phase == FT_NATIVE_ROUTE_FAILED);
+    started.reset();
+    CHECK(hal.resources() == 0);
+    // An armed silent route is re-verified before render permission, read-only.
+    resetFixture();
+    auto armed = prepare(request(state()));
+    REQUIRE(armed);
+    FTNativeError startError{};
+    CHECK(ft_native_route_start_muted(armed.get(), &initial, &startError) == FT_NATIVE_OK);
+    REQUIRE(!hal.ios.empty());
+    Signal before;
+    before.render(hal.ios.back());
+    CHECK(before.zero());
+    hal.activeMembersSet = true;
+    hal.activeMembers = {999};
+    auto permitted = state(2);
+    CHECK(ft_native_route_commit(armed.get(), &permitted, &error) == FT_NATIVE_FAILED);
+    CHECK(error.kind == FT_NATIVE_BINDING_CHANGED && error.operation == FT_NATIVE_CERTIFY_FORMAT &&
+          error.code == FT_NATIVE_ACTIVE_OUTPUT_MISMATCH);
+    armed.reset();
+    CHECK(hal.resources() == 0);
+}
+
 void capabilityAndCertificate() {
     inputs = 11;
     resetFixture();
@@ -374,7 +441,11 @@ void bluetoothTapPolicy() {
     CHECK(hal.requestedDrift == 1);
 }
 
-constexpr std::array<CaseUnit, 9> cases{{
+constexpr std::array<CaseUnit, 11> cases{{
+    {"Tests/NativeHALContractTests/main.cpp::activeMemberMismatchRejected",
+     activeMemberMismatchRejected},
+    {"Tests/NativeHALContractTests/main.cpp::activeMemberChangeBlocksHandoff",
+     activeMemberChangeBlocksHandoff},
     {"Tests/NativeHALContractTests/main.cpp::latestCommitState", latestCommitState},
     {"Tests/NativeHALContractTests/main.cpp::acquisitionGuards", acquisitionGuards},
     {"Tests/NativeHALContractTests/main.cpp::capabilityAndCertificate", capabilityAndCertificate},

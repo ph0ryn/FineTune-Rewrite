@@ -130,6 +130,10 @@ func nativeRouteFailure(_ error: FTNativeError) -> AudioRouteFailure {
   if error.operation == FT_NATIVE_USAGE_DESCRIPTION {
     message =
       "Audio capture is unavailable in this build. Use the configured FineTune-Rewrite app or AudioProbe build."
+  } else if error.operation == FT_NATIVE_CERTIFY_FORMAT,
+    error.code == FT_NATIVE_ACTIVE_OUTPUT_MISMATCH
+  {
+    message = "The selected output is no longer the active device for this audio route."
   } else if let rejected = resolveOutputMessage(error) {
     message = rejected
   } else {
@@ -151,8 +155,12 @@ func nativeRouteFailure(_ error: FTNativeError) -> AudioRouteFailure {
       message = "Native audio could not complete the requested operation."
     }
   }
+  let outputOperation =
+    error.operation == FT_NATIVE_RESOLVE_OUTPUT || error.operation == FT_NATIVE_CERTIFY_FORMAT
+  let outputRejection = kind == .unsupported || kind == .unavailable || kind == .nativeFailure
   return AudioRouteFailure(
-    kind: kind, stage: stage, code: error.code == 0 ? nil : error.code, message: message)
+    kind: kind, stage: stage, code: error.code == 0 ? nil : error.code, message: message,
+    scope: outputOperation && outputRejection ? .outputBinding : .captureAttempt)
 }
 
 func nativeRoutePhase(_ phase: FTNativePhase) -> AudioRoutePhase {

@@ -49,6 +49,17 @@ struct AudioRouteWorkID: Hashable {
   let generation: UInt64
 }
 
+struct AudioCaptureRetryFailure {
+  let failure: AudioRouteFailure
+  /// Nil for capture-wide failures, including permission and cleanup errors.
+  let output: (uid: String, revision: UInt64)?
+
+  func blocks(_ outputs: [AudioOutputDescriptor]) -> Bool {
+    guard let output else { return true }
+    return outputs.contains { $0.uid == output.uid && $0.bindingRevision == output.revision }
+  }
+}
+
 struct AudioRoutePlan: Equatable {
   let processRevision: UInt64
   let sessionID: UInt64

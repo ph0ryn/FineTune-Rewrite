@@ -130,6 +130,20 @@ public final class NativeAudioRoutingRuntime: AudioRoutingRuntime {
       recordCleanup(request.key, failure: nativeRouteFailure(packet.snapshot.cleanup_failure))
     }
     if packet.result != FT_NATIVE_OK || Task.isCancelled {
+      let failure = nativeRouteFailure(packet.failure)
+      if packet.result != FT_NATIVE_OK {
+        let error = packet.failure
+        if diagnosticsEnabled {
+          Self.diagnosticLogger.notice(
+            "prepare failed app=\(request.key.appIdentifier, privacy: .public) output=\(request.key.deviceUID, privacy: .public) generation=\(request.key.generation) failure=\(error.kind.rawValue)/\(error.operation.rawValue)/\(error.code)"
+          )
+        } else if failure.scope == .outputBinding || error.code == FT_NATIVE_ACTIVE_OUTPUT_MISMATCH
+        {
+          Self.diagnosticLogger.notice(
+            "output preparation rejected app=\(request.key.appIdentifier, privacy: .private) output=\(request.key.deviceUID, privacy: .private) generation=\(request.key.generation) failure=\(error.kind.rawValue)/\(error.operation.rawValue)/\(error.code)"
+          )
+        }
+      }
       if let invalidation = packet.invalidation {
         let detail = nativeInvalidationDescription(invalidation)
         Self.diagnosticLogger.notice(
@@ -143,7 +157,7 @@ public final class NativeAudioRoutingRuntime: AudioRoutingRuntime {
           reportCleanup: reportCleanup, reportRetired: reportRetired)
       }
       if Task.isCancelled { throw cancelledPreparation() }
-      throw nativeRouteFailure(packet.failure)
+      throw failure
     }
     guard let pointer = packet.pointer else {
       throw AudioRouteFailure(

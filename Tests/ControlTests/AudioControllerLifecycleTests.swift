@@ -71,6 +71,66 @@ struct AudioControllerLifecycleTests {
     await controller.shutdown()
   }
 
+  @Test(
+    "An output format rejection blocks only the failed output binding",
+    arguments: [false, true])
+  func formatFailureDoesNotBlockNewOutputBinding(sameUID: Bool) async {
+    let failure = AudioRouteFailure(
+      kind: .unsupported, stage: "certifyFormat", code: -5101, message: "Format rejected",
+      scope: .outputBinding)
+    let settings = InMemoryControlSettingsStore(explicitUserCaptureEnabled: true)
+    let runtime = ControlledRoutingRuntime()
+    runtime.prepareFailure = failure
+    let controller = makeController(settings: settings, runtime: runtime)
+    controller.observeApplications([application])
+    controller.observeOutputs([a], defaultUID: "A")
+    await controller.waitForCurrentWork()
+    #expect(controller.captureRetryFailure == failure)
+    #expect(runtime.requests.count == 1)
+
+    runtime.prepareFailure = nil
+    controller.observeOutputs([a], defaultUID: "A")
+    await controller.waitForCurrentWork()
+    #expect(runtime.requests.count == 1)
+
+    let replacement = AudioOutputDescriptor(
+      uid: sameUID ? "A" : "B", bindingRevision: 2, supportsAutoEQ: true,
+      processingGain: 0.5, volume: 0.6, isMuted: false)
+    controller.observeOutputs([replacement], defaultUID: replacement.uid)
+    await controller.waitForCurrentWork()
+    #expect(runtime.requests.count == 2)
+    #expect(controller.activeDeviceUIDs(for: application.identifier) == [replacement.uid])
+    #expect(controller.routeFailure == nil && controller.captureRetryFailure == nil)
+    await controller.shutdown()
+  }
+
+  @Test("A late rejection of the removed output cannot veto the queued replacement")
+  func lateOutputFailureDoesNotBlockReplacement() async throws {
+    let failure = AudioRouteFailure(
+      kind: .unavailable, stage: "resolveOutput", message: "Physical device disappeared",
+      scope: .outputBinding)
+    let settings = InMemoryControlSettingsStore(explicitUserCaptureEnabled: true)
+    let runtime = ControlledRoutingRuntime()
+    runtime.holdPreparation = ["A"]
+    runtime.onPrepareRequest = { request, _ in request.key.deviceUID == "A" ? failure : nil }
+    defer { runtime.releaseAllHeldGates() }
+    let controller = makeController(settings: settings, runtime: runtime)
+    let replacement = AudioOutputDescriptor(
+      uid: "B", bindingRevision: 1, supportsAutoEQ: true, processingGain: 0.5, volume: 0.6,
+      isMuted: false)
+    controller.observeApplications([application])
+    controller.observeOutputs([a], defaultUID: "A")
+    try await waitForPreparationStarted(count: 1, runtime: runtime, controller: controller)
+    controller.observeOutputs([replacement], defaultUID: "B")
+    runtime.releasePreparation("A")
+    await controller.waitForCurrentWork()
+    #expect(runtime.requests.map(\.key.deviceUID) == ["A", "B"])
+    #expect(runtime.maximumOutstandingPreparations == 1)
+    #expect(controller.activeDeviceUIDs(for: application.identifier) == ["B"])
+    #expect(controller.captureRetryFailure == nil)
+    await controller.shutdown()
+  }
+
   @Test("Passive binding churn cannot stack acquisitions or erase the pending native failure")
   func pendingPassiveChurnDoesNotAccumulateAcquisitions() async throws {
     let failure = AudioRouteFailure(

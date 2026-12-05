@@ -82,19 +82,28 @@ public enum AudioRouteFailureKind: Equatable, Sendable {
   case nativeFailure
 }
 
+public enum AudioRouteFailureScope: Equatable, Sendable {
+  case captureAttempt
+  case outputBinding
+}
+
 public struct AudioRouteFailure: Error, Equatable, Sendable {
   public let kind: AudioRouteFailureKind
   public let stage: String
   public let code: Int32?
   public let message: String
+  /// Whether a preparation rejection applies only to the attempted output binding.
+  public let scope: AudioRouteFailureScope
 
   public init(
-    kind: AudioRouteFailureKind = .nativeFailure, stage: String, code: Int32? = nil, message: String
+    kind: AudioRouteFailureKind = .nativeFailure, stage: String, code: Int32? = nil,
+    message: String, scope: AudioRouteFailureScope = .captureAttempt
   ) {
     self.kind = kind
     self.stage = stage
     self.code = code
     self.message = message
+    self.scope = scope
   }
 }
 

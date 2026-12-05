@@ -51,6 +51,10 @@ typedef enum FTNativeOperation {
     FT_NATIVE_DESTROY_TAP
 } FTNativeOperation;
 
+// FT_NATIVE_BINDING_CHANGED at FT_NATIVE_CERTIFY_FORMAT: the aggregate's active subdevices
+// are not exactly the requested physical device. This is a local code, not an OSStatus.
+enum { FT_NATIVE_ACTIVE_OUTPUT_MISMATCH = -5103 };
+
 // Operation-local codes for an FT_NATIVE_RESOLVE_OUTPUT rejection, which always reports
 // FT_NATIVE_UNSUPPORTED. Each names the observed condition that failed so a failure stays
 // attributable after the device state changed; none of them is an OSStatus or a HAL selector.

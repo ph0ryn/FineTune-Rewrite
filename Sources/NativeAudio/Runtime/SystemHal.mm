@@ -314,6 +314,9 @@ OSStatus streamUsage(AudioObjectID device, AudioDeviceIOProcID io, AudioObjectPr
             return kAudioHardwareIllegalOperationError;
     return noErr;
 }
+OSStatus activeSubDevices(void *, AudioObjectID aggregate, std::vector<AudioObjectID> &members) {
+    return array(aggregate, kAudioAggregateDevicePropertyActiveSubDeviceList, members);
+}
 OSStatus certify(void *, AudioObjectID aggregate, AudioDeviceIOProcID io,
                  const OutputDevice &physical, const TapDescription &tap,
                  FormatCertificate &output) {
@@ -453,6 +456,7 @@ const HalAPI &systemHalAPI() noexcept {
         [](void *, AudioObjectID device, AudioDeviceIOProcID io) {
             return AudioDeviceDestroyIOProcID(device, io);
         },
+        activeSubDevices,
         certify,
         [](void *, AudioObjectID device, AudioDeviceIOProcID io) {
             return AudioDeviceStart(device, io);

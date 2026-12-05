@@ -72,6 +72,10 @@ struct FakeHAL {
     UInt32 maximumFrames = 64, subTapOffset = 4000, inputFirstChannel = 1;
     double nominalRate = 48000;
     std::uint32_t creates = 0, starts = 0, stops = 0, nextID = 1000, listenerAttempts = 0;
+    // Empty activeMembers with activeMembersSet=false models the healthy single-member state.
+    bool activeMembersSet = false;
+    std::vector<AudioObjectID> activeMembers;
+    OSStatus activeMembersStatus = noErr;
     std::vector<Tap> taps;
     std::vector<Aggregate> aggregates;
     std::vector<IO> ios;
@@ -83,6 +87,9 @@ struct FakeHAL {
     bool aggregateExists(AudioObjectID id) const {
         return std::any_of(aggregates.begin(), aggregates.end(),
                            [id](const auto &a) { return a.id == id; });
+    }
+    AudioObjectID physicalIDFor(const std::string &uid) const {
+        return uid == "fixture-a" ? 801 : 802;
     }
     void disappearAggregate(AudioObjectID id) {
         std::erase_if(aggregates, [id](const auto &a) { return a.id == id; });
@@ -236,6 +243,22 @@ struct FakeHAL {
                 return cleanupError;
             std::erase_if(f.ios, [id](const auto &i) { return i.id == id; });
             return noErr;
+        };
+        a.activeSubDevices = [](void *c, AudioObjectID device,
+                                std::vector<AudioObjectID> &members) -> OSStatus {
+            auto &f = at(c);
+            if (f.activeMembersStatus != noErr)
+                return f.activeMembersStatus;
+            if (f.activeMembersSet) {
+                members = f.activeMembers;
+                return noErr;
+            }
+            for (const auto &aggregate : f.aggregates)
+                if (aggregate.id == device) {
+                    members = {f.physicalIDFor(aggregate.outputUID)};
+                    return noErr;
+                }
+            return kAudioHardwareBadDeviceError;
         };
         a.certify = [](void *c, AudioObjectID device, AudioDeviceIOProcID,
                        const OutputDevice &physical, const TapDescription &,

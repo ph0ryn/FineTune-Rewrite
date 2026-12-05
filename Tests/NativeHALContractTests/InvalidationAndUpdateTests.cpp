@@ -302,6 +302,53 @@ void bufferFrameSizeChangeInvalidates() {
     }
 }
 
+void activeMemberChangeInvalidates() {
+    inputs = 1;
+    resetFixture();
+    auto route = prepare(request(state()));
+    REQUIRE(route && !hal.ios.empty());
+    const auto io = hal.ios.back();
+    commit(route, state());
+    Signal before;
+    before.render(io);
+    CHECK(!before.zero());
+
+    const auto watched =
+        std::find_if(hal.listeners.begin(), hal.listeners.end(), [&](const auto &l) {
+            return l.object == io.device &&
+                   l.property.mSelector == kAudioAggregateDevicePropertyActiveSubDeviceList &&
+                   l.property.mScope == kAudioObjectPropertyScopeGlobal &&
+                   l.property.mElement == kAudioObjectPropertyElementMain;
+        });
+    REQUIRE(watched != hal.listeners.end());
+    const auto listener = *watched;
+    // No other change notification or malformed callback is needed to stop rendering.
+    CHECK(listener.callback(listener.object, 1, &listener.property, listener.data) == noErr);
+    Signal after;
+    after.render(io);
+    CHECK(after.zero());
+    const auto snapshotAfterChange = snapshot(route);
+    CHECK(snapshotAfterChange.phase == FT_NATIVE_ROUTE_FAILED);
+    CHECK(snapshotAfterChange.failure.kind == FT_NATIVE_BINDING_CHANGED);
+    CHECK(snapshotAfterChange.failure.operation == FT_NATIVE_CERTIFY_FORMAT);
+    const auto observation = invalidation(route);
+    CHECK(observation.source == FT_NATIVE_INVALIDATION_PROPERTY);
+    CHECK(observation.property_selector == kAudioAggregateDevicePropertyActiveSubDeviceList);
+
+    route.reset();
+    CHECK(hal.resources() == 0);
+    auto replacement = prepare(request(state()));
+    REQUIRE(replacement && !hal.ios.empty());
+    commit(replacement, state());
+    CHECK(listener.callback(listener.object, 1, &listener.property, listener.data) == noErr);
+    CHECK(sameInvalidation(invalidation(replacement), {}));
+    Signal late;
+    late.render(hal.ios.back());
+    CHECK(!late.zero());
+    replacement.reset();
+    CHECK(hal.resources() == 0);
+}
+
 void bufferFrameSizeListenerFailureRetainsDebt() {
     inputs = 2;
     for (bool debt : {false, true}) {
@@ -629,7 +676,9 @@ void idleCallbackResetsPeak() {
     CHECK(hal.resources() == 0);
 }
 
-constexpr std::array<CaseUnit, 11> cases{{
+constexpr std::array<CaseUnit, 12> cases{{
+    {"Tests/NativeHALContractTests/main.cpp::activeMemberChangeInvalidates",
+     activeMemberChangeInvalidates},
     {"Tests/NativeHALContractTests/main.cpp::invalidationInitialAndNoninvalidatingErrors",
      invalidationInitialAndNoninvalidatingErrors},
     {"Tests/NativeHALContractTests/main.cpp::invalidationPropertyMetadataAndArchive",

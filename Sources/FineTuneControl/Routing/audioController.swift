@@ -39,7 +39,7 @@ public final class AudioController: AudioCommandHandling {
   var plans: [String: AudioRoutePlan] = [:]
   var owned: [AudioRouteKey: ManagedAudioRoute] = [:]
   var active: [String: [String: AudioRouteKey]] = [:]
-  var captureRetryFailures: [String: AudioRouteFailure] = [:]
+  var captureRetryFailures: [String: AudioCaptureRetryFailure] = [:]
   var captureRetryRevision: UInt64 = 0
   var routeRetryRevisions: [String: UInt64] = [:]
   @ObservationIgnored var inFlightPreparations: Set<AudioRouteWorkID> = []
@@ -105,10 +105,10 @@ public final class AudioController: AudioCommandHandling {
     routeFailures.keys.sorted().first.flatMap { routeFailures[$0] }
   }
 
-  /// A failed acquisition awaiting an explicit retry, not an authorization status.
+  /// A failed acquisition awaiting recovery, not an authorization status.
   /// Another app succeeding does not erase this failure; nil does not imply permission.
   public var captureRetryFailure: AudioRouteFailure? {
-    captureRetryFailures.keys.sorted().first.flatMap { captureRetryFailures[$0] }
+    captureRetryFailures.keys.sorted().first.flatMap { captureRetryFailures[$0]?.failure }
   }
 
   public var unavailableAutoEQProfiles: [String: String] {

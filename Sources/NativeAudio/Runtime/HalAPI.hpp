@@ -94,6 +94,7 @@ struct HalAPI {
     OSStatus (*createIOProc)(void *, AudioObjectID, AudioDeviceIOProc, void *,
                              AudioDeviceIOProcID &) = nullptr;
     OSStatus (*destroyIOProc)(void *, AudioObjectID, AudioDeviceIOProcID) = nullptr;
+    OSStatus (*activeSubDevices)(void *, AudioObjectID, std::vector<AudioObjectID> &) = nullptr;
     OSStatus (*certify)(void *, AudioObjectID, AudioDeviceIOProcID, const OutputDevice &,
                         const TapDescription &, FormatCertificate &) = nullptr;
     OSStatus (*start)(void *, AudioObjectID, AudioDeviceIOProcID) = nullptr;

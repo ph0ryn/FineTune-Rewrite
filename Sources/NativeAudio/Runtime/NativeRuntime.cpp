@@ -418,6 +418,19 @@ FTNativeError update(FTNativeRoute &route, const FTNativeOutputState &state) {
     route.accepted = state.revision;
     return {};
 }
+// Aggregate identity can outlive a different active backing member: Core Audio may restart
+// the same private aggregate against another physical device after the original is
+// deactivated. Verify the active member itself, not only configured membership.
+FTNativeError activeOutputError(FTNativeRoute &route) {
+    std::vector<AudioObjectID> members;
+    const auto status = route.api.activeSubDevices(route.api.context, route.aggregate, members);
+    if (status != noErr)
+        return failure(FT_NATIVE_FAILURE, FT_NATIVE_CERTIFY_FORMAT, status);
+    if (members.size() != 1 || members.front() != route.physical.id)
+        return failure(FT_NATIVE_BINDING_CHANGED, FT_NATIVE_CERTIFY_FORMAT,
+                       FT_NATIVE_ACTIVE_OUTPUT_MISMATCH);
+    return {};
+}
 FTNativeError recheck(FTNativeRoute &route) {
     if (auto error = binding(route); error.kind != FT_NATIVE_NO_FAILURE)
         return error;
@@ -435,6 +448,8 @@ FTNativeError recheck(FTNativeRoute &route) {
     auto status = route.api.inspectTap(route.api.context, route.tap, tap);
     if (status != noErr)
         return failure(FT_NATIVE_BINDING_CHANGED, FT_NATIVE_READ_TAP, status);
+    if (auto error = activeOutputError(route); error.kind != FT_NATIVE_NO_FAILURE)
+        return error;
     FormatCertificate currentFormat;
     status = route.api.certify(route.api.context, route.aggregate, route.io, current, tap,
                                currentFormat);
@@ -527,11 +542,13 @@ FTNativeError installListeners(FTNativeRoute &route) {
             status != noErr)
             return failure(FT_NATIVE_FAILURE, FT_NATIVE_INSTALL_LISTENERS, status);
     }
-    // This route's private tap policy is immutable after creation; observe its composition.
-    for (auto selector : std::array<AudioObjectPropertySelector, 6>{
+    // This route's private tap policy is immutable after creation; observe its composition
+    // and the active backing member, which can change without a new aggregate identity.
+    for (auto selector : std::array<AudioObjectPropertySelector, 7>{
              kAudioAggregateDevicePropertyComposition, kAudioAggregateDevicePropertyTapList,
              kAudioAggregateDevicePropertySubTapList,
              kAudioAggregateDevicePropertyFullSubDeviceList,
+             kAudioAggregateDevicePropertyActiveSubDeviceList,
              kAudioAggregateDevicePropertyMainSubDevice, kAudioDevicePropertyBufferFrameSize})
         if (const auto status = add(route.aggregate, selector); status != noErr)
             return failure(FT_NATIVE_FAILURE, FT_NATIVE_INSTALL_LISTENERS, status);
@@ -665,6 +682,8 @@ FTNativeResult prepareWithHal(const FTNativeRouteRequest *request, FTNativeRoute
     auto &render = *route->render;
     if (!validCertificate(render.format, route->physical, route->tapDescription))
         return abort(failure(FT_NATIVE_UNSUPPORTED, FT_NATIVE_CERTIFY_FORMAT, invalidFormat));
+    if (auto problem = activeOutputError(*route); problem.kind != FT_NATIVE_NO_FAILURE)
+        return abort(problem);
     render.input.reset(new (std::nothrow) float[render.format.maximumFrames * 2]);
     render.output.reset(new (std::nothrow) float[render.format.maximumFrames * 2]);
     render.pipeline.reset(ft_pipeline_create(request->initial_state.target_gain));
@@ -734,6 +753,10 @@ extern "C" FTNativeResult ft_native_route_commit(FTNativeRoute *route,
         if (problem.kind == FT_NATIVE_NO_FAILURE &&
             !route->render->armed.load(std::memory_order_acquire))
             problem = failure(FT_NATIVE_UNAVAILABLE, FT_NATIVE_START, invalidInput);
+        if (problem.kind == FT_NATIVE_NO_FAILURE)
+            // An armed silent route may have survived an unnoticed topology change; verify the
+            // active output member read-only instead of rewriting stream usage on running IO.
+            problem = activeOutputError(*route);
         if (problem.kind == FT_NATIVE_NO_FAILURE) {
             route->render->minimumRevision.store(state->revision, std::memory_order_release);
             route->render->permit.store(true, std::memory_order_release);
