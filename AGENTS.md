@@ -17,6 +17,13 @@ Compatibility does not include reproducing known bugs; distinguish intended beha
 The [architecture](docs/architecture.md) document is the source of truth for responsibility boundaries, state and audio resource ownership, and real-time boundaries.
 Validate aggregate handling, channel mapping, switching strategies, first-audio behavior, and idle handling on real hardware; never treat a passing build as proof of audio correctness or real-time safety.
 
+## Development Launch
+
+Always launch the app with `FINETUNE_AUDIO_DIAGNOSTICS=1` during development, including manual checks that seem unrelated to routing.
+Route failures reported after the fact are diagnosed from the `AudioRoute` log, so a launch without diagnostics loses the evidence that cannot be reproduced later.
+
+The launch command and diagnostic fields are listed in the [reference](docs/reference.md).
+
 ## Document Roles
 
 | Document | Question It Answers |
