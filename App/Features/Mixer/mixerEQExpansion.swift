@@ -12,6 +12,7 @@ struct MixerEQExpansion<Content: View>: View {
   let isExpanded: Bool
   @ViewBuilder let content: () -> Content
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.displayScale) private var displayScale
   @State private var phase: Phase
 
   init(isExpanded: Bool, @ViewBuilder content: @escaping () -> Content) {
@@ -21,7 +22,7 @@ struct MixerEQExpansion<Content: View>: View {
   }
 
   var body: some View {
-    MixerEQRevealLayout(progress: phase == .expanded ? 1 : 0) {
+    MixerEQRevealLayout(progress: phase == .expanded ? 1 : 0, displayScale: displayScale) {
       if phase != .collapsed { content().transition(.identity) }
     }
     .clipped()
@@ -47,6 +48,7 @@ struct MixerEQExpansion<Content: View>: View {
 
 struct MixerEQRevealLayout: Layout {
   var progress: CGFloat
+  let displayScale: CGFloat
 
   var animatableData: CGFloat {
     get { progress }
@@ -58,7 +60,10 @@ struct MixerEQRevealLayout: Layout {
       subviews.first?.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil)) ?? .zero
     // Keep the clip full-width even before the panel is mounted; only its height should grow.
     let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? ideal.width
-    return CGSize(width: width, height: ideal.height * progress)
+    // Match AppKit's display-pixel sizing before layout, so it cannot recenter the hosting
+    // content around a fractional height and move native controls above the reveal.
+    let height = (ideal.height * progress * displayScale).rounded() / displayScale
+    return CGSize(width: width, height: height)
   }
 
   func placeSubviews(

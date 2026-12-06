@@ -71,18 +71,26 @@ struct PopupLayoutTests {
     #expect(source.events.isEmpty)
   }
 
-  @Test("The EQ reveal adds only its visible height to the popover", arguments: [0.0, 0.5, 1.0])
-  func eqRevealContributesVisibleHeight(progress: CGFloat) {
+  @Test(
+    "The EQ reveal adds only its visible height, aligned to display pixels",
+    arguments: [0.0, 0.502, 1.0], [1.0, 2.0])
+  func eqRevealContributesVisibleHeight(progress: CGFloat, displayScale: CGFloat) {
     _ = NSApplication.shared
     let content = VStack(spacing: 0) {
       Color.clear.frame(width: 320, height: 40)
-      MixerEQRevealLayout(progress: progress) {
+      MixerEQRevealLayout(progress: progress, displayScale: displayScale) {
         Color.clear.frame(width: 320, height: 160)
       }
     }
     .fixedSize()
     let popover = MenuBarPresentation.makePopover(content: content)
-    #expect(popover.contentSize == NSSize(width: 320, height: 40 + 160 * progress))
+    let expectedHeight: CGFloat
+    switch progress {
+    case 0: expectedHeight = 40
+    case 1: expectedHeight = 200
+    default: expectedHeight = displayScale == 1 ? 120 : 120.5
+    }
+    #expect(popover.contentSize == NSSize(width: 320, height: expectedHeight))
   }
 
   @Test("The collapsed EQ keeps the full reveal width before the panel is mounted")
