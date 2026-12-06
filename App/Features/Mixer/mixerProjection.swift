@@ -124,11 +124,18 @@ struct MixerBindings {
   let actions: MixerActions
   /// Fresh state, for event handlers only. A view body or binding getter must not call it.
   let readFresh: () -> MixerSnapshot
+  /// One index per render pass: expanded rows resolve their row 20+ times per binding get.
+  private let appsByID: [String: MixerAppPresentation]
 
   init(snapshot: MixerSnapshot, actions: MixerActions, readFresh: (() -> MixerSnapshot)? = nil) {
     self.snapshot = snapshot
     self.actions = actions
     self.readFresh = readFresh ?? { snapshot }
+    var appsByID: [String: MixerAppPresentation] = [:]
+    appsByID.reserveCapacity(snapshot.apps.count)
+    // First occurrence wins, matching the linear lookup this replaces.
+    for app in snapshot.apps where appsByID[app.id] == nil { appsByID[app.id] = app }
+    self.appsByID = appsByID
   }
 
   /// Live drag exchange: the dragged row and the row under the pointer trade places immediately.
@@ -144,7 +151,7 @@ struct MixerBindings {
   }
 
   func current(_ app: MixerAppPresentation) -> MixerAppPresentation {
-    snapshot.apps.first { $0.id == app.id } ?? app
+    appsByID[app.id] ?? app
   }
 
   func freshApp(_ app: MixerAppPresentation) -> MixerAppPresentation {
@@ -213,11 +220,12 @@ struct MixerBindings {
   }
 
   func deviceIcon(_ row: MixerDevicePresentation, scope: MixerDeviceScope) -> NSImage? {
-    let automatic =
-      row.device.icon
-      ?? NSImage(systemSymbolName: row.automaticSymbol(scope: scope), accessibilityDescription: nil)
+    // The automatic symbol is only resolved when no override wins, and resolved symbols are cached.
     return DeviceIconResolver.displayIcon(
-      overrideSymbol: row.iconOverride, automatic: automatic, deviceName: row.device.name)
+      overrideSymbol: row.iconOverride,
+      automatic: row.device.icon
+        ?? DeviceIconResolver.symbolImage(row.automaticSymbol(scope: scope)),
+      deviceName: row.device.name)
   }
 
   /// Mouse and keyboard resolve the current UID's same UI intent; no stale row supplies mute state.

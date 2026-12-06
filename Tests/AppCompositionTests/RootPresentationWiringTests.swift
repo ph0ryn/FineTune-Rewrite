@@ -380,6 +380,46 @@ struct RootPresentationWiringTests {
     #expect(presentation.settingsSnapshot().error == nil)
   }
 
+  @Test("Route faults belong to requested running apps, not saved idle or ignored rows")
+  func routeRequestsRequireRunningAndUnignoredApps() async throws {
+    let runtime = RoutingProbeRuntime()
+    let fixture = try RootPresentationFixture(runtime: runtime)
+    defer { fixture.cleanUp() }
+    let running = fixture.app(id: 101, uid: "unit.live", name: "Live")
+    let ignored = fixture.app(id: 102, uid: "unit.ignored", name: "Ignored")
+    let idle = AudioApp(
+      id: 103, processObjectIDs: [803], name: "Idle",
+      icon: NSImage(size: NSSize(width: 1, height: 1)), bundleID: "unit.idle", isRunning: false,
+      processRevision: 1)
+    fixture.processes.apps = [running, ignored]
+    fixture.processes.present = [running, ignored, idle]
+    fixture.graph.engine.ingestObservations()
+    let controller = fixture.graph.controller
+    controller.perform(.setPinned(identifier: "unit.idle", pinned: true))
+    controller.perform(.setIgnored(identifier: "unit.ignored", ignored: true))
+    controller.observeOutputs(
+      [
+        AudioOutputDescriptor(
+          uid: "speaker", bindingRevision: 1, supportsAutoEQ: false, processingGain: 1, volume: 0.5,
+          isMuted: false)
+      ], defaultUID: "speaker")
+    controller.perform(.requestCaptureStart)
+    await controller.waitForCurrentWork()
+    let live = try #require(runtime.handle("speaker"))
+
+    // Every row owns a failed route, so only request identity can hide its fault message.
+    for identifier in ["unit.idle", "unit.ignored"] {
+      let key = AudioRouteKey(appIdentifier: identifier, deviceUID: "speaker", generation: 1)
+      controller.routeObservations[key] = AudioRouteObservation(key: key, phase: .failed)
+    }
+    live.onObservation?(AudioRouteObservation(key: live.key, phase: .failed))
+    let snapshot = fixture.presentation().mixerSnapshot()
+    #expect(snapshot.apps.first { $0.id == "unit.live" }?.routeStatus != nil)
+    #expect(snapshot.apps.first { $0.id == "unit.idle" }?.routeStatus == nil)
+    #expect(snapshot.apps.first { $0.id == "unit.ignored" }?.routeStatus == nil)
+    await controller.shutdown()
+  }
+
   @Test(
     "Native cleanup warnings follow matching release, not the latest diagnostic or other recovery")
   func nativeCleanupWarningsFollowUnresolvedOwners() async throws {

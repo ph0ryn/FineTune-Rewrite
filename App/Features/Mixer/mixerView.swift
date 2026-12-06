@@ -337,7 +337,8 @@ struct MixerView: View {
             device: device,
             icon: bindings.deviceIcon(device, scope: sectionScope),
             isInput: sectionScope == .input,
-            isHidden: bindings.current(device, scope: sectionScope).isHidden,
+            // The row renders its render snapshot; only the toggle event reads fresh hidden state.
+            isHidden: device.isHidden,
             onDragBegin: {
               draggedDeviceUID = device.id
               livePriority = connected.map(\.id)
