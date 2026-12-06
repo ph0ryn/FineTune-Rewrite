@@ -102,6 +102,12 @@ final class MenuBarPopupContentController: NSViewController {
     publishContentSize(size)
   }
 
+  func detach() {
+    hosting.rootView = AnyView(EmptyView())
+    if isViewLoaded { view.removeFromSuperview() }
+    hosting.removeFromParent()
+  }
+
   private func publishContentSize(_ size: NSSize) {
     guard preferredContentSize != size else { return }
     preferredContentSize = size
@@ -163,14 +169,16 @@ final class MenuBarPresentation: NSObject, NSPopoverDelegate {
 
   private func releasePopover(_ target: NSPopover) {
     target.delegate = nil
+    (target.contentViewController as? MenuBarPopupContentController)?.detach()
     target.contentViewController = nil
     if popover === target { popover = nil }
   }
 
   @objc func toggle() {
     if let popover, popover.isShown {
-      popover.performClose(nil)
-      if !popover.isShown { releasePopover(popover) }
+      // `animates` is false, so close synchronously to detach SwiftUI hosting immediately.
+      popover.close()
+      releasePopover(popover)
     } else if let button = statusItem.button {
       // Create a fresh NSPopover on open and release it on close so its internal popover window
       // does not retain RenderBox/IOSurface backing while hidden.
@@ -201,6 +209,7 @@ final class MenuBarPresentation: NSObject, NSPopoverDelegate {
     if let popover {
       popover.delegate = nil
       popover.close()
+      (popover.contentViewController as? MenuBarPopupContentController)?.detach()
       popover.contentViewController = nil
       self.popover = nil
     }
