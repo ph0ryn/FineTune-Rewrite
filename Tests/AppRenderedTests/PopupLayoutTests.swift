@@ -85,6 +85,16 @@ struct PopupLayoutTests {
     #expect(popover.contentSize == NSSize(width: 320, height: 40 + 160 * progress))
   }
 
+  @Test("The collapsed EQ keeps the full reveal width before the panel is mounted")
+  func collapsedEQKeepsRevealWidth() {
+    _ = NSApplication.shared
+    let host = NSHostingController(
+      rootView: MixerEQExpansion(isExpanded: false) {
+        Color.clear.frame(height: 160)
+      })
+    #expect(host.sizeThatFits(in: NSSize(width: 320, height: 160)) == NSSize(width: 320, height: 0))
+  }
+
   @Test("Popover content size follows cold, warm, shrink, and equalizer expansion transitions")
   func popoverResizesOnSnapshotAndEqualizerChanges() throws {
     let source = MixerTestSource()

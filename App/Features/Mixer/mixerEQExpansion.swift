@@ -54,9 +54,11 @@ struct MixerEQRevealLayout: Layout {
   }
 
   func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-    guard let panel = subviews.first else { return .zero }
-    let ideal = panel.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
-    return CGSize(width: ideal.width, height: ideal.height * progress)
+    let ideal =
+      subviews.first?.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil)) ?? .zero
+    // Keep the clip full-width even before the panel is mounted; only its height should grow.
+    let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? ideal.width
+    return CGSize(width: width, height: ideal.height * progress)
   }
 
   func placeSubviews(
