@@ -1,3 +1,4 @@
+#include "../FiniteBlock.hpp"
 #include "AudioDSP/AudioDSP.hpp"
 
 #include <algorithm>
@@ -242,6 +243,13 @@ Status BiquadProcessor::process(std::span<const ConstChannelView> input,
 Status BiquadProcessor::processStereo(const float *input, float *output,
                                       std::size_t frameCount) noexcept {
     const auto sampleCount = frameCount * 2;
+#if defined(__aarch64__)
+    if (!detail::allFinite(input, sampleCount)) {
+        std::fill_n(output, sampleCount, 0.0F);
+        reset();
+        return Status::nonFiniteSignal;
+    }
+#else
     for (std::size_t index = 0; index < sampleCount; ++index) {
         if (!std::isfinite(input[index])) {
             std::fill_n(output, sampleCount, 0.0F);
@@ -249,41 +257,69 @@ Status BiquadProcessor::processStereo(const float *input, float *output,
             return Status::nonFiniteSignal;
         }
     }
+#endif
     if (!enabled_ || prepared_.activeCount_ == 0) {
         if (input != output) {
             std::copy_n(input, sampleCount, output);
         }
         return Status::ok;
     }
-    for (std::size_t frame = 0; frame < frameCount; ++frame) {
 #if defined(__aarch64__)
-        // Both channels share one double-precision lane pair. FMA keeps the three-tap
-        // recurrence to its minimum instruction count; the fused rounding is monotone and every
-        // compatibility tolerance is expressed in dB, never as a bit-exact filter result.
+    // Delay state and coefficients are hoisted out of the frame loop: the packed lane pair and the
+    // pre-negated/splatted coefficients are loop-invariant, so the per-frame work is five FMA-class
+    // operations per active section instead of a rebuild of all five vectors. The output finiteness
+    // check is fused into the same pass over `output` that stores each frame.
+    const std::size_t activeCount = prepared_.activeCount_;
+    std::array<std::size_t, maxBiquadSections> sections{};
+    std::array<float64x2_t, maxBiquadSections> b0{}, b1{}, b2{}, a1{}, a2{}, z1{}, z2{};
+    for (std::size_t active = 0; active < activeCount; ++active) {
+        const auto section = prepared_.activeSections_[active];
+        const auto &c = prepared_.sections_[section];
+        sections[active] = section;
+        b0[active] = vdupq_n_f64(c[0]);
+        b1[active] = vdupq_n_f64(c[1]);
+        b2[active] = vdupq_n_f64(c[2]);
+        a1[active] = vnegq_f64(vdupq_n_f64(c[3]));
+        a2[active] = vnegq_f64(vdupq_n_f64(c[4]));
+        z1[active] = {delays_[0][section].z1, delays_[1][section].z1};
+        z2[active] = {delays_[0][section].z2, delays_[1][section].z2};
+    }
+    uint32x2_t outputFinite = vdup_n_u32(0xFFFFFFFFU);
+    const float32x2_t maximumLane = vdup_n_f32(std::numeric_limits<float>::max());
+    for (std::size_t frame = 0; frame < frameCount; ++frame) {
+        // Both channels share one double-precision lane pair. FMA keeps the three-tap recurrence
+        // to its minimum instruction count; the fused rounding is monotone and every compatibility
+        // tolerance is expressed in dB, never as a bit-exact filter result.
         float64x2_t sample = vcvt_f64_f32(vld1_f32(input + frame * 2));
-        for (std::size_t active = 0; active < prepared_.activeCount_; ++active) {
-            const auto section = prepared_.activeSections_[active];
-            const auto &c = prepared_.sections_[section];
-            auto &left = delays_[0][section];
-            auto &right = delays_[1][section];
-            const float64x2_t z1 = {left.z1, right.z1};
-            const float64x2_t z2 = {left.z2, right.z2};
-            const float64x2_t b0 = vdupq_n_f64(c[0]);
-            const float64x2_t b1 = vdupq_n_f64(c[1]);
-            const float64x2_t b2 = vdupq_n_f64(c[2]);
-            const float64x2_t a1 = vnegq_f64(vdupq_n_f64(c[3]));
-            const float64x2_t a2 = vnegq_f64(vdupq_n_f64(c[4]));
-            const float64x2_t filtered = vfmaq_f64(z1, b0, sample);
-            const float64x2_t nextZ1 = vfmaq_f64(vfmaq_f64(z2, b1, sample), a1, filtered);
-            const float64x2_t nextZ2 = vfmaq_f64(vmulq_f64(b2, sample), a2, filtered);
-            left.z1 = vgetq_lane_f64(nextZ1, 0);
-            left.z2 = vgetq_lane_f64(nextZ2, 0);
-            right.z1 = vgetq_lane_f64(nextZ1, 1);
-            right.z2 = vgetq_lane_f64(nextZ2, 1);
+        for (std::size_t active = 0; active < activeCount; ++active) {
+            const auto filtered = vfmaq_f64(z1[active], b0[active], sample);
+            const auto nextZ1 =
+                vfmaq_f64(vfmaq_f64(z2[active], b1[active], sample), a1[active], filtered);
+            z2[active] = vfmaq_f64(vmulq_f64(b2[active], sample), a2[active], filtered);
+            z1[active] = nextZ1;
             sample = filtered;
         }
-        vst1_f32(output + frame * 2, vcvt_f32_f64(sample));
+        const float32x2_t narrowed = vcvt_f32_f64(sample);
+        outputFinite = vand_u32(outputFinite, vcge_f32(maximumLane, vabs_f32(narrowed)));
+        vst1_f32(output + frame * 2, narrowed);
+    }
+    if ((vget_lane_u32(outputFinite, 0) & vget_lane_u32(outputFinite, 1)) != 0xFFFFFFFFU) {
+        std::fill_n(output, sampleCount, 0.0F);
+        reset();
+        return Status::nonFiniteSignal;
+    }
+    for (std::size_t active = 0; active < activeCount; ++active) {
+        const auto section = sections[active];
+        auto &left = delays_[0][section];
+        auto &right = delays_[1][section];
+        left.z1 = vgetq_lane_f64(z1[active], 0);
+        left.z2 = vgetq_lane_f64(z2[active], 0);
+        right.z1 = vgetq_lane_f64(z1[active], 1);
+        right.z2 = vgetq_lane_f64(z2[active], 1);
+    }
+    return Status::ok;
 #else
+    for (std::size_t frame = 0; frame < frameCount; ++frame) {
         double sampleLeft = input[frame * 2];
         double sampleRight = input[frame * 2 + 1];
         for (std::size_t active = 0; active < prepared_.activeCount_; ++active) {
@@ -302,7 +338,6 @@ Status BiquadProcessor::processStereo(const float *input, float *output,
         }
         output[frame * 2] = static_cast<float>(sampleLeft);
         output[frame * 2 + 1] = static_cast<float>(sampleRight);
-#endif
     }
     // One finiteness check per block preserves the fail-safe mute plus reset policy.
     for (std::size_t index = 0; index < sampleCount; ++index) {
@@ -313,6 +348,7 @@ Status BiquadProcessor::processStereo(const float *input, float *output,
         }
     }
     return Status::ok;
+#endif
 }
 
 Status BiquadProcessor::processInterleaved(const float *input, float *output,

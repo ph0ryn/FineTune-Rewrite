@@ -225,9 +225,10 @@ LoudnessBandGains fittedLoudnessGains(double phon, double sampleRate) noexcept {
         desired[i] = interpolateCompensation(target, frequencies[i]);
         const double angle = 2 * std::numbers::pi * frequencies[i] / sampleRate;
         c1[i] = std::cos(angle);
-        c2[i] = std::cos(2 * angle);
         s1[i] = std::sin(angle);
-        s2[i] = std::sin(2 * angle);
+        // Double-angle identities: exact real identities, one fewer transcendental call each.
+        c2[i] = 2 * c1[i] * c1[i] - 1;
+        s2[i] = 2 * s1[i] * c1[i];
     }
     std::array<BandShape, 4> shapes{};
     for (std::size_t band = 0; band < bands.size(); ++band) {
@@ -262,12 +263,16 @@ LoudnessBandGains fittedLoudnessGains(double phon, double sampleRate) noexcept {
             }
         }
         std::array<std::array<double, 5>, 4> normal{};
+        // J^T J is symmetric, and a*b is bit-identical to b*a, so only the upper triangle has to
+        // be accumulated; every lower-triangle entry mirrors its upper-triangle twin exactly.
         for (std::size_t row = 0; row < 4; ++row) {
-            for (std::size_t column = 0; column < 4; ++column) {
-                normal[row][column] = row == column ? 0.01 : 0;
+            for (std::size_t column = row; column < 4; ++column) {
+                double sum = row == column ? 0.01 : 0;
                 for (std::size_t i = 0; i < fitPointCount; ++i) {
-                    normal[row][column] += jacobian[row][i] * jacobian[column][i];
+                    sum += jacobian[row][i] * jacobian[column][i];
                 }
+                normal[row][column] = sum;
+                normal[column][row] = sum;
             }
             for (std::size_t i = 0; i < fitPointCount; ++i) {
                 normal[row][4] += jacobian[row][i] * (desired[i] - current[i]);
@@ -297,6 +302,16 @@ Status LoudnessCompensator::updateVolume(float volume) noexcept {
     if (!std::isfinite(volume)) {
         return Status::invalidArgument;
     }
+    // At or above unity there is nothing to compensate: the fitted contour is the zero contour,
+    // so the 96-point x 20-iteration fit would produce the same bypass configuration directly.
+    if (volume >= 1.0F) {
+        PreparedBiquad bypass;
+        prepareBiquad({}, 2, bypass);
+        processor_.configure(bypass);
+        processor_.setEnabled(false);
+        volume_ = volume;
+        return Status::ok;
+    }
     const auto c = loudnessBandCoefficients(fittedLoudnessGains(estimatedPhon(volume), sampleRate_),
                                             sampleRate_);
     PreparedBiquad prepared;
@@ -307,6 +322,21 @@ Status LoudnessCompensator::updateVolume(float volume) noexcept {
     processor_.configure(prepared);
     processor_.setEnabled(volume < 1);
     volume_ = volume;
+    return Status::ok;
+}
+
+Status LoudnessCompensator::adoptConfiguration(const LoudnessCompensator &source) noexcept {
+    if (sampleRate_ != source.sampleRate_) {
+        return Status::invalidArgument;
+    }
+    // Copies the prepared sections instead of re-running the volume fit. Delays are reset by
+    // configure(), matching a freshly fitted compensator.
+    const auto result = processor_.configure(source.processor_.configuration());
+    if (result != Status::ok) {
+        return result;
+    }
+    processor_.setEnabled(source.processor_.isEnabled());
+    volume_ = source.volume_;
     return Status::ok;
 }
 

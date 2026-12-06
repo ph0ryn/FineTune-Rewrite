@@ -1,4 +1,6 @@
 #include "AudioDSP/Pipeline.hpp"
+#include "../FiniteBlock.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -78,11 +80,9 @@ Status RoutePipeline::mapAndGain(InputBuffer input, OutputBuffer output,
         silence(output);
         return Status::ok;
     }
-    for (std::size_t i = 0; i < static_cast<std::size_t>(frames) * input.channels; ++i) {
-        if (!std::isfinite(input.data[i])) {
-            silence(output);
-            return Status::nonFiniteSignal;
-        }
+    if (!detail::allFinite(input.data, static_cast<std::size_t>(frames) * input.channels)) {
+        silence(output);
+        return Status::nonFiniteSignal;
     }
     const auto left = std::min(p.preferredLeft, output.channels - 1);
     const auto right = std::min(p.preferredRight, output.channels - 1);

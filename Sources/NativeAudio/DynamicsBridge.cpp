@@ -87,12 +87,9 @@ ft_loudness_compensator_clone_configuration(const FTLoudnessCompensator *source)
         return nullptr;
     }
     auto *result = ft_loudness_compensator_create(source->processor.sampleRate());
-    if (result && result->processor.updateVolume(source->processor.volume()) != dsp::Status::ok) {
+    if (result && result->processor.adoptConfiguration(source->processor) != dsp::Status::ok) {
         delete result;
         return nullptr;
-    }
-    if (result) {
-        result->processor.setEnabled(source->processor.isEnabled());
     }
     return result;
 }

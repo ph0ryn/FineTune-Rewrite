@@ -126,6 +126,8 @@ class LoudnessCompensator {
   public:
     explicit LoudnessCompensator(double sampleRate) noexcept;
     Status updateVolume(float volume) noexcept;
+    // Same prepared response and enable state as `source`, without repeating the volume fit.
+    Status adoptConfiguration(const LoudnessCompensator &source) noexcept;
     void setEnabled(bool enabled) noexcept { processor_.setEnabled(enabled); }
     bool isEnabled() const noexcept { return processor_.isEnabled(); }
     double sampleRate() const noexcept { return sampleRate_; }

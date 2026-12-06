@@ -47,7 +47,8 @@ struct RenderState {
         FTNativeLevels cachedFastLevels, cachedFullLevels, cachedLevels;
         std::uint64_t installedRevision = 0; // Exclusive callback consumer after ready.
         // RT-local shadows: monotonic latches and unchanged revisions skip redundant stores.
-        std::uint64_t processingShadow = 0, levelsShadow = 0, appliedShadow = 0;
+        std::uint64_t processingShadow = 0, levelsShadow = 0, appliedShadow = 0,
+                      callbacksShadow = 0;
         bool armedShadow = false, firstAppliedShadow = false;
         std::atomic_flag executing = ATOMIC_FLAG_INIT;
         std::atomic<bool> armed{false}, firstApplied{false};
@@ -150,19 +151,56 @@ void clearPeak(RenderState &state) noexcept {
     if (state.realtime.peak.load(std::memory_order_relaxed) != 0)
         state.realtime.peak.store(0, std::memory_order_relaxed);
 }
-float peakOf(const float *samples, std::uint32_t count) noexcept {
+// Copies the rendered block to the HAL buffer and measures its peak in one pass instead of a
+// peak scan followed by a second bound copy. Two accumulators break the serial max chain.
+float copyAndPeak(float *destination, const float *source, std::uint32_t count) noexcept {
     float peak = 0;
 #if defined(__aarch64__)
-    float32x4_t maximum = vdupq_n_f32(0);
+    float32x4_t maximum0 = vdupq_n_f32(0), maximum1 = vdupq_n_f32(0);
     std::uint32_t index = 0;
-    for (; index + 4 <= count; index += 4)
-        maximum = vmaxq_f32(maximum, vabsq_f32(vld1q_f32(samples + index)));
-    peak = vmaxvq_f32(maximum);
+    for (; index + 8 <= count; index += 8) {
+        const float32x4_t first = vld1q_f32(source + index);
+        const float32x4_t second = vld1q_f32(source + index + 4);
+        vst1q_f32(destination + index, first);
+        vst1q_f32(destination + index + 4, second);
+        maximum0 = vmaxq_f32(maximum0, vabsq_f32(first));
+        maximum1 = vmaxq_f32(maximum1, vabsq_f32(second));
+    }
+    peak = vmaxvq_f32(vmaxq_f32(maximum0, maximum1));
 #else
     std::uint32_t index = 0;
 #endif
-    for (; index < count; ++index)
-        peak = std::max(peak, std::fabs(samples[index]));
+    for (; index < count; ++index) {
+        const float value = source[index];
+        destination[index] = value;
+        peak = std::max(peak, std::fabs(value));
+    }
+    return peak;
+}
+// Splits an interleaved stereo block into two mono destinations and measures its peak in one
+// pass. vld2q_f32 is the deinterleaving load that feeds both planar stores.
+float splitAndPeak(float *left, float *right, const float *source, std::uint32_t frames) noexcept {
+    float peak = 0;
+#if defined(__aarch64__)
+    float32x4_t maximum = vdupq_n_f32(0);
+    std::uint32_t frame = 0;
+    for (; frame + 4 <= frames; frame += 4) {
+        const float32x4x2_t pair = vld2q_f32(source + frame * 2);
+        vst1q_f32(left + frame, pair.val[0]);
+        vst1q_f32(right + frame, pair.val[1]);
+        maximum = vmaxq_f32(maximum, vmaxq_f32(vabsq_f32(pair.val[0]), vabsq_f32(pair.val[1])));
+    }
+    peak = vmaxvq_f32(maximum);
+#else
+    std::uint32_t frame = 0;
+#endif
+    for (; frame < frames; ++frame) {
+        const float first = source[frame * 2];
+        const float second = source[frame * 2 + 1];
+        left[frame] = first;
+        right[frame] = second;
+        peak = std::max(peak, std::max(std::fabs(first), std::fabs(second)));
+    }
     return peak;
 }
 OSStatus audioCallback(AudioObjectID device, const AudioTimeStamp *now,
@@ -190,7 +228,9 @@ OSStatus audioCallback(AudioObjectID device, const AudioTimeStamp *now,
         std::atomic_flag &flag;
         ~Execution() { flag.clear(std::memory_order_release); }
     } execution{state.realtime.executing};
-    state.realtime.callbacks.fetch_add(1, std::memory_order_relaxed);
+    // The callback executes under the exclusive `executing` guard, so the counter needs no
+    // read-modify-write: an RT-local shadow plus one relaxed store keeps the same value visible.
+    state.realtime.callbacks.store(++state.realtime.callbacksShadow, std::memory_order_relaxed);
     std::uint32_t inputFrames = 0, outputFrames = 0;
     const auto inputStatus =
         frames(input, state.control.format.input, state.control.format.maximumFrames, inputFrames);
@@ -310,19 +350,16 @@ OSStatus audioCallback(AudioObjectID device, const AudioTimeStamp *now,
         state.realtime.timing.observeFidelity(pipelineInput, state.control.output.get(),
                                               outputFrames,
                                               state.realtime.cachedLevels.target_gain);
-        const float peak = peakOf(state.control.output.get(), outputFrames * 2);
-        state.realtime.peak.store(std::bit_cast<std::uint32_t>(peak), std::memory_order_release);
+        float peak = 0;
         if (state.control.format.output.bufferCount == 1) {
-            std::memcpy(output->mBuffers[0].mData, state.control.output.get(),
-                        outputFrames * 2 * sizeof(float));
+            peak = copyAndPeak(static_cast<float *>(output->mBuffers[0].mData),
+                               state.control.output.get(), outputFrames * 2);
         } else {
             auto *left = static_cast<float *>(output->mBuffers[0].mData);
             auto *right = static_cast<float *>(output->mBuffers[1].mData);
-            for (std::uint32_t f = 0; f < outputFrames; ++f) {
-                left[f] = state.control.output[f * 2];
-                right[f] = state.control.output[f * 2 + 1];
-            }
+            peak = splitAndPeak(left, right, state.control.output.get(), outputFrames);
         }
+        state.realtime.peak.store(std::bit_cast<std::uint32_t>(peak), std::memory_order_release);
     }
     if (permitted) {
         const auto applied =

@@ -1,7 +1,6 @@
 #include "AudioDSP/Dynamics.hpp"
 
 #include <cmath>
-#include <limits>
 
 #if defined(__aarch64__)
 #include <arm_neon.h>
@@ -24,14 +23,28 @@ float softLimit(float sample) noexcept {
 void softLimitBuffer(float *samples, std::size_t sampleCount) noexcept {
     std::size_t index = 0;
 #if defined(__aarch64__)
-    // Most real blocks are entirely below the knee: copy four lanes at a time and only fall
-    // back to the scalar knee when a lane needs compression (or carries a non-finite value).
+    // Most real blocks are entirely below the knee: four lane groups are inspected per iteration so
+    // that one horizontal test covers 16 samples, and the scalar knee is only consulted when a
+    // lane needs compression (or is non-finite). A group that is entirely below the knee needs no
+    // write at all, because the surviving value is the one already in the buffer.
     const float32x4_t threshold = vdupq_n_f32(limiterThreshold);
+    for (; index + 16 <= sampleCount; index += 16) {
+        const uint32x4_t below =
+            vandq_u32(vandq_u32(vcleq_f32(vabsq_f32(vld1q_f32(samples + index)), threshold),
+                                vcleq_f32(vabsq_f32(vld1q_f32(samples + index + 4)), threshold)),
+                      vandq_u32(vcleq_f32(vabsq_f32(vld1q_f32(samples + index + 8)), threshold),
+                                vcleq_f32(vabsq_f32(vld1q_f32(samples + index + 12)), threshold)));
+        if (vminvq_u32(below) == 0xFFFFFFFFU) {
+            continue;
+        }
+        for (std::size_t lane = 0; lane < 16; ++lane) {
+            samples[index + lane] = softLimit(samples[index + lane]);
+        }
+    }
     for (; index + 4 <= sampleCount; index += 4) {
         const float32x4_t values = vld1q_f32(samples + index);
         const uint32x4_t belowKnee = vcleq_f32(vabsq_f32(values), threshold);
         if (vminvq_u32(belowKnee) == 0xFFFFFFFFU) {
-            vst1q_f32(samples + index, values);
             continue;
         }
         for (std::size_t lane = 0; lane < 4; ++lane) {
@@ -48,21 +61,36 @@ bool softLimitBufferFinite(float *samples, std::size_t sampleCount) noexcept {
     std::size_t index = 0;
     bool finite = true;
 #if defined(__aarch64__)
-    // A finite input always produces a finite limited sample and a non-finite input always
-    // propagates, so the same vector pass can also answer the signal-validity question.
+    // IEEE comparison is false for NaN and +/-Inf, so an all-lanes below-knee group already proves
+    // finiteness. The validity answer therefore only has to be recomputed on the scalar fallback
+    // path; below-knee groups need neither a write nor a separate maximum check. Four lane groups
+    // per iteration pay one horizontal test for 16 samples.
     const float32x4_t threshold = vdupq_n_f32(limiterThreshold);
-    const float32x4_t maximum = vdupq_n_f32(std::numeric_limits<float>::max());
+    for (; index + 16 <= sampleCount; index += 16) {
+        const uint32x4_t below =
+            vandq_u32(vandq_u32(vcleq_f32(vabsq_f32(vld1q_f32(samples + index)), threshold),
+                                vcleq_f32(vabsq_f32(vld1q_f32(samples + index + 4)), threshold)),
+                      vandq_u32(vcleq_f32(vabsq_f32(vld1q_f32(samples + index + 8)), threshold),
+                                vcleq_f32(vabsq_f32(vld1q_f32(samples + index + 12)), threshold)));
+        if (vminvq_u32(below) == 0xFFFFFFFFU) {
+            continue;
+        }
+        for (std::size_t lane = 0; lane < 16; ++lane) {
+            const float limited = softLimit(samples[index + lane]);
+            samples[index + lane] = limited;
+            finite = finite && std::isfinite(limited);
+        }
+    }
     for (; index + 4 <= sampleCount; index += 4) {
         const float32x4_t values = vld1q_f32(samples + index);
-        const float32x4_t magnitudes = vabsq_f32(values);
-        finite = finite && vminvq_u32(vcleq_f32(magnitudes, maximum)) == 0xFFFFFFFFU;
-        const uint32x4_t belowKnee = vcleq_f32(magnitudes, threshold);
+        const uint32x4_t belowKnee = vcleq_f32(vabsq_f32(values), threshold);
         if (vminvq_u32(belowKnee) == 0xFFFFFFFFU) {
-            vst1q_f32(samples + index, values);
             continue;
         }
         for (std::size_t lane = 0; lane < 4; ++lane) {
-            samples[index + lane] = softLimit(samples[index + lane]);
+            const float limited = softLimit(samples[index + lane]);
+            samples[index + lane] = limited;
+            finite = finite && std::isfinite(limited);
         }
     }
 #endif
