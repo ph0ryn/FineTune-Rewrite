@@ -44,8 +44,21 @@ public struct GitHubReleaseFetcher: ReleaseUpdateFetching {
   private let transport: ReleaseHTTPTransport
   private let userAgent: String
 
+  /// The cacheless session the production transport downloads with; exposed so tests can
+  /// assert its configuration without issuing a request.
+  nonisolated static var session: URLSession { CachelessHTTPSession.shared }
+
+  /// Downloads every release response through the cacheless session.
+  private static let productionTransport: ReleaseHTTPTransport = {
+    try await GitHubReleaseFetcher.session.data(for: $0)
+  }
+
+  public init(userAgent: String = "FineTune-Rewrite") {
+    self.init(transport: Self.productionTransport, userAgent: userAgent)
+  }
+
   public init(
-    transport: @escaping ReleaseHTTPTransport = { try await URLSession.shared.data(for: $0) },
+    transport: @escaping ReleaseHTTPTransport,
     userAgent: String = "FineTune-Rewrite"
   ) {
     self.transport = transport

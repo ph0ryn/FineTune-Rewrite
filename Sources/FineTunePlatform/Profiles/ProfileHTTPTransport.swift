@@ -16,10 +16,14 @@ public protocol ProfileHTTPTransport: Sendable {
 
 /// A real transport; creating the value starts no request.
 public struct URLSessionProfileTransport: ProfileHTTPTransport {
+  /// The cacheless session this transport downloads with; exposed so tests can assert
+  /// its configuration without issuing a request.
+  static let session = CachelessHTTPSession.shared
+
   public init() {}
 
   public func get(_ url: URL) async throws -> ProfileHTTPResponse {
-    let (data, response) = try await URLSession.shared.data(from: url)
+    let (data, response) = try await Self.session.data(from: url)
     guard let response = response as? HTTPURLResponse else {
       throw URLError(.badServerResponse)
     }
