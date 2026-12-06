@@ -71,6 +71,20 @@ struct PopupLayoutTests {
     #expect(source.events.isEmpty)
   }
 
+  @Test("The EQ reveal adds only its visible height to the popover", arguments: [0.0, 0.5, 1.0])
+  func eqRevealContributesVisibleHeight(progress: CGFloat) {
+    _ = NSApplication.shared
+    let content = VStack(spacing: 0) {
+      Color.clear.frame(width: 320, height: 40)
+      MixerEQRevealLayout(progress: progress) {
+        Color.clear.frame(width: 320, height: 160)
+      }
+    }
+    .fixedSize()
+    let popover = MenuBarPresentation.makePopover(content: content)
+    #expect(popover.contentSize == NSSize(width: 320, height: 40 + 160 * progress))
+  }
+
   @Test("Popover content size follows cold, warm, shrink, and equalizer expansion transitions")
   func popoverResizesOnSnapshotAndEqualizerChanges() throws {
     let source = MixerTestSource()

@@ -77,10 +77,9 @@ struct MixerAppRow: View {
             .font(DesignTokens.Typography.caption).foregroundStyle(.orange)
             .padding(.top, DesignTokens.Spacing.xs)
         }
-        if isEQExpanded {
+        MixerEQExpansion(isExpanded: isEQExpanded) {
           MixerEqualizerPanel(app: app, bindings: bindings)
             .padding(.top, DesignTokens.Spacing.sm)
-            .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
         }
       }
     }
@@ -143,7 +142,7 @@ struct MixerAppRow: View {
       .opacity(decorationOpacity)
       MixerAppRoutePicker(app: app, bindings: bindings).opacity(decorationOpacity)
       MixerEQToggleButton(isExpanded: isEQExpanded, name: app.name) {
-        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { isEQExpanded.toggle() }
+        isEQExpanded.toggle()
       }
       .opacity(decorationOpacity)
     }
