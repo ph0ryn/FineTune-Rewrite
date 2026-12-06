@@ -34,12 +34,105 @@ final class ProcessResponsibilityLookup {
 
 @MainActor
 final class SystemAudioProcessMetadata: AudioProcessMetadataReading {
-  private let responsibility: ProcessResponsibilityLookup
-  init(responsibility: ProcessResponsibilityLookup = ProcessResponsibilityLookup()) {
-    self.responsibility = responsibility
+  /// Maximum drawn size for active app icons (24 pt in Mixer rows, 28 pt in HUDAppView) at @2x.
+  static let maxIconPointSize: CGFloat = 28
+  static let iconScale: CGFloat = 2
+
+  private struct IconCacheKey: Hashable {
+    let pid: pid_t
+    let bundleID: String?
   }
 
+  private let responsibility: ProcessResponsibilityLookup
+  private let runningApplications: @MainActor () -> [ProcessApplicationMetadata]
+  private let loadApplicationIcon: @MainActor (pid_t) -> NSImage?
+  private var liveBundleIDs: [pid_t: String?] = [:]
+  private var iconCache: [IconCacheKey: NSImage?] = [:]
+
+  init(
+    responsibility: ProcessResponsibilityLookup = ProcessResponsibilityLookup(),
+    runningApplications: @escaping @MainActor () -> [ProcessApplicationMetadata] =
+      SystemAudioProcessMetadata.workspaceRunningApplications,
+    loadApplicationIcon: @escaping @MainActor (pid_t) -> NSImage? = {
+      NSRunningApplication(processIdentifier: $0)?.icon
+    }
+  ) {
+    self.responsibility = responsibility
+    self.runningApplications = runningApplications
+    self.loadApplicationIcon = loadApplicationIcon
+  }
+
+  var cachedIconCount: Int { iconCache.count }
+
   func applications() throws -> [ProcessApplicationMetadata] {
+    let running = runningApplications()
+    var nextLive: [pid_t: String?] = [:]
+    nextLive.reserveCapacity(running.count)
+    var liveKeys = Set<IconCacheKey>()
+    liveKeys.reserveCapacity(running.count)
+    for app in running where app.pid > 0 {
+      nextLive[app.pid] = app.bundleID
+      liveKeys.insert(IconCacheKey(pid: app.pid, bundleID: app.bundleID))
+    }
+    liveBundleIDs = nextLive
+    for key in Array(iconCache.keys) where !liveKeys.contains(key) {
+      iconCache.removeValue(forKey: key)
+    }
+    return running
+  }
+
+  func applicationIcon(for pid: pid_t) -> NSImage? {
+    guard pid > 0 else { return nil }
+    guard let bundleID = liveBundleIDs[pid] else {
+      return loadApplicationIcon(pid).map { Self.rasterizedIcon($0) }
+    }
+    let key = IconCacheKey(pid: pid, bundleID: bundleID)
+    if let cached = iconCache[key] {
+      return cached
+    }
+    let rasterized = loadApplicationIcon(pid).map { Self.rasterizedIcon($0) }
+    iconCache[key] = rasterized
+    return rasterized
+  }
+
+  static func rasterizedIcon(
+    _ image: NSImage, maxPointSize: CGFloat = maxIconPointSize, scale: CGFloat = iconScale
+  ) -> NSImage {
+    let size = image.size
+    guard size.width > 0, size.height > 0, maxPointSize > 0, scale > 0 else { return image }
+    let maxPixelSize = Int(ceil(maxPointSize * scale))
+    let hasOversizedRep = image.representations.contains {
+      $0.pixelsWide > maxPixelSize || $0.pixelsHigh > maxPixelSize
+    }
+    if size.width <= maxPointSize && size.height <= maxPointSize && !hasOversizedRep {
+      return image
+    }
+    let ratio = min(1, maxPointSize / max(size.width, size.height))
+    let pixelWidth = min(maxPixelSize, max(1, Int((size.width * ratio * scale).rounded())))
+    let pixelHeight = min(maxPixelSize, max(1, Int((size.height * ratio * scale).rounded())))
+    let targetSize = NSSize(
+      width: CGFloat(pixelWidth) / scale, height: CGFloat(pixelHeight) / scale)
+    guard
+      let rep = NSBitmapImageRep(
+        bitmapDataPlanes: nil, pixelsWide: pixelWidth, pixelsHigh: pixelHeight,
+        bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+        colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)
+    else { return image }
+    rep.size = targetSize
+    NSGraphicsContext.saveGraphicsState()
+    defer { NSGraphicsContext.restoreGraphicsState() }
+    guard let context = NSGraphicsContext(bitmapImageRep: rep) else { return image }
+    NSGraphicsContext.current = context
+    context.imageInterpolation = .high
+    image.draw(
+      in: NSRect(origin: .zero, size: targetSize), from: .zero, operation: .copy, fraction: 1)
+    let rasterized = NSImage(size: targetSize)
+    rasterized.addRepresentation(rep)
+    rasterized.isTemplate = image.isTemplate
+    return rasterized
+  }
+
+  private static func workspaceRunningApplications() -> [ProcessApplicationMetadata] {
     NSWorkspace.shared.runningApplications.map {
       // Background helper .app bundles must not mask their real owner merely due to the suffix.
       let app = $0.bundleURL?.pathExtension == "app" && $0.activationPolicy != .prohibited
@@ -50,10 +143,6 @@ final class SystemAudioProcessMetadata: AudioProcessMetadataReading {
         pid: $0.processIdentifier, name: $0.localizedName, bundleID: $0.bundleIdentifier,
         icon: nil, isApplication: app)
     }
-  }
-
-  func applicationIcon(for pid: pid_t) -> NSImage? {
-    NSRunningApplication(processIdentifier: pid)?.icon
   }
 
   func processName(for pid: pid_t) throws -> String? { ProcessNameLookup.name(for: pid) }
