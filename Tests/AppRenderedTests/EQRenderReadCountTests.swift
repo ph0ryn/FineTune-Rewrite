@@ -61,8 +61,13 @@ struct EQRenderReadCountTests {
     let rendersWhileOpen = renders
     #expect(rendersWhileOpen > 0)
 
-    presentation.popupController.toggle()
-    RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+    // A transient popover in a non-active test process may auto-dismiss during the run loop spin;
+    // only toggle to close when it is still visible so the second toggle never reopens it.
+    if visibility.isVisible {
+      presentation.popupController.toggle()
+      RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+    }
+    #expect(!visibility.isVisible)
     let rendersAfterClose = renders
     counter.value += 1
     RunLoop.main.run(until: Date().addingTimeInterval(0.05))
