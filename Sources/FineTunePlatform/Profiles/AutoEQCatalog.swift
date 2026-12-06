@@ -40,8 +40,8 @@ public enum AutoEQCatalogParser {
 
   public static func parseIndexMarkdown(_ text: String) -> [AutoEQCatalogEntry] {
     var best: [String: (entry: AutoEQCatalogEntry, priority: Int)] = [:]
-    for line in text.components(separatedBy: .newlines) {
-      guard let entry = parseLine(line) else { continue }
+    for line in text.split(whereSeparator: \.isNewline) {
+      guard let entry = parseLine(String(line)) else { continue }
       let key = entry.name.lowercased()
       let priority = sourcePriority.firstIndex(of: entry.measuredBy) ?? sourcePriority.count
       if let existing = best[key], existing.priority <= priority { continue }
@@ -78,21 +78,130 @@ public enum AutoEQCatalogParser {
   }
 }
 
+/// Reusable dynamic-programming buffers for one search call; never shared across calls.
+private struct EditDistanceScratch {
+  var previous: [Int] = []
+  var current: [Int] = []
+}
+
 /// A derived metadata index, not a second store of loaded profile/filter values.
 public struct AutoEQSearchIndex {
   private let entries: [AutoEQCatalogEntry]
   private let normalizedNames: [String]
+  private let loweredNames: [String]
+  private let loweredWords: [[String]]
 
   public init(entries: [AutoEQCatalogEntry]) {
-    self.entries = entries.sorted {
+    self.init(
+      sortedEntries: entries.sorted {
+        $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+      })
+  }
+
+  /// Already name-sorted input skips the localized comparison sort entirely.
+  private init(sortedEntries: [AutoEQCatalogEntry]) {
+    entries = sortedEntries
+    let lowered = sortedEntries.map { $0.name.lowercased() }
+    loweredNames = lowered
+    normalizedNames = sortedEntries.map { AutoEQSearchIndex.normalize($0.name) }
+    loweredWords = lowered.map { AutoEQSearchIndex.words(in: $0) }
+  }
+
+  /// The persisted catalog is name-sorted, so only the small imported set is merged by name.
+  /// An unsorted catalog (older or hand-edited cache) still falls back to a full sort.
+  static func nameOrderedIndex(
+    catalog: [AutoEQCatalogEntry], imported: [AutoEQCatalogEntry]
+  ) -> AutoEQSearchIndex {
+    let base =
+      catalog.isNameOrdered
+      ? catalog
+      : catalog.sorted {
+        $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+      }
+    let extra = imported.sorted {
       $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
     }
-    self.normalizedNames = self.entries.map { Self.normalize($0.name) }
+    guard !extra.isEmpty else { return AutoEQSearchIndex(nameSortedEntries: base) }
+    var merged: [AutoEQCatalogEntry] = []
+    merged.reserveCapacity(base.count + extra.count)
+    var baseIndex = 0
+    var extraIndex = 0
+    while baseIndex < base.count, extraIndex < extra.count {
+      let order = base[baseIndex].name.localizedCaseInsensitiveCompare(extra[extraIndex].name)
+      if order == .orderedDescending {
+        merged.append(extra[extraIndex])
+        extraIndex += 1
+      } else {
+        merged.append(base[baseIndex])
+        baseIndex += 1
+      }
+    }
+    merged.append(contentsOf: base[baseIndex...])
+    merged.append(contentsOf: extra[extraIndex...])
+    return AutoEQSearchIndex(nameSortedEntries: merged)
+  }
+
+  init(nameSortedEntries: [AutoEQCatalogEntry]) {
+    let lowered = nameSortedEntries.map { $0.name.lowercased() }
+    self.init(
+      sortedEntries: nameSortedEntries,
+      normalizedNames: nameSortedEntries.map { AutoEQSearchIndex.normalize($0.name) },
+      loweredNames: lowered,
+      loweredWords: lowered.map { AutoEQSearchIndex.words(in: $0) })
   }
 
   public func filteredEntries(eligibleIDs: Set<String>? = nil) -> [AutoEQCatalogEntry] {
     guard let eligibleIDs else { return entries }
     return entries.filter { eligibleIDs.contains($0.id) }
+  }
+
+  /// One imported profile inserts in place instead of re-sorting the whole catalog.
+  func inserting(_ entry: AutoEQCatalogEntry) -> AutoEQSearchIndex {
+    if entries.contains(where: { $0.id == entry.id }) {
+      return removing(id: entry.id).inserting(entry)
+    }
+    let name = entry.name
+    let position =
+      entries.firstIndex {
+        $0.name.localizedCaseInsensitiveCompare(name) == .orderedDescending
+      } ?? entries.count
+    var nextEntries = entries
+    var nextNormalized = normalizedNames
+    var nextLowered = loweredNames
+    var nextWords = loweredWords
+    nextEntries.insert(entry, at: position)
+    nextNormalized.insert(AutoEQSearchIndex.normalize(name), at: position)
+    let lowered = name.lowercased()
+    nextLowered.insert(lowered, at: position)
+    nextWords.insert(AutoEQSearchIndex.words(in: lowered), at: position)
+    return AutoEQSearchIndex(
+      sortedEntries: nextEntries, normalizedNames: nextNormalized, loweredNames: nextLowered,
+      loweredWords: nextWords)
+  }
+
+  func removing(id: String) -> AutoEQSearchIndex {
+    guard let position = entries.firstIndex(where: { $0.id == id }) else { return self }
+    var nextEntries = entries
+    var nextNormalized = normalizedNames
+    var nextLowered = loweredNames
+    var nextWords = loweredWords
+    nextEntries.remove(at: position)
+    nextNormalized.remove(at: position)
+    nextLowered.remove(at: position)
+    nextWords.remove(at: position)
+    return AutoEQSearchIndex(
+      sortedEntries: nextEntries, normalizedNames: nextNormalized, loweredNames: nextLowered,
+      loweredWords: nextWords)
+  }
+
+  private init(
+    sortedEntries: [AutoEQCatalogEntry], normalizedNames: [String], loweredNames: [String],
+    loweredWords: [[String]]
+  ) {
+    entries = sortedEntries
+    self.normalizedNames = normalizedNames
+    self.loweredNames = loweredNames
+    self.loweredWords = loweredWords
   }
 
   public func search(
@@ -101,13 +210,18 @@ public struct AutoEQSearchIndex {
     precondition(limit >= 0)
     guard !query.isEmpty else { return AutoEQSearchResult(entries: [], totalCount: 0) }
     let lowered = query.lowercased()
-    let normalized = Self.normalize(query)
+    let normalized = Self.normalize(lowered)
+    // Query tokens are query-scoped, not per entry.
+    let tokens = lowered.split(whereSeparator: \.isWhitespace).map(String.init)
     var scores: [(index: Int, score: Int)] = []
-    for (index, entry) in entries.enumerated() {
-      if let eligibleIDs, !eligibleIDs.contains(entry.id) { continue }
+    scores.reserveCapacity(min(entries.count, 512))
+    var scratch = EditDistanceScratch()
+    for index in entries.indices {
+      if let eligibleIDs, !eligibleIDs.contains(entries[index].id) { continue }
       let score = Self.score(
-        query: lowered, normalizedQuery: normalized,
-        name: entry.name.lowercased(), normalizedName: normalizedNames[index])
+        query: lowered, normalizedQuery: normalized, tokens: tokens,
+        name: loweredNames[index], normalizedName: normalizedNames[index],
+        words: loweredWords[index], scratch: &scratch)
       if score > 0 { scores.append((index, score)) }
     }
     scores.sort {
@@ -119,7 +233,8 @@ public struct AutoEQSearchIndex {
   }
 
   private static func score(
-    query: String, normalizedQuery: String, name: String, normalizedName: String
+    query: String, normalizedQuery: String, tokens: [String], name: String,
+    normalizedName: String, words: [String], scratch: inout EditDistanceScratch
   ) -> Int {
     if name.contains(query) {
       return 100 + (name.hasPrefix(query) ? 50 : 0) + (name == query ? 100 : 0)
@@ -129,46 +244,82 @@ public struct AutoEQSearchIndex {
       return 50 + (normalizedName.hasPrefix(normalizedQuery) ? 25 : 0)
         + max(0, 25 - normalizedName.count)
     }
-    let tokens = query.split(whereSeparator: \.isWhitespace).map(String.init)
     guard !tokens.isEmpty else { return 0 }
     var total = 0
     for token in tokens {
-      let value = bestTokenMatch(token, name: name)
+      let value = bestTokenMatch(token, name: name, words: words, scratch: &scratch)
       if value == 0 { return 0 }
       total += value
     }
     return min(49, total / tokens.count)
   }
 
-  private static func bestTokenMatch(_ token: String, name: String) -> Int {
+  private static func bestTokenMatch(
+    _ token: String, name: String, words: [String], scratch: inout EditDistanceScratch
+  ) -> Int {
     if name.contains(token) { return 40 }
     let allowed = token.count <= 4 ? 1 : 2
     var best = 0
-    for word in name.split(whereSeparator: { $0.isWhitespace || $0 == "-" }) {
-      let distance = editDistance(token, String(word).lowercased())
+    // A length difference beyond the allowance cannot match; skip the DP for most words.
+    for word in words where abs(token.count - word.count) <= allowed {
+      let distance = editDistance(token, word, scratch: &scratch)
       if distance <= allowed { best = max(best, max(1, 30 - distance * 10)) }
     }
     return best
   }
 
-  private static func editDistance(_ a: String, _ b: String) -> Int {
-    let left = Array(a)
-    let right = Array(b)
-    if left.isEmpty { return right.count }
-    if right.isEmpty { return left.count }
-    if abs(left.count - right.count) > 2 { return max(left.count, right.count) }
-    var previous = Array(0...right.count)
-    var current = Array(repeating: 0, count: right.count + 1)
-    for i in 1...left.count {
-      current[0] = i
-      for j in 1...right.count {
-        current[j] =
-          left[i - 1] == right[j - 1]
-          ? previous[j - 1] : 1 + min(previous[j - 1], previous[j], current[j - 1])
-      }
-      swap(&previous, &current)
+  private static func editDistance(
+    _ a: String, _ b: String, scratch: inout EditDistanceScratch
+  ) -> Int {
+    if a.utf8.allSatisfy({ $0 < 0x80 }), b.utf8.allSatisfy({ $0 < 0x80 }) {
+      let fastPath =
+        a.utf8.withContiguousStorageIfAvailable { leftBytes in
+          b.utf8.withContiguousStorageIfAvailable { rightBytes in
+            distance(leftBytes, rightBytes, scratch: &scratch)
+          }
+        } ?? nil
+      if let fastPath { return fastPath }
+      return distance(Array(a.utf8), Array(b.utf8), scratch: &scratch)
     }
-    return previous[right.count]
+    return distance(Array(a), Array(b), scratch: &scratch)
+  }
+
+  /// Reuses the caller's scratch buffers; lengths are bounded by the two words.
+  private static func distance<Left: Collection, Right: Collection>(
+    _ a: Left, _ b: Right, scratch: inout EditDistanceScratch
+  ) -> Int where Left.Element == Right.Element, Left.Element: Equatable {
+    let leftCount = a.count
+    let rightCount = b.count
+    if leftCount == 0 { return rightCount }
+    if rightCount == 0 { return leftCount }
+    if abs(leftCount - rightCount) > 2 { return max(leftCount, rightCount) }
+    let width = rightCount + 1
+    if scratch.previous.count < width {
+      scratch.previous = Array(repeating: 0, count: width)
+      scratch.current = Array(repeating: 0, count: width)
+    }
+    for column in 0...rightCount { scratch.previous[column] = column }
+    let leftStart = a.startIndex
+    let rightStart = b.startIndex
+    for row in 1...leftCount {
+      scratch.current[0] = row
+      let leftByte = a[a.index(leftStart, offsetBy: row - 1)]
+      for column in 1...rightCount {
+        let rightByte = b[b.index(rightStart, offsetBy: column - 1)]
+        scratch.current[column] =
+          leftByte == rightByte
+          ? scratch.previous[column - 1]
+          : 1
+            + min(
+              scratch.previous[column - 1], scratch.previous[column], scratch.current[column - 1])
+      }
+      swap(&scratch.previous, &scratch.current)
+    }
+    return scratch.previous[rightCount]
+  }
+
+  private static func words(in value: String) -> [String] {
+    value.split(whereSeparator: { $0.isWhitespace || $0 == "-" }).map(String.init)
   }
 
   private static func normalize(_ value: String) -> String {
@@ -178,5 +329,19 @@ public struct AutoEQSearchIndex {
           CharacterSet.alphanumerics.contains($0)
         })
     ).lowercased()
+  }
+}
+
+extension Array where Element == AutoEQCatalogEntry {
+  /// The persisted catalog is written in this order; verifying it is cheaper than re-sorting.
+  var isNameOrdered: Bool {
+    guard count > 1 else { return true }
+    for index in 1..<count
+    where self[index - 1].name.localizedCaseInsensitiveCompare(self[index].name)
+      == .orderedDescending
+    {
+      return false
+    }
+    return true
   }
 }

@@ -96,14 +96,17 @@ public final class AlertVolumeBackend {
       try await clock.sleep(.milliseconds(100))
       try Task.checkCancellation()
       guard let self, self.generation == epoch else { throw CancellationError() }
-      let result = try await self.scripts.run(script: "set volume alert volume \(percent)")
+      // One interpreter launch writes and reads back; two launches doubled the debounce latency.
+      let result = try await self.scripts.run(script: Self.writeAndReadScript(percent))
       try Task.checkCancellation()
       guard self.generation == epoch else { throw CancellationError() }
       guard result.status == 0 else {
         throw DeviceBackendError.operationFailed(
           "Unable to change system alert volume (status \(result.status)): \(result.output)")
       }
-      let observed = try await self.readPercent()
+      guard let observed = Self.parsePercent(result.output) else {
+        throw DeviceBackendError.operationFailed("The system returned an invalid alert volume.")
+      }
       try Task.checkCancellation()
       guard self.generation == epoch else { throw CancellationError() }
       self.observedVolume = Float(observed) / 100
@@ -148,11 +151,19 @@ public final class AlertVolumeBackend {
       throw DeviceBackendError.operationFailed(
         "Unable to read system alert volume (status \(result.status)): \(result.output)")
     }
-    guard let percent = Int(result.output.trimmingCharacters(in: .whitespacesAndNewlines)),
-      (0...100).contains(percent)
-    else {
+    guard let percent = Self.parsePercent(result.output) else {
       throw DeviceBackendError.operationFailed("The system returned an invalid alert volume.")
     }
+    return percent
+  }
+
+  private static func writeAndReadScript(_ percent: Int) -> String {
+    "set volume alert volume \(percent)\n\(readScript)"
+  }
+
+  private static func parsePercent(_ output: String) -> Int? {
+    let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let percent = Int(trimmed), (0...100).contains(percent) else { return nil }
     return percent
   }
 }

@@ -24,6 +24,12 @@ public final class BluetoothDeviceBackend {
   @ObservationIgnored private var lastErrorDeviceID: String?
   @ObservationIgnored private var generation: UInt64 = 0
   @ObservationIgnored private var refreshGeneration: UInt64 = 0
+  /// Sorted presentation list; invalidated whenever peers or connection phases change.
+  @ObservationIgnored private var pairedDevicesCache:
+    (
+      peers: [String: BluetoothPeer], phases: [String: BluetoothConnectionPhase],
+      value: [BluetoothPeer]
+    )?
   /// Test-owned completion event, invoked after a scheduled error clear has published its result.
   @ObservationIgnored var errorClearDidComplete: (@MainActor (String) -> Void)?
 
@@ -50,12 +56,19 @@ public final class BluetoothDeviceBackend {
 
   public var pairedDevices: [BluetoothPeer] {
     guard isRunning, isPoweredOn == true else { return [] }
-    return knownPeers.values.filter {
+    if let cache = pairedDevicesCache, cache.peers == knownPeers,
+      cache.phases == connectionPhases
+    {
+      return cache.value
+    }
+    let value = knownPeers.values.filter {
       $0.isAudioDevice && (!$0.isConnected || connectionPhases[$0.id] == .connecting)
     }.sorted {
       let order = $0.name.localizedCaseInsensitiveCompare($1.name)
       return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
     }
+    pairedDevicesCache = (knownPeers, connectionPhases, value)
+    return value
   }
 
   public func start() {

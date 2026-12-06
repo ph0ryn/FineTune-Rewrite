@@ -48,7 +48,10 @@ public final class AutoEQProfileRepository {
   private let now: () -> Date
   private let makeImportedID: () -> String
   private var importedEntries: [AutoEQCatalogEntry] = []
-  private var searchIndex = AutoEQSearchIndex(entries: [])
+  /// Built on first search/entries read: startup and import stay independent of catalog size.
+  @ObservationIgnored private var cachedSearchIndex: AutoEQSearchIndex?
+  /// O(1) ID lookups against the thousands of fetched catalog entries.
+  @ObservationIgnored private var catalogByID: [String: AutoEQCatalogEntry] = [:]
   // Observation marker for the externally owned cache, not a duplicate collection of profiles.
   private var cacheRevision = 0
 
@@ -96,7 +99,7 @@ public final class AutoEQProfileRepository {
       publish(result)
       importedEntries.append(importedEntry(result.profile))
     }
-    rebuildIndex()
+    invalidateSearchIndex()
     var loadedIDs = parsed.map { $0.profile.id }
     if !selectedProfileIDs.isEmpty {
       do {
@@ -109,7 +112,7 @@ public final class AutoEQProfileRepository {
       for id in selectedProfileIDs.sorted() {
         try ProfileFileStore.validateIdentifier(id)
         if cache.profile(for: id) != nil { continue }
-        guard let entry = catalog.first(where: { $0.id == id }),
+        guard let entry = catalogByID[id],
           let text = try files.readFetchedText(id: id)
         else { continue }
         publish(try parseFetched(text, entry: entry))
@@ -149,9 +152,9 @@ public final class AutoEQProfileRepository {
       // An older caller can finish or fail, but cannot publish over a newer catalog operation.
       guard catalogGeneration == generation else { throw CancellationError() }
       try files.writeCatalog(entries)
-      catalog = entries
+      applyCatalog(entries)
       diskCatalog = .present(now())
-      rebuildIndex()
+      invalidateSearchIndex()
       status = .ready
     } catch {
       if catalogGeneration == generation { status = .failed(error) }
@@ -162,18 +165,18 @@ public final class AutoEQProfileRepository {
   public func search(
     query: String, limit: Int = 50, eligibleIDs: Set<String>? = nil
   ) -> AutoEQSearchResult {
-    searchIndex.search(query: query, limit: limit, eligibleIDs: eligibleIDs)
+    currentSearchIndex().search(query: query, limit: limit, eligibleIDs: eligibleIDs)
   }
 
   /// Name-sorted metadata for the empty-query favorites view, without applying search's result cap.
   public func entries(eligibleIDs: Set<String>? = nil) -> [AutoEQCatalogEntry] {
-    searchIndex.filteredEntries(eligibleIDs: eligibleIDs)
+    currentSearchIndex().filteredEntries(eligibleIDs: eligibleIDs)
   }
 
   public func resolveProfile(for id: String) async throws -> AutoEQProfile {
     try ProfileFileStore.validateIdentifier(id)
     if let loaded = cache.profile(for: id) { return loaded }
-    guard let entry = catalog.first(where: { $0.id == id }) else {
+    guard let entry = catalogByID[id] else {
       throw ProfileRepositoryError.unknownProfile(id)
     }
     if let text = try files.readFetchedText(id: id) {
@@ -201,8 +204,9 @@ public final class AutoEQProfileRepository {
     try files.writeImportedProfile(text: text, name: name, id: id)
     publish(result)
     importedEntries.removeAll { $0.id == id }
-    importedEntries.append(importedEntry(result.profile))
-    rebuildIndex()
+    let entry = importedEntry(result.profile)
+    importedEntries.append(entry)
+    cachedSearchIndex = cachedSearchIndex?.inserting(entry)
     return result.profile
   }
 
@@ -216,7 +220,7 @@ public final class AutoEQProfileRepository {
     cacheRevision += 1
     parseDiagnostics[id] = nil
     importedEntries.removeAll { $0.id == id }
-    rebuildIndex()
+    cachedSearchIndex = cachedSearchIndex?.removing(id: id)
   }
 
   public static func profileURL(for entry: AutoEQCatalogEntry) throws -> URL {
@@ -242,9 +246,9 @@ public final class AutoEQProfileRepository {
         diskCatalog = .absent
         return nil
       }
-      catalog = cached.entries
+      applyCatalog(cached.entries)
       diskCatalog = .present(cached.modifiedAt)
-      rebuildIndex()
+      invalidateSearchIndex()
       status = .ready
       return cached.modifiedAt
     }
@@ -281,7 +285,23 @@ public final class AutoEQProfileRepository {
     AutoEQCatalogEntry(id: profile.id, name: profile.name, measuredBy: "Imported", relativePath: "")
   }
 
-  private func rebuildIndex() {
-    searchIndex = AutoEQSearchIndex(entries: catalog + importedEntries)
+  private func applyCatalog(_ entries: [AutoEQCatalogEntry]) {
+    catalog = entries
+    var byID: [String: AutoEQCatalogEntry] = [:]
+    byID.reserveCapacity(entries.count)
+    for entry in entries where byID[entry.id] == nil { byID[entry.id] = entry }
+    catalogByID = byID
+  }
+
+  private func invalidateSearchIndex() {
+    cachedSearchIndex = nil
+  }
+
+  private func currentSearchIndex() -> AutoEQSearchIndex {
+    if let cachedSearchIndex { return cachedSearchIndex }
+    let index = AutoEQSearchIndex.nameOrderedIndex(
+      catalog: catalog, imported: importedEntries)
+    cachedSearchIndex = index
+    return index
   }
 }

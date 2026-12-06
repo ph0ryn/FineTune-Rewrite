@@ -21,6 +21,8 @@ public final class DDCVolumeBackend: DDCVolumeControlling {
   @ObservationIgnored private var generation: UInt64 = 0
   @ObservationIgnored private var probeGeneration: UInt64 = 0
   @ObservationIgnored private var lastErrorUID: String?
+  /// Eligible candidate identity from the last probe; an unchanged set needs no re-probe.
+  @ObservationIgnored private var lastCandidates: [DDCAudioCandidate]?
 
   public init(
     transport: any DDCDisplayTransport, preferences: any DDCPreferenceStoring,
@@ -49,6 +51,12 @@ public final class DDCVolumeBackend: DDCVolumeControlling {
   /// CoreAudio topology and screen-parameter changes invalidate old identity bindings immediately.
   public func devicesDidChange() {
     guard isRunning else { return }
+    // Display hotplugs still arrive through `SystemDisplayParameterObserver`; repeated CoreAudio
+    // topology notifications for an unchanged eligible set must not tear down verified bindings.
+    if let current = eligibleCandidates() {
+      if current == lastCandidates { return }
+      lastCandidates = current
+    }
     scheduleProbe(after: .seconds(3))
   }
 
@@ -63,6 +71,7 @@ public final class DDCVolumeBackend: DDCVolumeControlling {
     observation = nil
     cancelWrites()
     bindings.removeAll()
+    lastCandidates = nil
     states.removeAll()
     unavailableReasons.removeAll()
     isProbing = false
@@ -112,7 +121,7 @@ public final class DDCVolumeBackend: DDCVolumeControlling {
       guard volume.isFinite, (0...1).contains(volume) else {
         throw DeviceBackendError.invalidVolume(volume)
       }
-      _ = try currentBinding(for: uid)
+      let displayID = try currentBinding(for: uid)
       let percent = Int((volume * 100).rounded())
       preferences.setDDCVolume(for: uid, to: percent)
       if preferences.getDDCMuteState(for: uid) {
@@ -121,7 +130,7 @@ public final class DDCVolumeBackend: DDCVolumeControlling {
         states[uid]?.requestedPercent = percent
         onChange?()
       } else {
-        try scheduleWrite(for: uid, percent: percent)
+        try scheduleWrite(for: uid, percent: percent, displayID: displayID)
       }
     } catch {
       record(error, for: uid)
@@ -131,7 +140,7 @@ public final class DDCVolumeBackend: DDCVolumeControlling {
 
   public func requestMute(forUID uid: String, to muted: Bool) throws {
     do {
-      _ = try currentBinding(for: uid)
+      let displayID = try currentBinding(for: uid)
       guard let state = states[uid] else { throw DeviceBackendError.unavailableDevice(uid) }
       let desiredMute = preferences.getDDCMuteState(for: uid)
       if muted {
@@ -152,7 +161,7 @@ public final class DDCVolumeBackend: DDCVolumeControlling {
           throw DeviceBackendError.operationFailed(
             "The pre-mute display volume could not be saved: \(error)")
         }
-        try scheduleWrite(for: uid, percent: 0)
+        try scheduleWrite(for: uid, percent: 0, displayID: displayID)
       } else {
         if !desiredMute && !state.isMuted { return }
         let restore =
@@ -164,7 +173,7 @@ public final class DDCVolumeBackend: DDCVolumeControlling {
         try validatePercent(restore)
         preferences.setDDCMuteState(for: uid, to: false)
         preferences.setDDCVolume(for: uid, to: restore)
-        try scheduleWrite(for: uid, percent: restore)
+        try scheduleWrite(for: uid, percent: restore, displayID: displayID)
       }
     } catch {
       record(error, for: uid)
@@ -216,6 +225,9 @@ public final class DDCVolumeBackend: DDCVolumeControlling {
       try Task.checkCancellation()
       guard isRunning, generation == epoch, probeGeneration == ticket else { return }
       let current = try candidates()
+      lastCandidates = current.filter { DDCDeviceMatcher.eligible($0.transport) }.sorted {
+        $0.uid < $1.uid
+      }
       let matches = DDCDeviceMatcher.match(candidates: current, displays: displays)
       let byID = Dictionary(uniqueKeysWithValues: displays.map { ($0.id, $0) })
       var next: [String: DDCVolumeState] = [:]
@@ -278,8 +290,13 @@ public final class DDCVolumeBackend: DDCVolumeControlling {
     return displayID
   }
 
-  private func scheduleWrite(for uid: String, percent: Int) throws {
-    let displayID = try currentBinding(for: uid)
+  private func eligibleCandidates() -> [DDCAudioCandidate]? {
+    guard let values = try? candidates() else { return nil }
+    return values.filter { DDCDeviceMatcher.eligible($0.transport) }
+      .sorted { $0.uid < $1.uid }
+  }
+
+  private func scheduleWrite(for uid: String, percent: Int, displayID: UUID) throws {
     try validatePercent(percent)
     if writes[uid]?.percent == percent { return }
     let previous = writes.removeValue(forKey: uid)

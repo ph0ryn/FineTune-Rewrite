@@ -13,6 +13,25 @@ struct AudioProcessGrouper {
     case standalone, excluded
   }
 
+  /// One pass builds each distinct app once; object IDs accumulate in a set and sort once.
+  private struct OwnerAccumulator {
+    let name: String
+    let bundleID: String?
+    let icon: NSImage?
+    var objectIDs: Set<AudioObjectID>
+    var isHelperBacked: Bool
+    var isRunning: Bool
+  }
+
+  /// Per-pass memo tables: AppKit/sysctl metadata is read once per PID, not once per member.
+  private struct PassMemo {
+    var owners: [pid_t: Owner] = [:]
+    var parents: [pid_t: pid_t] = [:]
+    var missingParents: Set<pid_t> = []
+    var names: [pid_t: String] = [:]
+    var missingNames: Set<pid_t> = []
+  }
+
   func group(
     _ processes: [AudioProcessRecord], metadata: any AudioProcessMetadataReading, currentPID: pid_t
   ) throws -> [AudioApp] {
@@ -30,8 +49,9 @@ struct AudioProcessGrouper {
       }
       applications[app.pid] = app
     }
-    var apps: [pid_t: AudioApp] = [:]
+    var apps: [pid_t: OwnerAccumulator] = [:]
     var objectOwners: [AudioObjectID: pid_t] = [:]
+    var memo = PassMemo()
     for process in processes {
       guard process.pid != currentPID else { continue }
       if process.isRunning {
@@ -50,7 +70,8 @@ struct AudioProcessGrouper {
         objectOwners[process.objectID] = process.pid
       }
       let owner = try resolve(
-        process.pid, applications: applications, metadata: metadata, currentPID: currentPID)
+        process.pid, applications: applications, metadata: metadata, currentPID: currentPID,
+        memo: &memo)
       let info: ProcessApplicationMetadata?
       let bundleID: String?
       switch owner {
@@ -77,20 +98,30 @@ struct AudioProcessGrouper {
       if !process.isRunning && bundleID == nil { continue }
       // The owner, not the first enumerated helper, supplies the display name. Without this,
       // helper ordering could change the saved identifier and process revision of one app.
-      let ownerName: String? = {
-        switch owner {
-        case .app(let app):
-          return app.name ?? (try? metadata.processName(for: app.pid)) ?? "Process \(app.pid)"
-        case .standalone:
-          return applications[process.pid]?.name
-        case .excluded:
-          return nil
+      let ownerName: String?
+      switch owner {
+      case .app(let app):
+        if let name = app.name {
+          ownerName = name
+        } else if let name = try? processName(app.pid, metadata: metadata, memo: &memo) {
+          ownerName = name
+        } else {
+          ownerName = "Process \(app.pid)"
         }
-      }()
-      let name =
-        try ownerName ?? metadata.processName(for: process.pid)
-        ?? bundleID?.components(separatedBy: ".").last
-      guard let name, !name.isEmpty else {
+      case .standalone:
+        ownerName = applications[process.pid]?.name
+      case .excluded:
+        ownerName = nil
+      }
+      let resolvedName: String?
+      if let ownerName {
+        resolvedName = ownerName
+      } else {
+        resolvedName =
+          try processName(process.pid, metadata: metadata, memo: &memo)
+          ?? bundleID?.components(separatedBy: ".").last
+      }
+      guard let name = resolvedName, !name.isEmpty else {
         if process.isRunning {
           throw AudioObservationFailure(
             message: "Cannot resolve audio process metadata for PID \(process.pid).")
@@ -99,7 +130,7 @@ struct AudioProcessGrouper {
       }
       guard !SystemAudioDaemonCatalog.contains(bundleID: bundleID, name: name) else { continue }
       let helper = pid != process.pid
-      if let existing = apps[pid] {
+      if var existing = apps[pid] {
         guard existing.bundleID == bundleID else {
           if process.isRunning {
             throw AudioObservationFailure(
@@ -107,19 +138,24 @@ struct AudioProcessGrouper {
           }
           continue
         }
-        let ids = Set(existing.processObjectIDs + [process.objectID]).sorted()
-        apps[pid] = AudioApp(
-          id: pid, processObjectIDs: ids, name: existing.name, icon: existing.icon,
-          bundleID: existing.bundleID, isHelperBacked: existing.isHelperBacked || helper,
-          isRunning: existing.isRunning || process.isRunning)
+        existing.objectIDs.insert(process.objectID)
+        existing.isHelperBacked = existing.isHelperBacked || helper
+        existing.isRunning = existing.isRunning || process.isRunning
+        apps[pid] = existing
       } else {
-        let icon = info?.icon ?? Self.fallbackIcon
-        apps[pid] = AudioApp(
-          id: pid, processObjectIDs: [process.objectID], name: name, icon: icon, bundleID: bundleID,
-          isHelperBacked: helper, isRunning: process.isRunning)
+        // Icons are deferred to the owning app: helpers and non-audio processes never load one.
+        let icon = info.flatMap { $0.icon ?? metadata.applicationIcon(for: $0.pid) }
+        apps[pid] = OwnerAccumulator(
+          name: name, bundleID: bundleID, icon: icon ?? Self.fallbackIcon,
+          objectIDs: [process.objectID], isHelperBacked: helper, isRunning: process.isRunning)
       }
     }
-    let sorted = apps.values.sorted {
+    let sorted = apps.map { pid, app in
+      AudioApp(
+        id: pid, processObjectIDs: app.objectIDs.sorted(), name: app.name,
+        icon: app.icon ?? Self.fallbackIcon, bundleID: app.bundleID,
+        isHelperBacked: app.isHelperBacked, isRunning: app.isRunning)
+    }.sorted {
       let comparison = $0.name.localizedCaseInsensitiveCompare($1.name)
       return comparison == .orderedSame ? $0.id < $1.id : comparison == .orderedAscending
     }
@@ -136,21 +172,68 @@ struct AudioProcessGrouper {
 
   private func resolve(
     _ pid: pid_t, applications: [pid_t: ProcessApplicationMetadata],
-    metadata: any AudioProcessMetadataReading, currentPID: pid_t
+    metadata: any AudioProcessMetadataReading, currentPID: pid_t, memo: inout PassMemo
   ) throws -> Owner {
-    if let direct = applications[pid], direct.isApplication { return .app(direct) }
+    if let cached = memo.owners[pid] { return cached }
+    if let direct = applications[pid], direct.isApplication {
+      memo.owners[pid] = .app(direct)
+      return .app(direct)
+    }
     if let responsible = metadata.responsiblePID(for: pid), responsible > 0, responsible != pid {
-      if responsible == currentPID { return .excluded }
-      if let app = applications[responsible], app.isApplication { return .app(app) }
+      if responsible == currentPID {
+        memo.owners[pid] = .excluded
+        return .excluded
+      }
+      if let app = applications[responsible], app.isApplication {
+        memo.owners[pid] = .app(app)
+        return .app(app)
+      }
     }
     var visited = Set<pid_t>()
     var candidate = pid
+    var result: Owner = .standalone
     while candidate > 1, visited.insert(candidate).inserted {
-      if candidate == currentPID { return .excluded }
-      if let app = applications[candidate], app.isApplication { return .app(app) }
-      guard let parent = try metadata.parentPID(of: candidate), parent > 0 else { break }
+      if candidate == currentPID {
+        result = .excluded
+        break
+      }
+      if let app = applications[candidate], app.isApplication {
+        result = .app(app)
+        break
+      }
+      guard let parent = try parentPID(candidate, metadata: metadata, memo: &memo), parent > 0
+      else {
+        break
+      }
       candidate = parent
     }
-    return .standalone
+    memo.owners[pid] = result
+    return result
+  }
+
+  private func parentPID(
+    _ pid: pid_t, metadata: any AudioProcessMetadataReading, memo: inout PassMemo
+  ) throws -> pid_t? {
+    if let cached = memo.parents[pid] { return cached }
+    if memo.missingParents.contains(pid) { return nil }
+    guard let parent = try metadata.parentPID(of: pid) else {
+      memo.missingParents.insert(pid)
+      return nil
+    }
+    memo.parents[pid] = parent
+    return parent
+  }
+
+  private func processName(
+    _ pid: pid_t, metadata: any AudioProcessMetadataReading, memo: inout PassMemo
+  ) throws -> String? {
+    if let cached = memo.names[pid] { return cached }
+    if memo.missingNames.contains(pid) { return nil }
+    guard let name = try metadata.processName(for: pid) else {
+      memo.missingNames.insert(pid)
+      return nil
+    }
+    memo.names[pid] = name
+    return name
   }
 }

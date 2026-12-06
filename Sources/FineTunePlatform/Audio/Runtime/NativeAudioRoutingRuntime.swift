@@ -14,12 +14,19 @@ public final class NativeAudioRoutingRuntime: AudioRoutingRuntime {
   private let retirementPool: NativeRetirementPool
   private var cleanupRetry: Task<Void, Never>?
   private var activeRoutes: [WeakPreparedRoute] = []
+  /// One main-queue timer for every route; per-route `DispatchSourceTimer`s previously duplicated
+  /// the wakeup and each tick allocated a `Task` just to re-enter the MainActor.
+  private var pollTimer: DispatchSourceTimer?
+  private var pollInterval: DispatchTimeInterval = .milliseconds(250)
+  private var pollLeeway: DispatchTimeInterval = .milliseconds(50)
+  /// One environment read per process, not one per prepared route.
+  private static let diagnosticsEnabled =
+    ProcessInfo.processInfo.environment["FINETUNE_AUDIO_DIAGNOSTICS"] == "1"
   /// Enables 50Hz peak-meter polling when the mixer UI is visible; steady routes poll at 4Hz when hidden.
   public var isMeterObservationActive = false {
     didSet {
       guard isMeterObservationActive != oldValue else { return }
-      activeRoutes.removeAll { $0.value == nil }
-      for entry in activeRoutes { entry.value?.updatePollingCadence() }
+      refreshPollTimer()
     }
   }
   private static let diagnosticLogger = Logger(
@@ -87,8 +94,7 @@ public final class NativeAudioRoutingRuntime: AudioRoutingRuntime {
     }
     guard !Task.isCancelled else { throw cancelledPreparation() }
     let lane = DispatchQueue(label: "FineTune.NativeAudio.Route", qos: .userInitiated)
-    let diagnosticsEnabled =
-      ProcessInfo.processInfo.environment["FINETUNE_AUDIO_DIAGNOSTICS"] == "1"
+    let diagnosticsEnabled = Self.diagnosticsEnabled
     let reportCleanup: @Sendable (FTNativeError) -> Void = { [weak self] error in
       let failure = nativeRouteFailure(error)
       Task { @MainActor [weak self] in self?.recordCleanup(request.key, failure: failure) }
@@ -168,9 +174,71 @@ public final class NativeAudioRoutingRuntime: AudioRoutingRuntime {
     let route = NativePreparedAudioRoute(
       key: request.key, owner: owner, initialRevision: request.initialState.revision,
       readMeterObservationActive: { [weak self] in self?.isMeterObservationActive ?? false })
+    route.onPollingCadenceChange = { [weak self] in self?.refreshPollTimer() }
     activeRoutes.removeAll { $0.value == nil }
     activeRoutes.append(WeakPreparedRoute(value: route))
+    refreshPollTimer()
     return route
+  }
+
+  /// Fast cadence uses a 5ms leeway at 20ms; settled routes coalesce at 250ms with 50ms leeway.
+  private func refreshPollTimer() {
+    activeRoutes.removeAll { $0.value == nil }
+    var needsFastPoll = false
+    var hasActiveRoute = false
+    for entry in activeRoutes {
+      guard let route = entry.value else { continue }
+      switch route.pollingCadence {
+      case .fast:
+        needsFastPoll = true
+        hasActiveRoute = true
+      case .idle:
+        hasActiveRoute = true
+      case .stopped:
+        break
+      }
+    }
+    guard hasActiveRoute else {
+      stopPollTimer()
+      return
+    }
+    let interval: DispatchTimeInterval = needsFastPoll ? .milliseconds(20) : .milliseconds(250)
+    let leeway: DispatchTimeInterval = needsFastPoll ? .milliseconds(5) : .milliseconds(50)
+    if let pollTimer {
+      guard interval != pollInterval || leeway != pollLeeway else { return }
+      pollInterval = interval
+      pollLeeway = leeway
+      pollTimer.schedule(deadline: .now() + interval, repeating: interval, leeway: leeway)
+      return
+    }
+    let source = DispatchSource.makeTimerSource(queue: .main)
+    source.schedule(deadline: .now(), repeating: interval, leeway: leeway)
+    source.setEventHandler { [weak self] in
+      MainActor.assumeIsolated { self?.handleTimerTick() }
+    }
+    source.resume()
+    pollTimer = source
+    pollInterval = interval
+    pollLeeway = leeway
+  }
+
+  private func stopPollTimer() {
+    pollTimer?.cancel()
+    pollTimer = nil
+  }
+
+  private func handleTimerTick() {
+    activeRoutes.removeAll { $0.value == nil }
+    guard !activeRoutes.isEmpty else {
+      stopPollTimer()
+      return
+    }
+    let now = ProcessInfo.processInfo.systemUptime
+    for entry in activeRoutes { entry.value?.tick(now: now) }
+  }
+
+  isolated deinit {
+    pollTimer?.cancel()
   }
 
   func recordCleanup(_ key: AudioRouteKey, failure: AudioRouteFailure) {

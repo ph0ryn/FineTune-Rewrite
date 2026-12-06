@@ -38,6 +38,9 @@ public protocol BluetoothDeviceTransport: Sendable {
 /// All IOBluetooth objects and synchronous IPC stay on this dedicated serial queue.
 public final class SystemBluetoothDeviceTransport: BluetoothDeviceTransport, Sendable {
   private let queue = DispatchQueue(label: "com.finetune-rewrite.bluetooth", qos: .utility)
+  // Service UUID objects are immutable; creating them once avoids two allocations per device.
+  nonisolated(unsafe) private static let audioSinkUUID = IOBluetoothSDPUUID(uuid16: 0x110B)
+  nonisolated(unsafe) private static let handsFreeUUID = IOBluetoothSDPUUID(uuid16: 0x111E)
 
   public init() {}
 
@@ -100,8 +103,7 @@ public final class SystemBluetoothDeviceTransport: BluetoothDeviceTransport, Sen
   }
 
   private static func isAudioDevice(_ device: IOBluetoothDevice) throws -> Bool {
-    guard let sink = IOBluetoothSDPUUID(uuid16: 0x110B),
-      let handsFree = IOBluetoothSDPUUID(uuid16: 0x111E)
+    guard let sink = audioSinkUUID, let handsFree = handsFreeUUID
     else { throw DeviceBackendError.operationFailed("Unable to read Bluetooth audio services.") }
     return device.getServiceRecord(for: sink) != nil
       || device.getServiceRecord(for: handsFree) != nil

@@ -10,11 +10,17 @@ public final class SettingsManager {
   public typealias Settings = SavedSettings
 
   private static let debounceInterval = Duration.milliseconds(500)
+  nonisolated private static let blockedWriteMessage =
+    "Settings write blocked because the unreadable file could not be backed up. Resolve the load error and reinitialize the store."
 
   private var settings = Settings()
   @ObservationIgnored private let fileStore: SettingsFileStore
   @ObservationIgnored private let launchAtLoginService: any LaunchAtLoginService
   @ObservationIgnored private let debounceSleep: @Sendable (Duration) async throws -> Void
+  /// JSON encoding and the atomic write leave the MainActor; serializing them keeps ordering and
+  /// lets `flushSync` join work already in flight instead of racing it.
+  @ObservationIgnored private let ioQueue = DispatchQueue(
+    label: "FineTune.Settings.IO", qos: .utility)
   /// Internal test seam: the scheduled debounced write, readable but not replaceable outside this
   /// type so a test can await that exact task's completion instead of polling the file.
   @ObservationIgnored private(set) var saveTask: Task<Void, Never>?
@@ -47,7 +53,11 @@ public final class SettingsManager {
     self.launchAtLoginService = launchAtLoginService
     self.debounceSleep = debounceSleep
     do {
-      if let loaded = try fileStore.load() { settings = loaded }
+      if let loaded = try fileStore.load() {
+        settings = loaded
+        // Presets are persisted unsorted by older documents; sort once at load to keep reads O(1).
+        settings.userEQPresets.sort { $0.createdAt > $1.createdAt }
+      }
     } catch {
       lastLoadError = String(describing: error)
       do {
@@ -78,21 +88,17 @@ public final class SettingsManager {
   public func flushSync() {
     saveTask?.cancel()
     saveTask = nil
-    guard !writeBlockedAfterLoadFailure else {
-      lastSaveError =
-        "Settings write blocked because the unreadable file could not be backed up. Resolve the load error and reinitialize the store."
-      return
-    }
-    do {
-      try fileStore.write(settings)
-      lastSaveError = nil
-    } catch {
-      lastSaveError = String(describing: error)
-    }
+    let snapshot = settings
+    let blocked = writeBlockedAfterLoadFailure
+    let store = fileStore
+    lastSaveError = ioQueue.sync { Self.persist(snapshot, store: store, blocked: blocked) }
   }
 
   private func change(_ update: (inout Settings) -> Void) {
+    let previous = settings
     update(&settings)
+    // Repeated identical writes (slider settling, reconcile re-publication) must not reach disk.
+    guard settings != previous else { return }
     saveTask?.cancel()
     let debounceSleep = debounceSleep
     saveTask = Task { @MainActor [weak self] in
@@ -103,7 +109,32 @@ public final class SettingsManager {
         return
       }
       guard !Task.isCancelled else { return }
-      self?.flushSync()
+      await self?.writeAfterDebounce()
+    }
+  }
+
+  /// Waits for the background write so awaiting `saveTask` observes the settled `lastSaveError`.
+  private func writeAfterDebounce() async {
+    let snapshot = settings
+    let blocked = writeBlockedAfterLoadFailure
+    let store = fileStore
+    let error: String? = await withCheckedContinuation { continuation in
+      ioQueue.async {
+        continuation.resume(returning: Self.persist(snapshot, store: store, blocked: blocked))
+      }
+    }
+    lastSaveError = error
+  }
+
+  nonisolated private static func persist(
+    _ snapshot: Settings, store: SettingsFileStore, blocked: Bool
+  ) -> String? {
+    guard !blocked else { return blockedWriteMessage }
+    do {
+      try store.write(snapshot)
+      return nil
+    } catch {
+      return String(describing: error)
     }
   }
 
@@ -378,14 +409,17 @@ public final class SettingsManager {
   }
 
   public func getUserPresets() -> [UserEQPreset] {
-    settings.userEQPresets.sorted { $0.createdAt > $1.createdAt }
+    settings.userEQPresets
   }
   @discardableResult
   public func createUserPreset(name: String, settings eqSettings: EQSettings) -> UserEQPreset {
     let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
     let preset = UserEQPreset(
       name: availablePresetName(name.isEmpty ? "Untitled" : name), settings: eqSettings)
-    change { $0.userEQPresets.append(preset) }
+    change {
+      $0.userEQPresets.append(preset)
+      $0.userEQPresets.sort { $0.createdAt > $1.createdAt }
+    }
     return preset
   }
   public func updateUserPreset(id: UUID, name: String) {

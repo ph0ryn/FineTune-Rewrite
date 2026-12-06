@@ -37,6 +37,29 @@ final class NativeRouteOwner: @unchecked Sendable {
 
   func cancel() { ft_native_route_cancel(pointer.value) }
 
+  /// `ft_native_route_snapshot` is not a passive read: it drains the render command queue and
+  /// copies callback statistics, and `NativeRuntime.cpp` documents it as serialized-lane-only
+  /// ("never caller MainActor"). Steady-state polling therefore still hops through this owner's
+  /// lane; only the finished value crosses back to the main queue.
+  func fetchSnapshot(
+    retire: Bool, diagnostics: Bool, completion: @escaping @Sendable (NativeRouteResult) -> Void
+  ) {
+    lane.async { [self] in
+      var error = FTNativeError()
+      let result = retire ? ft_native_route_retire(pointer.value, &error) : FT_NATIVE_OK
+      var snapshot = FTNativeRouteSnapshot()
+      let snapshotResult = ft_native_route_snapshot(pointer.value, &snapshot)
+      let value = NativeRouteResult(
+        result: snapshotResult == FT_NATIVE_OK ? result : FT_NATIVE_FAILED,
+        snapshot: snapshot, failure: error,
+        timing: nativeTimingSnapshot(pointer.value, enabled: diagnostics),
+        invalidation: nativeInvalidationSnapshot(
+          pointer.value,
+          enabled: retire || snapshot.phase == FT_NATIVE_ROUTE_FAILED || diagnostics))
+      DispatchQueue.main.async { completion(value) }
+    }
+  }
+
   deinit {
     ft_native_route_cancel(pointer.value)
     retirementPool.adopt(
@@ -56,7 +79,9 @@ final class NativeRetirementPool: @unchecked Sendable {
 
   private static let timerScheduler: MonitorScheduler = { queue, onTick in
     let source = DispatchSource.makeTimerSource(queue: queue)
-    source.schedule(deadline: .now(), repeating: .milliseconds(20))
+    // A retirement recheck is not latency-sensitive: coalesce with the kernel scheduler.
+    source.schedule(
+      deadline: .now(), repeating: .milliseconds(20), leeway: .milliseconds(5))
     source.setEventHandler(handler: onTick)
     source.resume()
     return { source.cancel() }
@@ -187,24 +212,4 @@ private func retireNativeOwner(_ pointer: NativeRoutePointer) -> NativeRouteResu
   var result = ft_native_route_retire(pointer.value, &error)
   if result == FT_NATIVE_OK { result = ft_native_route_release(pointer.value) }
   return NativeRouteResult(result: result, snapshot: FTNativeRouteSnapshot(), failure: error)
-}
-
-final class NativeRouteMonitor: @unchecked Sendable {
-  private let source: DispatchSourceTimer
-  private var interval: DispatchTimeInterval
-  init(interval: DispatchTimeInterval = .milliseconds(20), _ event: @escaping @Sendable () -> Void)
-  {
-    self.interval = interval
-    source = DispatchSource.makeTimerSource(queue: .main)
-    source.schedule(deadline: .now(), repeating: interval)
-    source.setEventHandler(handler: event)
-    source.resume()
-  }
-  func setInterval(_ next: DispatchTimeInterval) {
-    guard next != interval else { return }
-    interval = next
-    source.schedule(deadline: .now() + next, repeating: next)
-  }
-  func cancel() { source.cancel() }
-  deinit { source.cancel() }
 }

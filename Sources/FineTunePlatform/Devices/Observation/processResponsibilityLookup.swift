@@ -43,10 +43,17 @@ final class SystemAudioProcessMetadata: AudioProcessMetadataReading {
     NSWorkspace.shared.runningApplications.map {
       // Background helper .app bundles must not mask their real owner merely due to the suffix.
       let app = $0.bundleURL?.pathExtension == "app" && $0.activationPolicy != .prohibited
+      // Icons are presentation data for audio owners only; loading one for every running app
+      // materializes 50-150 bitmaps per discovery pass on the MainActor. The grouper asks only
+      // for owners through `applicationIcon(for:)`.
       return ProcessApplicationMetadata(
         pid: $0.processIdentifier, name: $0.localizedName, bundleID: $0.bundleIdentifier,
-        icon: $0.icon, isApplication: app)
+        icon: nil, isApplication: app)
     }
+  }
+
+  func applicationIcon(for pid: pid_t) -> NSImage? {
+    NSRunningApplication(processIdentifier: pid)?.icon
   }
 
   func processName(for pid: pid_t) throws -> String? { ProcessNameLookup.name(for: pid) }

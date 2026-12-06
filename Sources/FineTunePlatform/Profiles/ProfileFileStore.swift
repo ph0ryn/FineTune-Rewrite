@@ -39,6 +39,8 @@ public protocol ProfileFileStoring: AnyObject {
 @MainActor
 public final class ProfileFileStore: ProfileFileStoring {
   public let directory: URL
+  private static let encoder = JSONEncoder()
+  private static let decoder = JSONDecoder()
   private var importsDirectory: URL {
     directory.appendingPathComponent("AutoEQ", isDirectory: true)
   }
@@ -58,7 +60,7 @@ public final class ProfileFileStore: ProfileFileStoring {
     guard let data = try allowingMissingFile({ try Data(contentsOf: catalogURL) }) else {
       return nil
     }
-    let entries = try JSONDecoder().decode([AutoEQCatalogEntry].self, from: data)
+    let entries = try Self.decoder.decode([AutoEQCatalogEntry].self, from: data)
     let attributes = try FileManager.default.attributesOfItem(atPath: catalogURL.path)
     guard let modifiedAt = attributes[.modificationDate] as? Date else {
       throw ProfileRepositoryError.missingModificationDate
@@ -67,7 +69,7 @@ public final class ProfileFileStore: ProfileFileStoring {
   }
 
   public func writeCatalog(_ entries: [AutoEQCatalogEntry]) throws {
-    let data = try JSONEncoder().encode(entries)
+    let data = try Self.encoder.encode(entries)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     try data.write(to: catalogURL, options: .atomic)
   }

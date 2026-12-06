@@ -5,11 +5,17 @@ import os
 
 @MainActor
 final class NativePreparedAudioRoute: PreparedAudioRoute {
+  /// One shared runtime timer polls every route; each route declares how often it needs a poll.
+  enum PollingCadence {
+    case fast, idle, stopped
+  }
+
   let key: AudioRouteKey
   var onObservation: (@MainActor (AudioRouteObservation) -> Void)?
+  /// Set by the owning runtime so a cadence transition can reschedule the shared timer.
+  var onPollingCadenceChange: (@MainActor () -> Void)?
   private let owner: NativeRouteOwner
   private let readMeterObservationActive: @MainActor () -> Bool
-  private var monitor: NativeRouteMonitor?
   private var pollInFlight = false
   private var cancelled = false
   private var retiring = false
@@ -19,11 +25,16 @@ final class NativePreparedAudioRoute: PreparedAudioRoute {
   private var deliveredSequence: UInt64 = 0
   private var latestFullRevision: UInt64
   private var lastObservation: AudioRouteObservation?
-  private static let fastPollInterval: DispatchTimeInterval = .milliseconds(20)
-  private static let idlePollInterval: DispatchTimeInterval = .milliseconds(250)
+  private var lastPollUptime: TimeInterval = 0
+  private var lastPublishedCadence: PollingCadence = .fast
+  private static let fastPollInterval: TimeInterval = 0.020
+  private static let idlePollInterval: TimeInterval = 0.250
+  /// Absorbs timer leeway without polling twice in one scheduled period.
+  private static let pollSlop: TimeInterval = 0.004
   private static let diagnosticLogger = Logger(
     subsystem: "com.finetune-rewrite", category: "AudioRoute")
-  private let diagnosticsEnabled =
+  /// One environment read per process instead of one per route per tick.
+  private static let diagnosticsEnabled =
     ProcessInfo.processInfo.environment["FINETUNE_AUDIO_DIAGNOSTICS"] == "1"
   private var lastDiagnosticTime: TimeInterval?
   private var lastDiagnosticPhase: FTNativePhase?
@@ -38,11 +49,9 @@ final class NativePreparedAudioRoute: PreparedAudioRoute {
     self.owner = owner
     self.latestFullRevision = initialRevision
     self.readMeterObservationActive = readMeterObservationActive
-    beginMonitoring()
   }
 
   deinit {
-    monitor?.cancel()
     owner.cancel()  // Admission only. NativeRouteOwner schedules all destruction on its NRT lane.
   }
 
@@ -75,18 +84,17 @@ final class NativePreparedAudioRoute: PreparedAudioRoute {
   func cancel() {
     cancelled = true
     epoch &+= 1
-    monitor?.cancel()
-    monitor = nil
     owner.cancel()
+    publishCadenceIfNeeded()
   }
 
   func retire() async -> AudioRetirementResult {
     if retired { return .retired }
     cancel()
     retiring = true
-    beginMonitoring()
+    publishCadenceIfNeeded()
     let operationSequence = nextSequence()
-    let diagnostics = diagnosticsEnabled
+    let diagnostics = Self.diagnosticsEnabled
     let result = await owner.perform { pointer in
       var error = FTNativeError()
       let result = ft_native_route_retire(pointer, &error)
@@ -108,7 +116,7 @@ final class NativePreparedAudioRoute: PreparedAudioRoute {
       throw cancellationFailure()
     }
     latestFullRevision = state.revision
-    if diagnosticsEnabled {
+    if Self.diagnosticsEnabled {
       Self.diagnosticLogger.notice(
         "request app=\(self.key.appIdentifier, privacy: .public) output=\(self.key.deviceUID, privacy: .public) generation=\(self.key.generation) action=\(String(describing: action), privacy: .public) revision=\(state.revision) gain=\(state.effectiveGain) muted=\(state.isMuted)"
       )
@@ -120,7 +128,7 @@ final class NativePreparedAudioRoute: PreparedAudioRoute {
         revision: state.revision, effectiveGain: state.effectiveGain, isMuted: state.isMuted,
         effectiveLoudnessVolume: state.processing.loudnessVolume))
     let operationSequence = nextSequence()
-    let diagnostics = diagnosticsEnabled
+    let diagnostics = Self.diagnosticsEnabled
     let result = await owner.perform { pointer in
       withNativeRuntimeState(state) { native in
         var error = FTNativeError()
@@ -161,51 +169,52 @@ final class NativePreparedAudioRoute: PreparedAudioRoute {
     return observation
   }
 
-  func updatePollingCadence() {
-    guard let monitor, !retired else { return }
+  /// Current polling need, derived from state so the runtime can coalesce all routes on one timer.
+  var pollingCadence: PollingCadence {
+    if retired { return .stopped }
+    if cancelled && !retiring { return .stopped }
     let settled =
-      !retiring && !cancelled && lastObservation?.phase == .firstApplied
+      !retiring && lastObservation?.phase == .firstApplied
       && lastObservation?.failure == nil && lastObservation?.cleanupFailure == nil
-    let needsFastPoll = !settled || readMeterObservationActive()
-    monitor.setInterval(needsFastPoll ? Self.fastPollInterval : Self.idlePollInterval)
+    return (!settled || readMeterObservationActive()) ? .fast : .idle
   }
 
-  private func beginMonitoring() {
-    guard monitor == nil && !retired else { return }
-    monitor = NativeRouteMonitor(interval: Self.fastPollInterval) { [weak self] in
-      Task { @MainActor [weak self] in await self?.poll() }
-    }
-  }
-
-  private func poll() async {
+  /// Called synchronously from the runtime's single main-queue timer; no per-tick actor hop.
+  func tick(now: TimeInterval) {
     guard !pollInFlight && !retired && (!cancelled || retiring) else { return }
+    let cadence = pollingCadence
+    guard cadence != .stopped else { return }
+    let interval = cadence == .fast ? Self.fastPollInterval : Self.idlePollInterval
+    guard now >= lastPollUptime + interval - Self.pollSlop else { return }
+    lastPollUptime = now
     pollInFlight = true
     let pollEpoch = epoch
     let operationSequence = nextSequence()
     let shouldRetire = retiring
-    let diagnostics = diagnosticsEnabled
-    let result = await owner.perform { pointer in
-      var error = FTNativeError()
-      let result = shouldRetire ? ft_native_route_retire(pointer, &error) : FT_NATIVE_OK
-      var snapshot = FTNativeRouteSnapshot()
-      let snapshotResult = ft_native_route_snapshot(pointer, &snapshot)
-      return NativeRouteResult(
-        result: snapshotResult == FT_NATIVE_OK ? result : FT_NATIVE_FAILED,
-        snapshot: snapshot, failure: error,
-        timing: nativeTimingSnapshot(pointer, enabled: diagnostics),
-        invalidation: nativeInvalidationSnapshot(
-          pointer, enabled: shouldRetire || snapshot.phase == FT_NATIVE_ROUTE_FAILED || diagnostics)
-      )
+    owner.fetchSnapshot(retire: shouldRetire, diagnostics: Self.diagnosticsEnabled) {
+      [weak self] result in
+      MainActor.assumeIsolated {
+        guard let self else { return }
+        self.pollInFlight = false
+        guard pollEpoch == self.epoch else { return }
+        self.trace(result, operation: shouldRetire ? "retire-poll" : "poll")
+        if shouldRetire {
+          _ = self.receiveRetirement(result, sequence: operationSequence)
+        } else if !self.cancelled {
+          self.emit(
+            nativeRouteObservation(key: self.key, snapshot: result.snapshot),
+            sequence: operationSequence)
+        }
+        self.publishCadenceIfNeeded()
+      }
     }
-    pollInFlight = false
-    guard pollEpoch == epoch else { return }
-    trace(result, operation: shouldRetire ? "retire-poll" : "poll")
-    if shouldRetire {
-      _ = receiveRetirement(result, sequence: operationSequence)
-    } else if !cancelled {
-      emit(nativeRouteObservation(key: key, snapshot: result.snapshot), sequence: operationSequence)
-    }
-    updatePollingCadence()
+  }
+
+  private func publishCadenceIfNeeded() {
+    let cadence = pollingCadence
+    guard cadence != lastPublishedCadence else { return }
+    lastPublishedCadence = cadence
+    onPollingCadenceChange?()
   }
 
   private func receiveRetirement(
@@ -213,8 +222,6 @@ final class NativePreparedAudioRoute: PreparedAudioRoute {
   ) -> AudioRetirementResult {
     if result.result == FT_NATIVE_OK {
       retired = true
-      monitor?.cancel()
-      monitor = nil
       emit(
         nativeRetirementObservation(key: key, result: result),
         sequence: sequence)
@@ -226,8 +233,6 @@ final class NativePreparedAudioRoute: PreparedAudioRoute {
         sequence: sequence)
       return .pending
     }
-    monitor?.cancel()
-    monitor = nil
     let failure = nativeRouteFailure(result.failure)
     emit(
       nativeRetirementObservation(key: key, result: result),
@@ -240,8 +245,8 @@ final class NativePreparedAudioRoute: PreparedAudioRoute {
     if let invalidation = result.invalidation, !didTraceInvalidation {
       didTraceInvalidation = true
       let detail = nativeInvalidationDescription(invalidation)
-      let app = diagnosticsEnabled ? key.appIdentifier : "<private>"
-      let output = diagnosticsEnabled ? key.deviceUID : "<private>"
+      let app = Self.diagnosticsEnabled ? key.appIdentifier : "<private>"
+      let output = Self.diagnosticsEnabled ? key.deviceUID : "<private>"
       Self.diagnosticLogger.notice(
         "invalidation app=\(app, privacy: .public) output=\(output, privacy: .public) generation=\(self.key.generation) \(detail, privacy: .public)"
       )
@@ -255,7 +260,7 @@ final class NativePreparedAudioRoute: PreparedAudioRoute {
         "route failed app=\(self.key.appIdentifier, privacy: .private) output=\(self.key.deviceUID, privacy: .private) generation=\(self.key.generation) operation=\(operation, privacy: .public) failure=\(error.kind.rawValue)/\(error.operation.rawValue)/\(error.code)"
       )
     }
-    guard diagnosticsEnabled else { return }
+    guard Self.diagnosticsEnabled else { return }
     let now = ProcessInfo.processInfo.systemUptime
     let snapshot = result.snapshot
     if !force, snapshot.phase == lastDiagnosticPhase,
@@ -289,9 +294,11 @@ final class NativePreparedAudioRoute: PreparedAudioRoute {
     // deliveries so an older snapshot cannot overwrite a newer observation.
     guard sequence > deliveredSequence else { return }
     deliveredSequence = sequence
-    guard observation != lastObservation else { return }
-    lastObservation = observation
-    onObservation?(observation)
+    if observation != lastObservation {
+      lastObservation = observation
+      onObservation?(observation)
+    }
+    publishCadenceIfNeeded()
   }
 
   private func cancellationFailure() -> AudioRouteFailure {

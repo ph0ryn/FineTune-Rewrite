@@ -61,6 +61,13 @@ struct ProcessApplicationMetadata {
   func processName(for pid: pid_t) throws -> String?
   func parentPID(of pid: pid_t) throws -> pid_t?
   func responsiblePID(for pid: pid_t) -> pid_t?
+  /// Deferred icon lookup, requested only for a resolved audio-owning app.
+  func applicationIcon(for pid: pid_t) -> NSImage?
+}
+
+extension AudioProcessMetadataReading {
+  /// Providers that attach icons while enumerating applications need no separate lookup.
+  func applicationIcon(for pid: pid_t) -> NSImage? { nil }
 }
 
 @MainActor protocol AudioObservationScheduling {

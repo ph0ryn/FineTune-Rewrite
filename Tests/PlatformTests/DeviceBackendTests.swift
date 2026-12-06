@@ -149,13 +149,14 @@ struct DeviceBackendTests {
         try await second.value
         await #expect(throws: CancellationError.self) { try await first.value }
         #expect(backend.observedVolume == 0.44 && !backend.isApplying)
+        // The write and its confirming readback share one interpreter launch.
         #expect(
           await scripts.calls == [
-            "get alert volume of (get volume settings)", "set volume alert volume 44",
             "get alert volume of (get volume settings)",
+            "set volume alert volume 44\nget alert volume of (get volume settings)",
           ])
         try await backend.setVolume(0.44)
-        #expect(await scripts.calls.count == 3)
+        #expect(await scripts.calls.count == 2)
         backend.stop()
       },
       cleanup: { await cleanUpAlertRequests(backend: backend, clock: clock, requests: requests) })
@@ -363,11 +364,20 @@ private actor BackendScriptSpy: DeviceScriptRunning {
       return DeviceScriptResult(status: 0, output: readOverride ?? "\(percent)\n")
     }
     let prefix = "set volume alert volume "
-    guard script.hasPrefix(prefix), let requested = Int(script.dropFirst(prefix.count)) else {
+    guard script.hasPrefix(prefix) else {
+      return DeviceScriptResult(status: 1, output: "Unexpected unit-test script.")
+    }
+    // The production writer appends its readback request to the same interpreter launch.
+    let lines = script.dropFirst(prefix.count).split(
+      separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+    guard let requested = Int(lines[0]) else {
       return DeviceScriptResult(status: 1, output: "Unexpected unit-test script.")
     }
     if writeStatus != 0 { return DeviceScriptResult(status: writeStatus, output: "Script denied.") }
     if !ignoreWrites { percent = requested }
+    if lines.count > 1, lines[1] == "get alert volume of (get volume settings)" {
+      return DeviceScriptResult(status: 0, output: readOverride ?? "\(percent)\n")
+    }
     return DeviceScriptResult(status: 0, output: "")
   }
 }

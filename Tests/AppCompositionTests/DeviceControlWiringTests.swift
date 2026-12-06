@@ -339,13 +339,22 @@ private final class AlertVolumeScripts: DeviceScriptRunning, @unchecked Sendable
       return DeviceScriptResult(status: 0, output: "\(percent)\n")
     }
     let prefix = "set volume alert volume "
-    guard script.hasPrefix(prefix), let requested = Int(script.dropFirst(prefix.count)) else {
+    guard script.hasPrefix(prefix) else {
+      return DeviceScriptResult(status: 1, output: "Unexpected unit-test script.")
+    }
+    // The production writer appends its readback request to the same interpreter launch.
+    let lines = script.dropFirst(prefix.count).split(
+      separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+    guard let requested = Int(lines[0]) else {
       return DeviceScriptResult(status: 1, output: "Unexpected unit-test script.")
     }
     if writeStatus != 0 {
       return DeviceScriptResult(status: writeStatus, output: "Script denied.")
     }
     percent = requested
+    if lines.count > 1, lines[1] == "get alert volume of (get volume settings)" {
+      return DeviceScriptResult(status: 0, output: "\(percent)\n")
+    }
     return DeviceScriptResult(status: 0, output: "")
   }
 }

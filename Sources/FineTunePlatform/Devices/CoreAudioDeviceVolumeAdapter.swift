@@ -89,16 +89,31 @@ public final class CoreAudioDeviceVolumeAdapter: DeviceVolumeProviding {
   }
 
   public func outputVolumeBackend(for deviceID: AudioDeviceID) -> VolumeControlTier {
-    if let device = deviceProvider.outputDevices.first(where: { $0.id == deviceID }),
-      let tier = settings.getDeviceVolumeTierOverride(for: device.uid)
-    {
-      return tier
+    guard let device = deviceProvider.outputDevices.first(where: { $0.id == deviceID }) else {
+      return autoDetectedOutputVolumeBackend(for: deviceID)
     }
-    return autoDetectedOutputVolumeBackend(for: deviceID)
+    return outputVolumeBackend(for: device)
+  }
+
+  /// The already-resolved device form keeps a full refresh O(N), not O(N²) in list scans.
+  private func outputVolumeBackend(for device: AudioDevice) -> VolumeControlTier {
+    if let tier = settings.getDeviceVolumeTierOverride(for: device.uid) { return tier }
+    return automaticTiers[device.id] ?? detectAutomaticBackend(for: device)
   }
 
   public func autoDetectedOutputVolumeBackend(for deviceID: AudioDeviceID) -> VolumeControlTier {
-    automaticTiers[deviceID] ?? detectAutomaticBackend(for: deviceID)
+    if let tier = automaticTiers[deviceID] { return tier }
+    guard let device = deviceProvider.outputDevices.first(where: { $0.id == deviceID }) else {
+      return detectAutomaticBackend(for: deviceID)
+    }
+    return detectAutomaticBackend(for: device)
+  }
+
+  /// The already-resolved device form avoids one linear scan per output in a full refresh.
+  private func detectAutomaticBackend(for device: AudioDevice) -> VolumeControlTier {
+    if let detectBackend { return detectBackend(device.id) }
+    if ddc?.states[device.uid] != nil { return .ddc }
+    return detectHALBackend(for: device.id)
   }
 
   private func detectAutomaticBackend(for deviceID: AudioDeviceID) -> VolumeControlTier {
@@ -108,6 +123,10 @@ public final class CoreAudioDeviceVolumeAdapter: DeviceVolumeProviding {
     {
       return .ddc
     }
+    return detectHALBackend(for: deviceID)
+  }
+
+  private func detectHALBackend(for deviceID: AudioDeviceID) -> VolumeControlTier {
     guard
       reader.hasProperty(
         deviceID, selector: kAudioHardwareServiceDeviceProperty_VirtualMainVolume,
@@ -151,7 +170,7 @@ public final class CoreAudioDeviceVolumeAdapter: DeviceVolumeProviding {
         guard let ddc else { throw AdapterError.unsupportedBackend(.ddc) }
         try ddc.requestVolume(forUID: uid, to: volume)
       }
-      refreshOutputDeviceStates()
+      refreshDevice(device)
       if let error = deviceErrors[uid] { throw error }
       if tier == .hardware, volumes[device.id] == nil {
         throw DeviceBackendError.unsupported("Output volume readback")
@@ -181,7 +200,7 @@ public final class CoreAudioDeviceVolumeAdapter: DeviceVolumeProviding {
         guard let ddc else { throw AdapterError.unsupportedBackend(.ddc) }
         try ddc.requestMute(forUID: uid, to: muted)
       }
-      refreshOutputDeviceStates()
+      refreshDevice(device)
       if let error = deviceErrors[uid] { throw error }
       if tier == .hardware, muteStates[device.id] != muted {
         throw DeviceBackendError.operationFailed(
@@ -227,91 +246,154 @@ public final class CoreAudioDeviceVolumeAdapter: DeviceVolumeProviding {
     let oldOutput = defaultDeviceUID
     let oldInput = defaultInputDeviceUID
     readDefaults()
+    let devices = deviceProvider.outputDevices
     var detected: [AudioDeviceID: VolumeControlTier] = [:]
-    for device in deviceProvider.outputDevices {
-      detected[device.id] = detectAutomaticBackend(for: device.id)
-    }
+    detected.reserveCapacity(devices.count)
+    for device in devices { detected[device.id] = detectAutomaticBackend(for: device) }
     automaticTiers = detected
     var nextVolumes: [AudioDeviceID: Float] = [:]
     var nextMutes: [AudioDeviceID: Bool] = [:]
     var nextVolumeWrites: Set<AudioDeviceID> = []
     var nextMuteWrites: Set<AudioDeviceID> = []
     var errors: [String: any Error] = [:]
-    for device in deviceProvider.outputDevices {
-      switch outputVolumeBackend(for: device.id) {
-      case .hardware:
-        do {
-          let selector =
-            reader.hasProperty(
-              device.id, selector: kAudioHardwareServiceDeviceProperty_VirtualMainVolume,
-              scope: kAudioObjectPropertyScopeOutput)
-            ? kAudioHardwareServiceDeviceProperty_VirtualMainVolume
-            : kAudioDevicePropertyVolumeScalar
-          if reader.hasProperty(
-            device.id, selector: selector, scope: kAudioObjectPropertyScopeOutput)
-          {
-            let value = try reader.readScalar(
-              device.id, selector: selector, scope: kAudioObjectPropertyScopeOutput,
-              initial: Float(0))
-            guard value.isFinite, (0...1).contains(value) else {
-              throw DeviceBackendError.operationFailed("The output returned an invalid volume.")
-            }
-            nextVolumes[device.id] = value
-            if try canWrite(
-              device.id, selector: kAudioHardwareServiceDeviceProperty_VirtualMainVolume)
-            {
-              nextVolumeWrites.insert(device.id)
-            }
-          }
-        } catch { errors[device.uid] = error }
-        do {
-          if reader.hasProperty(
-            device.id, selector: kAudioDevicePropertyMute, scope: kAudioObjectPropertyScopeOutput)
-          {
-            let value = try reader.readScalar(
-              device.id, selector: kAudioDevicePropertyMute, scope: kAudioObjectPropertyScopeOutput,
-              initial: UInt32(0))
-            nextMutes[device.id] = value != 0
-            if try canWrite(device.id, selector: kAudioDevicePropertyMute) {
-              nextMuteWrites.insert(device.id)
-            }
-          }
-        } catch { errors[device.uid] = errors[device.uid] ?? error }
-      case .software:
-        nextVolumes[device.id] = settings.getSoftwareDeviceVolume(for: device.uid) ?? 1
-        nextMutes[device.id] = settings.getSoftwareDeviceMuteState(for: device.uid)
-        nextVolumeWrites.insert(device.id)
-        nextMuteWrites.insert(device.id)
-      case .ddc:
-        if let state = ddc?.states[device.uid], let observed = state.observedPercent {
-          let percent =
-            state.isMuted && observed == 0 ? state.requestedPercent ?? observed : observed
-          nextVolumes[device.id] = Float(percent) / 100
-          nextMutes[device.id] = state.isMuted
-          nextVolumeWrites.insert(device.id)
-          nextMuteWrites.insert(device.id)
-          if let message = state.error {
-            errors[device.uid] = DeviceBackendError.operationFailed(message)
-          }
-        } else {
-          errors[device.uid] = DeviceBackendError.operationFailed(
-            ddc?.states[device.uid]?.error
-              ?? "DDC volume is not currently available for this output.")
-        }
-      }
+    for device in devices {
+      let tier =
+        settings.getDeviceVolumeTierOverride(for: device.uid) ?? detected[device.id] ?? .software
+      let state = readDeviceState(for: device, tier: tier)
+      if let value = state.volume { nextVolumes[device.id] = value }
+      if let value = state.muted { nextMutes[device.id] = value }
+      if state.volumeWritable { nextVolumeWrites.insert(device.id) }
+      if state.muteWritable { nextMuteWrites.insert(device.id) }
+      if let error = state.error { errors[device.uid] = error }
     }
     volumes = nextVolumes
     muteStates = nextMutes
     writableVolumes = nextVolumeWrites
     writableMutes = nextMuteWrites
     deviceErrors = errors
-    lastError =
-      defaultErrors.values.first ?? deviceProvider.outputDevices.compactMap { errors[$0.uid] }.first
+    lastError = defaultErrors.values.first ?? firstDeviceError()
     if running { reconcileObservations() }
     for (id, value) in nextVolumes where oldVolumes[id] != value { onVolumeChanged?(id, value) }
     for (id, value) in nextMutes where oldMutes[id] != value { onMuteChanged?(id, value) }
     if let uid = defaultDeviceUID, oldOutput != uid { onDefaultDeviceChanged?(uid) }
     if let uid = defaultInputDeviceUID, oldInput != uid { onDefaultInputDeviceChanged?(uid) }
+  }
+
+  /// Single-device readback for HAL volume/mute callbacks and local write confirmation.
+  /// Topology, tier overrides and the observation set stay owned by `refreshOutputDeviceStates()`.
+  private func refreshDevice(_ device: AudioDevice) {
+    let oldVolume = volumes[device.id]
+    let oldMute = muteStates[device.id]
+    let state = readDeviceState(for: device, tier: outputVolumeBackend(for: device))
+    if let value = state.volume {
+      volumes[device.id] = value
+    } else {
+      volumes.removeValue(forKey: device.id)
+    }
+    if let value = state.muted {
+      muteStates[device.id] = value
+    } else {
+      muteStates.removeValue(forKey: device.id)
+    }
+    if state.volumeWritable {
+      writableVolumes.insert(device.id)
+    } else {
+      writableVolumes.remove(device.id)
+    }
+    if state.muteWritable {
+      writableMutes.insert(device.id)
+    } else {
+      writableMutes.remove(device.id)
+    }
+    deviceErrors[device.uid] = state.error
+    lastError = defaultErrors.values.first ?? firstDeviceError()
+    if let value = volumes[device.id], value != oldVolume { onVolumeChanged?(device.id, value) }
+    if let value = muteStates[device.id], value != oldMute { onMuteChanged?(device.id, value) }
+  }
+
+  private struct DeviceReadState {
+    var volume: Float?
+    var muted: Bool?
+    var volumeWritable = false
+    var muteWritable = false
+    var error: (any Error)?
+  }
+
+  /// Exactly one `hasProperty`/`isPropertySettable` pair per property, not the previous repeats.
+  private func readDeviceState(for device: AudioDevice, tier: VolumeControlTier) -> DeviceReadState
+  {
+    var state = DeviceReadState()
+    switch tier {
+    case .hardware:
+      do {
+        let hasVirtualMain = reader.hasProperty(
+          device.id, selector: kAudioHardwareServiceDeviceProperty_VirtualMainVolume,
+          scope: kAudioObjectPropertyScopeOutput)
+        let selector =
+          hasVirtualMain
+          ? kAudioHardwareServiceDeviceProperty_VirtualMainVolume
+          : kAudioDevicePropertyVolumeScalar
+        if reader.hasProperty(
+          device.id, selector: selector, scope: kAudioObjectPropertyScopeOutput)
+        {
+          let value = try reader.readScalar(
+            device.id, selector: selector, scope: kAudioObjectPropertyScopeOutput,
+            initial: Float(0))
+          guard value.isFinite, (0...1).contains(value) else {
+            throw DeviceBackendError.operationFailed("The output returned an invalid volume.")
+          }
+          state.volume = value
+          // The writable control is always the documented virtual-main selector.
+          if hasVirtualMain,
+            try reader.isPropertySettable(
+              device.id, selector: kAudioHardwareServiceDeviceProperty_VirtualMainVolume,
+              scope: kAudioObjectPropertyScopeOutput)
+          {
+            state.volumeWritable = true
+          }
+        }
+      } catch { state.error = error }
+      do {
+        if reader.hasProperty(
+          device.id, selector: kAudioDevicePropertyMute, scope: kAudioObjectPropertyScopeOutput)
+        {
+          let value = try reader.readScalar(
+            device.id, selector: kAudioDevicePropertyMute, scope: kAudioObjectPropertyScopeOutput,
+            initial: UInt32(0))
+          state.muted = value != 0
+          // The support check above already proved the property exists.
+          if try reader.isPropertySettable(
+            device.id, selector: kAudioDevicePropertyMute,
+            scope: kAudioObjectPropertyScopeOutput)
+          {
+            state.muteWritable = true
+          }
+        }
+      } catch { state.error = state.error ?? error }
+    case .software:
+      state.volume = settings.getSoftwareDeviceVolume(for: device.uid) ?? 1
+      state.muted = settings.getSoftwareDeviceMuteState(for: device.uid)
+      state.volumeWritable = true
+      state.muteWritable = true
+    case .ddc:
+      if let ddcState = ddc?.states[device.uid], let observed = ddcState.observedPercent {
+        let percent =
+          ddcState.isMuted && observed == 0
+          ? ddcState.requestedPercent ?? observed : observed
+        state.volume = Float(percent) / 100
+        state.muted = ddcState.isMuted
+        state.volumeWritable = true
+        state.muteWritable = true
+        if let message = ddcState.error {
+          state.error = DeviceBackendError.operationFailed(message)
+        }
+      } else {
+        state.error = DeviceBackendError.operationFailed(
+          ddc?.states[device.uid]?.error
+            ?? "DDC volume is not currently available for this output.")
+      }
+    }
+    return state
   }
 
   public func applyTierOverrideChange(for deviceID: AudioDeviceID) { refreshOutputDeviceStates() }
@@ -346,6 +428,14 @@ public final class CoreAudioDeviceVolumeAdapter: DeviceVolumeProviding {
   private func record(_ error: any Error, uid: String) {
     deviceErrors[uid] = error
     lastError = error
+  }
+
+  /// Preserves first-error-by-output-order after a single-device readback leaves others untouched.
+  private func firstDeviceError() -> (any Error)? {
+    for device in deviceProvider.outputDevices {
+      if let error = deviceErrors[device.uid] { return error }
+    }
+    return nil
   }
 
   private func readDefaults() {
@@ -430,13 +520,25 @@ public final class CoreAudioDeviceVolumeAdapter: DeviceVolumeProviding {
     let epoch = generation
     for key in wanted where observations[key] == nil {
       do {
+        let observedKey = key
         observations[key] = try observer.observe(
           key.object, selector: key.selector, scope: key.scope
         ) { [weak self] in
           guard let self, self.running, self.generation == epoch else { return }
-          self.refreshOutputDeviceStates()
+          self.handleObservationChange(observedKey)
         }
       } catch { lastError = error }
     }
+  }
+
+  /// Device volume/mute callbacks re-read only that device; defaults still require a full refresh.
+  private func handleObservationChange(_ key: PropertyKey) {
+    guard key.object != AudioObjectID.system,
+      let device = deviceProvider.outputDevices.first(where: { $0.id == key.object })
+    else {
+      refreshOutputDeviceStates()
+      return
+    }
+    refreshDevice(device)
   }
 }
