@@ -1,3 +1,4 @@
+#include "AudioDSP/Dynamics.hpp"
 #include "AudioDSP/Pipeline.hpp"
 #include "NativeAudioDynamics.h"
 #include "NativeAudioPipeline.h"
@@ -191,13 +192,12 @@ extern "C" FTPipelineStatus ft_pipeline_process(FTPipeline *pipeline, FTPipeline
          offset < samples;) {
         const auto count = static_cast<uint32_t>(
             std::min<std::size_t>(samples - offset, std::numeric_limits<uint32_t>::max()));
-        ft_soft_limiter_process(output.data + offset, count);
-        offset += count;
-    }
-    for (std::size_t i = 0; i < static_cast<std::size_t>(frames) * output.channel_count; ++i) {
-        if (!std::isfinite(output.data[i])) {
+        // One pass both limits and validates the block, so the finite-signal check does not
+        // traverse the output buffer again.
+        if (!finetune::dsp::softLimitBufferFinite(output.data + offset, count)) {
             return mute(output);
         }
+        offset += count;
     }
     return FT_PIPELINE_OK;
 }

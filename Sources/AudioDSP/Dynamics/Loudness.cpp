@@ -100,13 +100,18 @@ LoudnessDetector::LoudnessDetector(const LoudnessSettings &settings, float sampl
 }
 
 bool LoudnessDetector::ingest(float weightedSample, float &levelDB) noexcept {
+    return ingestPower(weightedSample * weightedSample, levelDB);
+}
+
+bool LoudnessDetector::ingestPower(float meanSquare, float &levelDB) noexcept {
     if (!window_) {
         return false;
     }
-    const float squared = weightedSample * weightedSample;
-    sumSquares_ += static_cast<double>(squared) - window_[cursor_];
-    window_[cursor_] = squared;
-    cursor_ = (cursor_ + 1) % windowSize_;
+    sumSquares_ += static_cast<double>(meanSquare) - window_[cursor_];
+    window_[cursor_] = meanSquare;
+    if (++cursor_ == windowSize_) {
+        cursor_ = 0;
+    }
     filled_ = std::min(filled_ + 1, windowSize_);
     if (++hopCount_ < hopSize_) {
         return false;
@@ -165,6 +170,7 @@ Status LoudnessEqualizer::process(const float *input, float *output, std::size_t
         }
         return Status::ok;
     }
+    constexpr float decibelsPerOctave = 0.16609640474436812F; // 1 / 20 dB per base-2 octave
     for (std::size_t frame = 0; frame < frameCount; ++frame) {
         double weightedPower = 0;
         for (std::size_t channel = 0; channel < channelCount; ++channel) {
@@ -173,11 +179,12 @@ Status LoudnessEqualizer::process(const float *input, float *output, std::size_t
             weightedPower += static_cast<double>(weighted) * weighted;
         }
         float levelDB = 0;
-        if (detector_.ingest(static_cast<float>(std::sqrt(weightedPower / channelCount)),
-                             levelDB)) {
+        // The detector only needs the mean square of the frame, so the historic sqrt/square
+        // round trip is avoided while ingest() keeps its sample-domain behavior for tests.
+        if (detector_.ingestPower(static_cast<float>(weightedPower / channelCount), levelDB)) {
             targetGainDB_ = desiredLoudnessGain(settings_, levelDB);
         }
-        const float gain = dbToLinear(smoother_.process(targetGainDB_));
+        const float gain = std::exp2(smoother_.process(targetGainDB_) * decibelsPerOctave);
         for (std::size_t channel = 0; channel < channelCount; ++channel) {
             const auto index = frame * channelCount + channel;
             output[index] = input[index] * gain;

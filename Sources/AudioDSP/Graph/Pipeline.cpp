@@ -5,6 +5,10 @@
 #include <limits>
 #include <numbers>
 
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
+
 namespace finetune::dsp {
 namespace {
 bool overlaps(InputBuffer input, OutputBuffer output) noexcept {
@@ -37,6 +41,29 @@ bool validParameters(RouteParameters p) noexcept {
            p.outputGate >= 0 && p.outputGate <= 1 && std::isfinite(p.rampCoefficient) &&
            p.rampCoefficient >= 0 && p.rampCoefficient <= 1;
 }
+
+// A steady-state gain within one ulp-scale distance of the target is snapped to it, which ends
+// the exponential tail exactly instead of decaying forever in sub-float steps. Nothing depends
+// on subnormal ramp steps: the observable contract is click-free per-frame smoothing.
+constexpr float steadyGainEpsilon = 1.0e-7F;
+
+void multiplyBlock(const float *source, float *destination, std::size_t count,
+                   float gain) noexcept {
+#if defined(__aarch64__)
+    const float32x4_t factor = vdupq_n_f32(gain);
+    std::size_t index = 0;
+    for (; index + 4 <= count; index += 4) {
+        vst1q_f32(destination + index, vmulq_f32(vld1q_f32(source + index), factor));
+    }
+    for (; index < count; ++index) {
+        destination[index] = source[index] * gain;
+    }
+#else
+    for (std::size_t index = 0; index < count; ++index) {
+        destination[index] = source[index] * gain;
+    }
+#endif
+}
 } // namespace
 
 Status RoutePipeline::mapAndGain(InputBuffer input, OutputBuffer output,
@@ -59,32 +86,57 @@ Status RoutePipeline::mapAndGain(InputBuffer input, OutputBuffer output,
     }
     const auto left = std::min(p.preferredLeft, output.channels - 1);
     const auto right = std::min(p.preferredRight, output.channels - 1);
-    for (std::size_t frame = 0; frame < frames; ++frame) {
-        // An exponential, per-frame ramp. Initial gain is supplied before activation;
-        // there is no implicit gain=1 first buffer or extra startup gate here.
-        currentGain_ += (p.targetGain - currentGain_) * p.rampCoefficient;
+    const auto written = static_cast<std::size_t>(frames) * output.channels;
+    if (input.channels == output.channels &&
+        std::abs(p.targetGain - currentGain_) < steadyGainEpsilon) {
+        // Steady-state fast path: one constant gain for the whole block, vectorized.
+        currentGain_ = p.targetGain;
         const float gain = currentGain_ * p.crossfade * p.outputGate;
-        const float *source = input.data + frame * input.channels;
-        float *destination = output.data + frame * output.channels;
-        if (input.channels == output.channels) {
+        if (gain == 1.0F) {
+            if (input.data != output.data) {
+                std::copy_n(input.data, written, output.data);
+            }
+        } else {
+            multiplyBlock(input.data, output.data, written, gain);
+        }
+    } else if (input.channels == output.channels) {
+        for (std::size_t frame = 0; frame < frames; ++frame) {
+            // An exponential, per-frame ramp. Initial gain is supplied before activation;
+            // there is no implicit gain=1 first buffer or extra startup gate here.
+            currentGain_ += (p.targetGain - currentGain_) * p.rampCoefficient;
+            const float gain = currentGain_ * p.crossfade * p.outputGate;
+            const float *source = input.data + frame * input.channels;
+            float *destination = output.data + frame * output.channels;
             for (std::size_t channel = 0; channel < output.channels; ++channel) {
                 destination[channel] = source[channel] * gain;
             }
-        } else if ((input.channels == 2 && output.channels > 2) || input.channels == 1) {
+        }
+    } else if ((input.channels == 2 && output.channels > 2) || input.channels == 1) {
+        // Channel-layout branching is hoisted out of the frame loop for the upmix paths too.
+        for (std::size_t frame = 0; frame < frames; ++frame) {
+            currentGain_ += (p.targetGain - currentGain_) * p.rampCoefficient;
+            const float gain = currentGain_ * p.crossfade * p.outputGate;
+            const float *source = input.data + frame * input.channels;
+            float *destination = output.data + frame * output.channels;
             const float first = source[0] * gain;
             const float second = source[input.channels == 1 ? 0 : 1] * gain;
             std::fill_n(destination, output.channels, 0.0F);
             destination[left] = first;
             destination[right] = second;
-        } else {
-            const auto copied = std::min(input.channels, output.channels);
+        }
+    } else {
+        const auto copied = std::min(input.channels, output.channels);
+        for (std::size_t frame = 0; frame < frames; ++frame) {
+            currentGain_ += (p.targetGain - currentGain_) * p.rampCoefficient;
+            const float gain = currentGain_ * p.crossfade * p.outputGate;
+            const float *source = input.data + frame * input.channels;
+            float *destination = output.data + frame * output.channels;
             for (std::size_t channel = 0; channel < copied; ++channel) {
                 destination[channel] = source[channel] * gain;
             }
             std::fill(destination + copied, destination + output.channels, 0.0F);
         }
     }
-    const auto written = static_cast<std::size_t>(frames) * output.channels;
     const auto capacity = static_cast<std::size_t>(output.frames) * output.channels;
     std::fill(output.data + written, output.data + capacity, 0.0F);
     return Status::ok;

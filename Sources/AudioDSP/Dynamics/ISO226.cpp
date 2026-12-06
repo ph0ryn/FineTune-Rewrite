@@ -2,6 +2,7 @@
 #include "ISO226Data.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <numbers>
 
@@ -16,19 +17,111 @@ constexpr std::array<FilterSpec, 4> bands{{
 constexpr std::size_t fitPointCount = 96;
 using FitCurve = std::array<double, fitPointCount>;
 
-double responseDB(const LoudnessBandCoefficients &c, double frequency, double sampleRate) noexcept {
-    const double angle = 2 * std::numbers::pi * frequency / sampleRate;
-    const double c1 = std::cos(angle), c2 = std::cos(2 * angle);
-    const double s1 = std::sin(angle), s2 = std::sin(2 * angle);
-    double result = 0;
-    for (std::size_t i = 0; i < c.size(); i += 5) {
-        const double nr = c[i] + c[i + 1] * c1 + c[i + 2] * c2;
-        const double ni = c[i + 1] * s1 + c[i + 2] * s2;
-        const double dr = 1 + c[i + 3] * c1 + c[i + 4] * c2;
-        const double di = c[i + 3] * s1 + c[i + 4] * s2;
-        result += 10 * std::log10((nr * nr + ni * ni) / (dr * dr + di * di));
+// Constant ISO 226:2023 data. The reference-pressure and threshold-excitation terms do not
+// depend on the requested phon, and the 80-phon reference contour is the default reference.
+struct IsolevelTables {
+    std::array<double, iso226::points.size()> referencePressure{};
+    std::array<double, iso226::points.size()> thresholdExcitation{};
+    LoudnessContour referenceContour{};
+};
+
+LoudnessContour contourFrom(const IsolevelTables &tables, double phon) noexcept {
+    // ISO 226:2023 Formula (1), independently evaluated in a row-oriented model.
+    const double referenceExcitation = std::pow(10.0, 0.03 * phon) - std::pow(10.0, 0.03 * 2.4);
+    LoudnessContour result{};
+    for (std::size_t i = 0; i < iso226::points.size(); ++i) {
+        const auto &point = iso226::points[i];
+        result[i] = 10 / point.exponent *
+                        std::log10(tables.referencePressure[i] * referenceExcitation +
+                                   tables.thresholdExcitation[i]) -
+                    point.transferDB;
     }
     return result;
+}
+
+const IsolevelTables &isolevelTables() noexcept {
+    // Thread-safe function-local initialization off the real-time path; no per-call work.
+    static const IsolevelTables tables = [] {
+        IsolevelTables result;
+        for (std::size_t i = 0; i < iso226::points.size(); ++i) {
+            const auto &point = iso226::points[i];
+            result.referencePressure[i] = std::pow(4e-10, 0.3 - point.exponent);
+            result.thresholdExcitation[i] =
+                std::pow(10.0, 0.03 * (point.thresholdDB + point.transferDB));
+        }
+        result.referenceContour = contourFrom(result, 80.0);
+        return result;
+    }();
+    return tables;
+}
+
+// Gain-independent part of a biquad band: frequency, cosine and alpha never change while the
+// Gauss-Newton fit only varies the dB gain, so the trig work happens once per call.
+struct BandShape {
+    bool active = false;
+    double cosine = 0;
+    double alpha = 0;
+};
+
+BandShape bandShape(FilterSpec band, double sampleRate) noexcept {
+    BandShape shape{};
+    if (!(band.frequency < sampleRate / 2)) {
+        return shape;
+    }
+    const double angle = 2 * std::numbers::pi * band.frequency / sampleRate;
+    shape.active = true;
+    shape.cosine = std::cos(angle);
+    shape.alpha = std::sin(angle) / (2 * band.q);
+    return shape;
+}
+
+// Same RBJ expressions and evaluation order as coefficients(), with the shared trig reused.
+BiquadCoefficients shapedCoefficients(FilterType type, float gainDB,
+                                      const BandShape &shape) noexcept {
+    if (!shape.active) {
+        return {1, 0, 0, 0, 0};
+    }
+    const double amplitude = std::pow(10.0, static_cast<double>(gainDB) / 40.0);
+    const double cosine = shape.cosine;
+    const double alpha = shape.alpha;
+    double b0, b1, b2, a0, a1, a2;
+    if (type == FilterType::peaking) {
+        b0 = 1 + alpha * amplitude;
+        b1 = -2 * cosine;
+        b2 = 1 - alpha * amplitude;
+        a0 = 1 + alpha / amplitude;
+        a1 = -2 * cosine;
+        a2 = 1 - alpha / amplitude;
+    } else {
+        const double sum = amplitude + 1;
+        const double difference = amplitude - 1;
+        const double width = 2 * std::sqrt(amplitude) * alpha;
+        if (type == FilterType::lowShelf) {
+            b0 = amplitude * (sum - difference * cosine + width);
+            b1 = 2 * amplitude * (difference - sum * cosine);
+            b2 = amplitude * (sum - difference * cosine - width);
+            a0 = sum + difference * cosine + width;
+            a1 = -2 * (difference + sum * cosine);
+            a2 = sum + difference * cosine - width;
+        } else {
+            b0 = amplitude * (sum + difference * cosine + width);
+            b1 = -2 * amplitude * (difference + sum * cosine);
+            b2 = amplitude * (sum + difference * cosine - width);
+            a0 = sum - difference * cosine + width;
+            a1 = 2 * (difference - sum * cosine);
+            a2 = sum - difference * cosine - width;
+        }
+    }
+    return {b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0};
+}
+
+double sectionResponseDB(const BiquadCoefficients &c, double c1, double c2, double s1,
+                         double s2) noexcept {
+    const double nr = c[0] + c[1] * c1 + c[2] * c2;
+    const double ni = c[1] * s1 + c[2] * s2;
+    const double dr = 1 + c[3] * c1 + c[4] * c2;
+    const double di = c[3] * s1 + c[4] * s2;
+    return 10 * std::log10((nr * nr + ni * ni) / (dr * dr + di * di));
 }
 
 LoudnessBandGains solveNormalEquations(std::array<std::array<double, 5>, 4> matrix) noexcept {
@@ -72,26 +165,15 @@ Status iso226ReferenceData(std::size_t column, std::span<double> output) noexcep
 }
 
 LoudnessContour iso226Contour(double phon) noexcept {
-    // ISO 226:2023 Formula (1), independently evaluated in a row-oriented model.
     // Numerical table provenance/limitations are recorded alongside the tests.
     phon = std::clamp(phon, 20.0, 90.0);
-    const double referenceExcitation = std::pow(10.0, 0.03 * phon) - std::pow(10.0, 0.03 * 2.4);
-    LoudnessContour result{};
-    for (std::size_t i = 0; i < iso226::points.size(); ++i) {
-        const auto &point = iso226::points[i];
-        const double referencePressure = std::pow(4e-10, 0.3 - point.exponent);
-        const double thresholdExcitation =
-            std::pow(10.0, 0.03 * (point.thresholdDB + point.transferDB));
-        result[i] = 10 / point.exponent *
-                        std::log10(referencePressure * referenceExcitation + thresholdExcitation) -
-                    point.transferDB;
-    }
-    return result;
+    return contourFrom(isolevelTables(), phon);
 }
 
 LoudnessContour iso226Compensation(double phon, double referencePhon, double amount) noexcept {
     auto current = iso226Contour(phon);
-    const auto reference = iso226Contour(referencePhon);
+    const auto reference =
+        referencePhon == 80.0 ? isolevelTables().referenceContour : iso226Contour(referencePhon);
     const double referenceDifference = current[17] - reference[17];
     amount = std::clamp(amount, 0.0, 1.0);
     for (std::size_t i = 0; i < current.size(); ++i) {
@@ -126,10 +208,8 @@ LoudnessBandCoefficients loudnessBandCoefficients(const LoudnessBandGains &gains
                                                   double sampleRate) noexcept {
     LoudnessBandCoefficients result{};
     for (std::size_t i = 0; i < bands.size(); ++i) {
-        auto band = bands[i];
-        band.gainDB = static_cast<float>(gains[i]);
-        const auto c = band.frequency >= sampleRate / 2 ? BiquadCoefficients{1, 0, 0, 0, 0}
-                                                        : coefficients(band, sampleRate);
+        const auto shape = bandShape(bands[i], sampleRate);
+        const auto c = shapedCoefficients(bands[i].type, static_cast<float>(gains[i]), shape);
         std::copy(c.begin(), c.end(), result.begin() + i * 5);
     }
     return result;
@@ -137,30 +217,48 @@ LoudnessBandCoefficients loudnessBandCoefficients(const LoudnessBandGains &gains
 
 LoudnessBandGains fittedLoudnessGains(double phon, double sampleRate) noexcept {
     const auto target = iso226Compensation(phon);
-    FitCurve frequencies{}, desired{};
+    FitCurve frequencies{}, desired{}, c1{}, c2{}, s1{}, s2{};
     const double upperFrequency = std::min(20000.0, sampleRate * 0.49);
     for (std::size_t i = 0; i < frequencies.size(); ++i) {
         frequencies[i] =
             20 * std::pow(upperFrequency / 20, static_cast<double>(i) / (fitPointCount - 1));
         desired[i] = interpolateCompensation(target, frequencies[i]);
+        const double angle = 2 * std::numbers::pi * frequencies[i] / sampleRate;
+        c1[i] = std::cos(angle);
+        c2[i] = std::cos(2 * angle);
+        s1[i] = std::sin(angle);
+        s2[i] = std::sin(2 * angle);
+    }
+    std::array<BandShape, 4> shapes{};
+    for (std::size_t band = 0; band < bands.size(); ++band) {
+        shapes[band] = bandShape(bands[band], sampleRate);
     }
     LoudnessBandGains gains{};
     // A fresh four-variable damped Gauss-Newton fit, not an upstream algorithm port.
     // All coefficient/response work and fixed-size linear solves happen off the RT path.
     for (int iteration = 0; iteration < 20; ++iteration) {
-        const auto c = loudnessBandCoefficients(gains, sampleRate);
-        FitCurve current{};
-        std::array<FitCurve, 4> jacobian{};
-        for (std::size_t i = 0; i < fitPointCount; ++i) {
-            current[i] = responseDB(c, frequencies[i], sampleRate);
-        }
-        for (std::size_t parameter = 0; parameter < gains.size(); ++parameter) {
-            auto perturbed = gains;
-            perturbed[parameter] += 0.05;
-            const auto shifted = loudnessBandCoefficients(perturbed, sampleRate);
+        std::array<FitCurve, 4> bandDB{};
+        for (std::size_t band = 0; band < bands.size(); ++band) {
+            const auto c =
+                shapedCoefficients(bands[band].type, static_cast<float>(gains[band]), shapes[band]);
             for (std::size_t i = 0; i < fitPointCount; ++i) {
-                jacobian[parameter][i] =
-                    (responseDB(shifted, frequencies[i], sampleRate) - current[i]) / 0.05;
+                bandDB[band][i] = sectionResponseDB(c, c1[i], c2[i], s1[i], s2[i]);
+            }
+        }
+        FitCurve current{};
+        for (std::size_t i = 0; i < fitPointCount; ++i) {
+            current[i] = bandDB[0][i] + bandDB[1][i] + bandDB[2][i] + bandDB[3][i];
+        }
+        std::array<FitCurve, 4> jacobian{};
+        for (std::size_t parameter = 0; parameter < gains.size(); ++parameter) {
+            // Only the perturbed band's coefficients and response change; reuse the others.
+            const auto shifted =
+                shapedCoefficients(bands[parameter].type,
+                                   static_cast<float>(gains[parameter] + 0.05), shapes[parameter]);
+            for (std::size_t i = 0; i < fitPointCount; ++i) {
+                jacobian[parameter][i] = (sectionResponseDB(shifted, c1[i], c2[i], s1[i], s2[i]) -
+                                          bandDB[parameter][i]) /
+                                         0.05;
             }
         }
         std::array<std::array<double, 5>, 4> normal{};

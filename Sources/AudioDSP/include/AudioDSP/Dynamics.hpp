@@ -16,6 +16,9 @@ inline constexpr float limiterHeadroom = limiterCeiling - limiterThreshold;
 // Stateless, zero-latency soft knee. IEEE NaN/Infinity results intentionally propagate.
 float softLimit(float sample) noexcept;
 void softLimitBuffer(float *samples, std::size_t sampleCount) noexcept;
+// Same limiter, but reports whether every limited sample is finite. The pipeline uses this to
+// fuse the finite-signal check into the limiter pass instead of scanning the buffer again.
+bool softLimitBufferFinite(float *samples, std::size_t sampleCount) noexcept;
 
 struct LoudnessSettings {
     float targetLoudnessDB = -12;
@@ -57,6 +60,9 @@ class LoudnessDetector {
     LoudnessDetector(const LoudnessSettings &settings, float sampleRate) noexcept;
     bool isValid() const noexcept { return window_ != nullptr; }
     bool ingest(float weightedSample, float &levelDB) noexcept;
+    // Internal path for callers that already hold the mean square power of the frame. Avoids a
+    // per-frame sqrt followed immediately by squaring; ingest() stays as the sample-domain form.
+    bool ingestPower(float meanSquare, float &levelDB) noexcept;
     float updateEnvelope(float levelDB) noexcept;
     void reset() noexcept;
 

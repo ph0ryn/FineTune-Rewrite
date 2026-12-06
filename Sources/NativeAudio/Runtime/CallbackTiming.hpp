@@ -71,6 +71,9 @@ class CallbackTiming {
     }
 
   public:
+    // The callback uses this to skip diagnostic-only work on idle/muted callbacks.
+    bool isEnabled() const noexcept { return enabled; }
+
     // NRT, before AudioDeviceStart/ready publication; repeated enable does not reset counters.
     bool enable(double rate) noexcept {
         if (enabled)

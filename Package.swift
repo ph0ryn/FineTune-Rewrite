@@ -7,6 +7,14 @@ import PackageDescription
 let probeInfo = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
   .appendingPathComponent("Tools/AudioProbe/Info.plist").path
 
+// Real-time DSP never throws or uses RTTI. Release keeps IEEE semantics explicitly: never add
+// -ffast-math or -ffinite-math-only, because Pipeline relies on std::isfinite and fail-safe mutes.
+let dspCXXSettings: [CXXSetting] = [
+  .unsafeFlags(["-fno-exceptions", "-fno-rtti"]),
+  .unsafeFlags(
+    ["-O3", "-fno-math-errno", "-fno-trapping-math"], .when(configuration: .release)),
+]
+
 let package = Package(
   name: "FineTune",
   platforms: [.macOS("15.4")],
@@ -43,9 +51,10 @@ let package = Package(
     .target(
       name: "NativeAudio",
       dependencies: ["AudioDSP"],
+      cxxSettings: dspCXXSettings,
       linkerSettings: [.linkedFramework("Foundation"), .linkedFramework("CoreAudio")]
     ),
-    .target(name: "AudioDSP"),
+    .target(name: "AudioDSP", cxxSettings: dspCXXSettings),
     .executableTarget(
       name: "FineTune",
       dependencies: [

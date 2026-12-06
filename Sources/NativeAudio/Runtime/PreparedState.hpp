@@ -170,7 +170,12 @@ class StateMailbox {
     StateMailbox &operator=(const StateMailbox &) = delete;
     static_assert(std::atomic<StageCommand *>::is_always_lock_free);
 
-    void collect() noexcept { delete retired_.exchange(nullptr, std::memory_order_acq_rel); }
+    void collect() noexcept {
+        if (!retired_.load(std::memory_order_acquire)) {
+            return;
+        }
+        delete retired_.exchange(nullptr, std::memory_order_acq_rel);
+    }
     void publish(std::unique_ptr<StageCommand> candidate) noexcept {
         collect();
         std::unique_ptr<StageCommand> older(pending_.exchange(nullptr, std::memory_order_acq_rel));
@@ -181,6 +186,9 @@ class StateMailbox {
     bool apply(FTPipeline *pipeline, std::uint64_t &installed,
                FTNativeLevels &fullLevels) noexcept {
         if (retired_.load(std::memory_order_acquire))
+            return false;
+        // Steady callbacks have no pending update: skip the read-modify-write exchange entirely.
+        if (!pending_.load(std::memory_order_acquire))
             return false;
         auto *candidate = pending_.exchange(nullptr, std::memory_order_acq_rel);
         if (!candidate)

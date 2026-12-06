@@ -135,7 +135,7 @@ test-native-hal configuration="debug":
   configuration={{ quote(configuration) }}
   case "$configuration" in
     debug) flags=(-O0 -g) ;;
-    release) flags=(-O2 -DNDEBUG) ;;
+    release) flags=(-O3 -DNDEBUG -fno-math-errno -fno-trapping-math) ;;
     *) printf 'Expected debug or release configuration.\n' >&2; exit 64 ;;
   esac
   scratch={{ quote(swift_scratch_path) }}

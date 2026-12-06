@@ -5,6 +5,10 @@
 #include <limits>
 #include <numbers>
 
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
+
 namespace finetune::dsp {
 namespace {
 constexpr BiquadCoefficients unity{1, 0, 0, 0, 0};
@@ -19,6 +23,12 @@ bool validFilter(FilterSpec filter) noexcept {
 bool stable(const BiquadCoefficients &c) noexcept {
     return std::all_of(c.begin(), c.end(), [](double x) { return std::isfinite(x); }) &&
            std::abs(c[4]) < 1 && 1 + c[3] + c[4] > 0 && 1 - c[3] + c[4] > 0;
+}
+
+// Exact identity: an RBJ section prepared at 0 dB gain divides equal numerator and denominator
+// values, so a flat band is a bit-exact no-op that can be skipped without touching delays.
+bool unitySection(const BiquadCoefficients &c) noexcept {
+    return c[0] == 1 && c[1] == c[3] && c[2] == c[4];
 }
 } // namespace
 
@@ -127,6 +137,12 @@ Status prepareBiquad(std::span<const double> input, std::size_t channelCount,
             return Status::invalidConfiguration;
         }
     }
+    for (std::size_t section = 0; section < candidate.sectionCount_; ++section) {
+        if (!unitySection(candidate.sections_[section])) {
+            candidate.activeSections_[candidate.activeCount_++] =
+                static_cast<std::uint8_t>(section);
+        }
+    }
     candidate.valid_ = true;
     output = candidate;
     return Status::ok;
@@ -170,28 +186,130 @@ Status BiquadProcessor::process(std::span<const ConstChannelView> input,
         reset();
         return Status::nonFiniteSignal;
     };
-    for (std::size_t frame = 0; frame < frameCount; ++frame) {
-        for (std::size_t channel = 0; channel < input.size(); ++channel) {
-            double sample = input[channel].data[frame * input[channel].stride];
-            if (!std::isfinite(sample)) {
+    // Validate the whole input block first. A non-finite sample still mutes every frame and
+    // resets history, but no partially advanced delay state can survive the failure.
+    for (std::size_t channel = 0; channel < input.size(); ++channel) {
+        const auto &source = input[channel];
+        for (std::size_t frame = 0; frame < frameCount; ++frame) {
+            if (!std::isfinite(source.data[frame * source.stride])) {
                 return failSignal();
             }
-            if (enabled_) {
-                for (std::size_t section = 0; section < prepared_.sectionCount_; ++section) {
-                    const auto &c = prepared_.sections_[section];
-                    auto &delay = delays_[channel][section];
-                    // Transposed direct form II: two double accumulators per channel/section.
-                    const double filtered = c[0] * sample + delay.z1;
-                    delay.z1 = c[1] * sample - c[3] * filtered + delay.z2;
-                    delay.z2 = c[2] * sample - c[4] * filtered;
-                    sample = filtered;
-                }
+        }
+    }
+    // Disabled processing and an all-flat configuration are bit-exact bypasses that keep the
+    // delay history frozen; avoid touching the filter state and skip an aliased copy.
+    if (!enabled_ || prepared_.activeCount_ == 0) {
+        for (std::size_t channel = 0; channel < input.size(); ++channel) {
+            const auto &source = input[channel];
+            const auto &destination = output[channel];
+            if (source.data == destination.data && source.stride == destination.stride) {
+                continue;
+            }
+            for (std::size_t frame = 0; frame < frameCount; ++frame) {
+                destination.data[frame * destination.stride] = source.data[frame * source.stride];
+            }
+        }
+        return Status::ok;
+    }
+    // Frame-outer iteration lets the processor overlap the independent per-section recursions
+    // across neighbouring frames; a section-outer loop was measured ~2x slower for active bands
+    // because it leaves only one serial dependency chain in flight at a time.
+    for (std::size_t channel = 0; channel < input.size(); ++channel) {
+        const auto &source = input[channel];
+        const auto &destination = output[channel];
+        for (std::size_t frame = 0; frame < frameCount; ++frame) {
+            double sample = source.data[frame * source.stride];
+            for (std::size_t active = 0; active < prepared_.activeCount_; ++active) {
+                const auto section = prepared_.activeSections_[active];
+                const auto &c = prepared_.sections_[section];
+                auto &delay = delays_[channel][section];
+                // Transposed direct form II: two double accumulators per channel/section.
+                const double filtered = c[0] * sample + delay.z1;
+                delay.z1 = c[1] * sample - c[3] * filtered + delay.z2;
+                delay.z2 = c[2] * sample - c[4] * filtered;
+                sample = filtered;
             }
             const float result = static_cast<float>(sample);
             if (!std::isfinite(result)) {
                 return failSignal();
             }
-            output[channel].data[frame * output[channel].stride] = result;
+            destination.data[frame * destination.stride] = result;
+        }
+    }
+    return Status::ok;
+}
+
+Status BiquadProcessor::processStereo(const float *input, float *output,
+                                      std::size_t frameCount) noexcept {
+    const auto sampleCount = frameCount * 2;
+    for (std::size_t index = 0; index < sampleCount; ++index) {
+        if (!std::isfinite(input[index])) {
+            std::fill_n(output, sampleCount, 0.0F);
+            reset();
+            return Status::nonFiniteSignal;
+        }
+    }
+    if (!enabled_ || prepared_.activeCount_ == 0) {
+        if (input != output) {
+            std::copy_n(input, sampleCount, output);
+        }
+        return Status::ok;
+    }
+    for (std::size_t frame = 0; frame < frameCount; ++frame) {
+#if defined(__aarch64__)
+        // Both channels share one double-precision lane pair. FMA keeps the three-tap
+        // recurrence to its minimum instruction count; the fused rounding is monotone and every
+        // compatibility tolerance is expressed in dB, never as a bit-exact filter result.
+        float64x2_t sample = vcvt_f64_f32(vld1_f32(input + frame * 2));
+        for (std::size_t active = 0; active < prepared_.activeCount_; ++active) {
+            const auto section = prepared_.activeSections_[active];
+            const auto &c = prepared_.sections_[section];
+            auto &left = delays_[0][section];
+            auto &right = delays_[1][section];
+            const float64x2_t z1 = {left.z1, right.z1};
+            const float64x2_t z2 = {left.z2, right.z2};
+            const float64x2_t b0 = vdupq_n_f64(c[0]);
+            const float64x2_t b1 = vdupq_n_f64(c[1]);
+            const float64x2_t b2 = vdupq_n_f64(c[2]);
+            const float64x2_t a1 = vnegq_f64(vdupq_n_f64(c[3]));
+            const float64x2_t a2 = vnegq_f64(vdupq_n_f64(c[4]));
+            const float64x2_t filtered = vfmaq_f64(z1, b0, sample);
+            const float64x2_t nextZ1 = vfmaq_f64(vfmaq_f64(z2, b1, sample), a1, filtered);
+            const float64x2_t nextZ2 = vfmaq_f64(vmulq_f64(b2, sample), a2, filtered);
+            left.z1 = vgetq_lane_f64(nextZ1, 0);
+            left.z2 = vgetq_lane_f64(nextZ2, 0);
+            right.z1 = vgetq_lane_f64(nextZ1, 1);
+            right.z2 = vgetq_lane_f64(nextZ2, 1);
+            sample = filtered;
+        }
+        vst1_f32(output + frame * 2, vcvt_f32_f64(sample));
+#else
+        double sampleLeft = input[frame * 2];
+        double sampleRight = input[frame * 2 + 1];
+        for (std::size_t active = 0; active < prepared_.activeCount_; ++active) {
+            const auto section = prepared_.activeSections_[active];
+            const auto &c = prepared_.sections_[section];
+            auto &left = delays_[0][section];
+            auto &right = delays_[1][section];
+            const double filteredLeft = c[0] * sampleLeft + left.z1;
+            left.z1 = c[1] * sampleLeft - c[3] * filteredLeft + left.z2;
+            left.z2 = c[2] * sampleLeft - c[4] * filteredLeft;
+            const double filteredRight = c[0] * sampleRight + right.z1;
+            right.z1 = c[1] * sampleRight - c[3] * filteredRight + right.z2;
+            right.z2 = c[2] * sampleRight - c[4] * filteredRight;
+            sampleLeft = filteredLeft;
+            sampleRight = filteredRight;
+        }
+        output[frame * 2] = static_cast<float>(sampleLeft);
+        output[frame * 2 + 1] = static_cast<float>(sampleRight);
+#endif
+    }
+    // One finiteness check per block preserves the fail-safe mute plus reset policy.
+    for (std::size_t index = 0; index < sampleCount; ++index) {
+        if (!std::isfinite(output[index])) {
+            std::fill_n(output, sampleCount, 0.0F);
+            reset();
+            return Status::nonFiniteSignal;
         }
     }
     return Status::ok;
@@ -205,6 +323,15 @@ Status BiquadProcessor::processInterleaved(const float *input, float *output,
     }
     if (!input || !output || channelCount == 0 || channelCount > maxChannels) {
         return Status::invalidArgument;
+    }
+    if (!prepared_.valid_ || channelCount != prepared_.channelCount_) {
+        return Status::invalidArgument;
+    }
+    if (frameCount - 1 > std::numeric_limits<std::size_t>::max() / channelCount) {
+        return Status::invalidArgument;
+    }
+    if (channelCount == 2) {
+        return processStereo(input, output, frameCount);
     }
     std::array<ConstChannelView, maxChannels> inputs{};
     std::array<ChannelView, maxChannels> outputs{};

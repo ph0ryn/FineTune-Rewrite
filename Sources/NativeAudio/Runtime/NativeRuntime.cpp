@@ -6,38 +6,58 @@
 #include "PreparedState.hpp"
 #include <algorithm>
 #include <bit>
+#include <cmath>
 #include <cstring>
 #include <mach/message.h>
 #include <mutex>
 #include <new>
 #include <unistd.h>
 
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
+
 namespace finetune::runtime {
 static_assert(std::atomic<bool>::is_always_lock_free);
 struct RenderState {
-    explicit RenderState(FTNativeLevels initial)
-        : levels(initial), cachedFastLevels(initial), cachedFullLevels(initial),
-          cachedLevels(initial) {}
-    CoherentLevels levels;
-    CallbackTiming timing;
-    FTNativeLevels cachedFastLevels, cachedFullLevels, cachedLevels;
-    std::unique_ptr<FTPipeline, decltype(&ft_pipeline_destroy)> pipeline{nullptr,
-                                                                         ft_pipeline_destroy};
-    StateMailbox commands;
-    FormatCertificate format;
-    std::unique_ptr<float[]> input, output;
-    AudioObjectID aggregate = kAudioObjectUnknown;
-    float coefficient = 1;
-    std::uint64_t installedRevision = 0; // Exclusive callback consumer after ready.
-    std::atomic<bool> ready{false}, permit{false}, armed{false}, firstApplied{false},
-        invalidated{false};
-    std::atomic_flag executing = ATOMIC_FLAG_INIT;
-    std::atomic<std::uint64_t> minimumRevision{0}, processingRevision{0}, levelsRevision{0},
-        appliedRevision{0};
-    std::atomic<std::uint64_t> callbacks{0}, callbackErrors{0}, errorWord{0};
-    std::atomic<std::uint32_t> peak{0};
-    std::atomic<bool> invalidationClaimed{false}, invalidationReady{false};
-    FTNativeInvalidationSnapshot invalidation{}; // Written once by the claimant, then immutable.
+    // Control plane: installed or read by the serialized NRT owner and only read by callbacks
+    // (aside from explicit invalidation). Keeping it on separate cache lines stops NRT reads
+    // and rare writes from contesting the lines the callback dirties every period.
+    struct alignas(128) Control {
+        explicit Control(FTNativeLevels initial) noexcept : levels(initial) {}
+        CoherentLevels levels;
+        StateMailbox commands;
+        std::unique_ptr<FTPipeline, decltype(&ft_pipeline_destroy)> pipeline{nullptr,
+                                                                             ft_pipeline_destroy};
+        FormatCertificate format;
+        std::unique_ptr<float[]> input, output;
+        AudioObjectID aggregate = kAudioObjectUnknown;
+        float coefficient = 1;
+        std::atomic<bool> ready{false}, permit{false}, invalidated{false};
+        std::atomic<std::uint64_t> minimumRevision{0};
+        std::atomic<bool> invalidationClaimed{false}, invalidationReady{false};
+        // Written once by the claimant, then immutable.
+        FTNativeInvalidationSnapshot invalidation{};
+    };
+    // Hot callback record: every field here is written or reread per period.
+    struct alignas(128) Realtime {
+        explicit Realtime(FTNativeLevels initial) noexcept
+            : cachedFastLevels(initial), cachedFullLevels(initial), cachedLevels(initial) {}
+        CallbackTiming timing;
+        FTNativeLevels cachedFastLevels, cachedFullLevels, cachedLevels;
+        std::uint64_t installedRevision = 0; // Exclusive callback consumer after ready.
+        // RT-local shadows: monotonic latches and unchanged revisions skip redundant stores.
+        std::uint64_t processingShadow = 0, levelsShadow = 0, appliedShadow = 0;
+        bool armedShadow = false, firstAppliedShadow = false;
+        std::atomic_flag executing = ATOMIC_FLAG_INIT;
+        std::atomic<bool> armed{false}, firstApplied{false};
+        std::atomic<std::uint64_t> processingRevision{0}, levelsRevision{0}, appliedRevision{0};
+        std::atomic<std::uint64_t> callbacks{0}, callbackErrors{0}, errorWord{0};
+        std::atomic<std::uint32_t> peak{0};
+    };
+    explicit RenderState(FTNativeLevels initial) noexcept : control(initial), realtime(initial) {}
+    Control control;
+    Realtime realtime;
 };
 struct Listener {
     AudioObjectID object;
@@ -69,45 +89,48 @@ void clearOutput(AudioBufferList *output) noexcept {
             std::memset(output->mBuffers[b].mData, 0, output->mBuffers[b].mDataByteSize);
 }
 void recordError(RenderState &state, FTNativeError error) noexcept {
-    state.errorWord.store(packError(error), std::memory_order_release);
-    state.callbackErrors.fetch_add(1, std::memory_order_relaxed);
-    state.peak.store(0, std::memory_order_relaxed);
+    state.realtime.errorWord.store(packError(error), std::memory_order_release);
+    state.realtime.callbackErrors.fetch_add(1, std::memory_order_relaxed);
+    state.realtime.peak.store(0, std::memory_order_relaxed);
 }
 FTNativeInvalidationSnapshot invalidationSnapshot(const RenderState &state) noexcept {
-    if (!state.invalidationReady.load(std::memory_order_acquire))
+    if (!state.control.invalidationReady.load(std::memory_order_acquire))
         return {};
-    return state.invalidation;
+    return state.control.invalidation;
 }
 void invalidate(RenderState &state, CallbackCookie cookie, FTNativeOperation operation,
                 const FTNativeInvalidationSnapshot &metadata) noexcept {
     // Close render admission before diagnostics. The existing callback lease protects the
     // record through publication; reclamation still waits for this reader to leave.
-    state.permit.store(false, std::memory_order_release);
+    state.control.permit.store(false, std::memory_order_release);
     recordError(state, failure(FT_NATIVE_BINDING_CHANGED, operation, invalidFormat));
-    state.invalidated.store(true, std::memory_order_release);
+    state.control.invalidated.store(true, std::memory_order_release);
     callbackSlots.close(cookie);
     bool expected = false;
     // One bounded attempt only. First claimant is diagnostic evidence, not causal ordering.
-    if (state.invalidationClaimed.compare_exchange_strong(expected, true,
-                                                          std::memory_order_relaxed)) {
-        state.invalidation = metadata;
-        state.invalidationReady.store(true, std::memory_order_release);
+    if (state.control.invalidationClaimed.compare_exchange_strong(expected, true,
+                                                                  std::memory_order_relaxed)) {
+        state.control.invalidation = metadata;
+        state.control.invalidationReady.store(true, std::memory_order_release);
     }
 }
 // 0=valid, 1=normal disabled/absent data, 2=metadata violates the immutable certificate.
 int frames(const AudioBufferList *buffers, const StereoLayout &layout, std::uint32_t maximum,
            std::uint32_t &count) noexcept {
-    if (!buffers || buffers->mNumberBuffers != layout.bufferCount)
+    if (!buffers || buffers->mNumberBuffers != layout.bufferCount ||
+        (layout.bufferCount != 1 && layout.bufferCount != 2))
         return 2;
     count = 0;
     bool missing = false;
+    // A certified layout is either one interleaved stereo buffer (two floats) or two mono
+    // buffers (one float each), so the element size is a fixed shift instead of a divide.
+    const UInt32 shift = layout.bufferCount == 1 ? 3 : 2;
+    const UInt32 mask = (UInt32{1} << shift) - 1;
     for (UInt32 b = 0; b < layout.bufferCount; ++b) {
         const auto &buffer = buffers->mBuffers[b];
-        const auto stride = layout.channels[b] * sizeof(float);
-        if (buffer.mNumberChannels != layout.channels[b] || stride == 0 ||
-            buffer.mDataByteSize % stride != 0)
+        if (buffer.mNumberChannels != layout.channels[b] || (buffer.mDataByteSize & mask) != 0)
             return 2;
-        const auto current = static_cast<std::uint32_t>(buffer.mDataByteSize / stride);
+        const auto current = static_cast<std::uint32_t>(buffer.mDataByteSize >> shift);
         if (current > maximum || (b != 0 && current != count))
             return 2;
         count = current;
@@ -117,6 +140,30 @@ int frames(const AudioBufferList *buffers, const StereoLayout &layout, std::uint
             return 2;
     }
     return missing ? 1 : 0;
+}
+bool overlapsRange(const void *first, const void *second, std::size_t bytes) noexcept {
+    const auto a = reinterpret_cast<std::uintptr_t>(first);
+    const auto b = reinterpret_cast<std::uintptr_t>(second);
+    return a < b + bytes && b < a + bytes;
+}
+void clearPeak(RenderState &state) noexcept {
+    if (state.realtime.peak.load(std::memory_order_relaxed) != 0)
+        state.realtime.peak.store(0, std::memory_order_relaxed);
+}
+float peakOf(const float *samples, std::uint32_t count) noexcept {
+    float peak = 0;
+#if defined(__aarch64__)
+    float32x4_t maximum = vdupq_n_f32(0);
+    std::uint32_t index = 0;
+    for (; index + 4 <= count; index += 4)
+        maximum = vmaxq_f32(maximum, vabsq_f32(vld1q_f32(samples + index)));
+    peak = vmaxvq_f32(maximum);
+#else
+    std::uint32_t index = 0;
+#endif
+    for (; index < count; ++index)
+        peak = std::max(peak, std::fabs(samples[index]));
+    return peak;
 }
 OSStatus audioCallback(AudioObjectID device, const AudioTimeStamp *now,
                        const AudioBufferList *input, const AudioTimeStamp *inputTime,
@@ -129,12 +176,12 @@ OSStatus audioCallback(AudioObjectID device, const AudioTimeStamp *now,
         return noErr;
     }
     auto &state = *static_cast<RenderState *>(lease.context());
-    if (!state.ready.load(std::memory_order_acquire) ||
-        state.invalidated.load(std::memory_order_acquire)) {
+    if (!state.control.ready.load(std::memory_order_acquire) ||
+        state.control.invalidated.load(std::memory_order_acquire)) {
         clearOutput(output);
         return noErr;
     }
-    if (state.executing.test_and_set(std::memory_order_acquire)) {
+    if (state.realtime.executing.test_and_set(std::memory_order_acquire)) {
         recordError(state, failure(FT_NATIVE_FAILURE, FT_NATIVE_PROCESS, concurrentCallback));
         clearOutput(output);
         return noErr;
@@ -142,70 +189,95 @@ OSStatus audioCallback(AudioObjectID device, const AudioTimeStamp *now,
     struct Execution {
         std::atomic_flag &flag;
         ~Execution() { flag.clear(std::memory_order_release); }
-    } execution{state.executing};
-    state.callbacks.fetch_add(1, std::memory_order_relaxed);
+    } execution{state.realtime.executing};
+    state.realtime.callbacks.fetch_add(1, std::memory_order_relaxed);
     std::uint32_t inputFrames = 0, outputFrames = 0;
     const auto inputStatus =
-        frames(input, state.format.input, state.format.maximumFrames, inputFrames);
-    const auto outputStatus =
-        frames(output, state.format.output, state.format.maximumFrames, outputFrames);
-    if (device != state.aggregate || inputStatus == 2 || outputStatus != 0 ||
+        frames(input, state.control.format.input, state.control.format.maximumFrames, inputFrames);
+    const auto outputStatus = frames(output, state.control.format.output,
+                                     state.control.format.maximumFrames, outputFrames);
+    if (device != state.control.aggregate || inputStatus == 2 || outputStatus != 0 ||
         inputFrames != outputFrames) {
         // Reuse the original validation results and precedence; do not inspect buffers again.
         FTNativeInvalidationSnapshot metadata{};
         metadata.source = FT_NATIVE_INVALIDATION_IO;
-        metadata.reason = device != state.aggregate ? FT_NATIVE_INVALIDATION_IO_WRONG_DEVICE
-                          : inputStatus == 2        ? FT_NATIVE_INVALIDATION_IO_INPUT_SHAPE
-                          : outputStatus == 2       ? FT_NATIVE_INVALIDATION_IO_OUTPUT_SHAPE
-                          : outputStatus == 1       ? FT_NATIVE_INVALIDATION_IO_ABSENT_OUTPUT
-                                                    : FT_NATIVE_INVALIDATION_IO_FRAME_MISMATCH;
+        metadata.reason = device != state.control.aggregate ? FT_NATIVE_INVALIDATION_IO_WRONG_DEVICE
+                          : inputStatus == 2                ? FT_NATIVE_INVALIDATION_IO_INPUT_SHAPE
+                          : outputStatus == 2               ? FT_NATIVE_INVALIDATION_IO_OUTPUT_SHAPE
+                          : outputStatus == 1 ? FT_NATIVE_INVALIDATION_IO_ABSENT_OUTPUT
+                                              : FT_NATIVE_INVALIDATION_IO_FRAME_MISMATCH;
         metadata.observed_device_id = device;
-        metadata.expected_device_id = state.aggregate;
+        metadata.expected_device_id = state.control.aggregate;
         invalidate(state, cookie, FT_NATIVE_CERTIFY_FORMAT, metadata);
         clearOutput(output);
         return noErr;
     }
-    const auto timing = state.timing.observe(now, inputTime, outputTime, inputFrames, outputFrames,
-                                             inputStatus == 1 || inputFrames == 0);
+    const auto timing =
+        state.realtime.timing.observe(now, inputTime, outputTime, inputFrames, outputFrames,
+                                      inputStatus == 1 || inputFrames == 0);
+    const auto arm = [&state]() noexcept {
+        // Monotonic latch: one release store, never one per callback.
+        if (!state.realtime.armedShadow) {
+            state.realtime.armedShadow = true;
+            state.realtime.armed.store(true, std::memory_order_release);
+        }
+    };
     // Diagnostics must describe samples actually handed to the HAL: silent paths get a zeroed
     // scratch buffer so a transition into silence is recorded instead of a muted DSP waveform.
+    // With timing disabled nothing observes that scratch buffer, so the fill and scan are skipped.
     auto observeSilence = [&]() noexcept {
+        if (!state.realtime.timing.isEnabled())
+            return;
         if (outputFrames)
-            std::fill_n(state.output.get(), outputFrames * 2, 0.0F);
-        state.timing.observeOutput(state.output.get(), outputFrames * 2);
+            std::fill_n(state.control.output.get(), outputFrames * 2, 0.0F);
+        state.realtime.timing.observeOutput(state.control.output.get(), outputFrames * 2);
     };
     // An idle tap may advertise valid frames without source data. A certified nonzero output
     // callback establishes transport readiness, not capture authorization or first-applied audio.
     // Do not keep the old physical IO alive waiting for an idle app to produce samples.
     if (inputStatus == 1 || inputFrames == 0) {
         if (outputFrames != 0)
-            state.armed.store(true, std::memory_order_release);
+            arm();
         observeSilence();
         clearOutput(output);
-        state.peak.store(0, std::memory_order_release);
+        clearPeak(state);
         return noErr;
     }
-    if (state.format.input.bufferCount == 1) {
-        std::memcpy(state.input.get(), input->mBuffers[0].mData, inputFrames * 2 * sizeof(float));
+    const auto *pipelineInput = state.control.input.get();
+    if (state.control.format.input.bufferCount == 1) {
+        // Interleaved stereo: process the HAL tap buffer directly when it cannot alias our
+        // output scratch buffer. The copy exists only for the rejected aliasing case.
+        const auto *direct = static_cast<const float *>(input->mBuffers[0].mData);
+        const auto bytes = static_cast<std::size_t>(inputFrames) * 2 * sizeof(float);
+        if (overlapsRange(direct, state.control.output.get(), bytes)) {
+            std::memcpy(state.control.input.get(), direct, bytes);
+        } else {
+            pipelineInput = direct;
+        }
     } else {
         const auto *left = static_cast<const float *>(input->mBuffers[0].mData);
         const auto *right = static_cast<const float *>(input->mBuffers[1].mData);
+        auto *interleaved = state.control.input.get();
         for (std::uint32_t f = 0; f < inputFrames; ++f) {
-            state.input[f * 2] = left[f];
-            state.input[f * 2 + 1] = right[f];
+            interleaved[f * 2] = left[f];
+            interleaved[f * 2 + 1] = right[f];
         }
     }
-    state.timing.observeInput(state.input.get(), inputFrames * 2);
-    state.levels.tryRead(state.cachedFastLevels); // Exactly one bounded attempt; keep the last
-                                                  // coherent tuple on interference.
-    state.commands.apply(state.pipeline.get(), state.installedRevision, state.cachedFullLevels);
-    state.cachedLevels = state.cachedFastLevels.revision >= state.cachedFullLevels.revision
-                             ? state.cachedFastLevels
-                             : state.cachedFullLevels;
-    const auto status =
-        ft_pipeline_process(state.pipeline.get(), {state.input.get(), inputFrames, 2},
-                            {state.output.get(), outputFrames, 2},
-                            {state.cachedLevels.target_gain, 1, 1, state.coefficient, 0, 1});
+    // Diagnose the samples that actually feed the pipeline, including the direct tap buffer.
+    state.realtime.timing.observeInput(pipelineInput, inputFrames * 2);
+    state.control.levels.tryRead(
+        state.realtime.cachedFastLevels); // Exactly one bounded attempt; keep the last
+                                          // coherent tuple on interference.
+    state.control.commands.apply(state.control.pipeline.get(), state.realtime.installedRevision,
+                                 state.realtime.cachedFullLevels);
+    state.realtime.cachedLevels =
+        state.realtime.cachedFastLevels.revision >= state.realtime.cachedFullLevels.revision
+            ? state.realtime.cachedFastLevels
+            : state.realtime.cachedFullLevels;
+    const auto status = ft_pipeline_process(
+        state.control.pipeline.get(), {pipelineInput, inputFrames, 2},
+        {state.control.output.get(), outputFrames, 2},
+        {state.realtime.cachedLevels.target_gain, 1, 1, state.control.coefficient, 0, 1});
     if (status != FT_PIPELINE_OK) {
         recordError(state, failure(FT_NATIVE_FAILURE, FT_NATIVE_PROCESS,
                                    static_cast<std::int32_t>(status)));
@@ -213,41 +285,56 @@ OSStatus audioCallback(AudioObjectID device, const AudioTimeStamp *now,
         clearOutput(output);
         return noErr;
     }
-    state.processingRevision.store(state.installedRevision, std::memory_order_release);
-    state.levelsRevision.store(state.cachedLevels.revision, std::memory_order_release);
-    state.armed.store(true, std::memory_order_release);
-    const bool permitRequested = state.permit.load(std::memory_order_acquire);
-    const auto required = state.minimumRevision.load(std::memory_order_acquire);
-    const bool permitted = permitRequested && state.installedRevision >= required &&
-                           state.cachedLevels.revision >= required;
-    if (!permitted || state.cachedLevels.muted) {
+    // RT-local shadows: store a revision only when it actually changes.
+    if (state.realtime.installedRevision != state.realtime.processingShadow) {
+        state.realtime.processingShadow = state.realtime.installedRevision;
+        state.realtime.processingRevision.store(state.realtime.installedRevision,
+                                                std::memory_order_release);
+    }
+    if (state.realtime.cachedLevels.revision != state.realtime.levelsShadow) {
+        state.realtime.levelsShadow = state.realtime.cachedLevels.revision;
+        state.realtime.levelsRevision.store(state.realtime.cachedLevels.revision,
+                                            std::memory_order_release);
+    }
+    arm();
+    const bool permitRequested = state.control.permit.load(std::memory_order_acquire);
+    const auto required = state.control.minimumRevision.load(std::memory_order_acquire);
+    const bool permitted = permitRequested && state.realtime.installedRevision >= required &&
+                           state.realtime.cachedLevels.revision >= required;
+    if (!permitted || state.realtime.cachedLevels.muted) {
         observeSilence();
         clearOutput(output);
-        state.peak.store(0, std::memory_order_release);
+        clearPeak(state);
     } else {
-        state.timing.observeOutput(state.output.get(), outputFrames * 2);
-        state.timing.observeFidelity(state.input.get(), state.output.get(), outputFrames,
-                                     state.cachedLevels.target_gain);
-        float peak = 0;
-        for (std::uint32_t n = 0; n < outputFrames * 2; ++n)
-            peak = std::max(peak, std::fabs(state.output[n]));
-        state.peak.store(std::bit_cast<std::uint32_t>(peak), std::memory_order_release);
-        if (state.format.output.bufferCount == 1) {
-            std::memcpy(output->mBuffers[0].mData, state.output.get(),
+        state.realtime.timing.observeOutput(state.control.output.get(), outputFrames * 2);
+        state.realtime.timing.observeFidelity(pipelineInput, state.control.output.get(),
+                                              outputFrames,
+                                              state.realtime.cachedLevels.target_gain);
+        const float peak = peakOf(state.control.output.get(), outputFrames * 2);
+        state.realtime.peak.store(std::bit_cast<std::uint32_t>(peak), std::memory_order_release);
+        if (state.control.format.output.bufferCount == 1) {
+            std::memcpy(output->mBuffers[0].mData, state.control.output.get(),
                         outputFrames * 2 * sizeof(float));
         } else {
             auto *left = static_cast<float *>(output->mBuffers[0].mData);
             auto *right = static_cast<float *>(output->mBuffers[1].mData);
             for (std::uint32_t f = 0; f < outputFrames; ++f) {
-                left[f] = state.output[f * 2];
-                right[f] = state.output[f * 2 + 1];
+                left[f] = state.control.output[f * 2];
+                right[f] = state.control.output[f * 2 + 1];
             }
         }
     }
     if (permitted) {
-        state.appliedRevision.store(std::min(state.installedRevision, state.cachedLevels.revision),
-                                    std::memory_order_release);
-        state.firstApplied.store(true, std::memory_order_release);
+        const auto applied =
+            std::min(state.realtime.installedRevision, state.realtime.cachedLevels.revision);
+        if (applied != state.realtime.appliedShadow) {
+            state.realtime.appliedShadow = applied;
+            state.realtime.appliedRevision.store(applied, std::memory_order_release);
+        }
+        if (!state.realtime.firstAppliedShadow) {
+            state.realtime.firstAppliedShadow = true;
+            state.realtime.firstApplied.store(true, std::memory_order_release);
+        }
     }
     return noErr;
 }
@@ -310,13 +397,14 @@ bool validCertificate(const FormatCertificate &value, const OutputDevice &output
            nativeFloat32Format(tap.format);
 }
 void copyStats(const RenderState &state, FTNativeRouteSnapshot &snapshot) noexcept {
-    snapshot.applied_revision = state.appliedRevision.load(std::memory_order_acquire);
-    snapshot.levels_revision = state.levelsRevision.load(std::memory_order_acquire);
-    snapshot.processing_revision = state.processingRevision.load(std::memory_order_acquire);
-    snapshot.callback_count = state.callbacks.load(std::memory_order_relaxed);
-    snapshot.callback_error_count = state.callbackErrors.load(std::memory_order_relaxed);
-    snapshot.peak = std::bit_cast<float>(state.peak.load(std::memory_order_acquire));
-    snapshot.failure = unpackError(state.errorWord.load(std::memory_order_acquire));
+    snapshot.applied_revision = state.realtime.appliedRevision.load(std::memory_order_acquire);
+    snapshot.levels_revision = state.realtime.levelsRevision.load(std::memory_order_acquire);
+    snapshot.processing_revision =
+        state.realtime.processingRevision.load(std::memory_order_acquire);
+    snapshot.callback_count = state.realtime.callbacks.load(std::memory_order_relaxed);
+    snapshot.callback_error_count = state.realtime.callbackErrors.load(std::memory_order_relaxed);
+    snapshot.peak = std::bit_cast<float>(state.realtime.peak.load(std::memory_order_acquire));
+    snapshot.failure = unpackError(state.realtime.errorWord.load(std::memory_order_acquire));
 }
 } // namespace
 } // namespace finetune::runtime
@@ -372,7 +460,7 @@ FTNativeResult fail(FTNativeError value, FTNativeError *output) noexcept {
 FTNativeError binding(FTNativeRoute &route) {
     if (route.cancelled.load(std::memory_order_acquire))
         return failure(FT_NATIVE_CANCELLED, FT_NATIVE_INPUT);
-    if (!route.render || route.render->invalidated.load(std::memory_order_acquire))
+    if (!route.render || route.render->control.invalidated.load(std::memory_order_acquire))
         return failure(FT_NATIVE_BINDING_CHANGED, FT_NATIVE_CERTIFY_FORMAT);
     for (std::size_t i = 0; i < route.processes.size(); ++i) {
         std::int32_t pid = 0;
@@ -382,9 +470,9 @@ FTNativeError binding(FTNativeRoute &route) {
                 failure(FT_NATIVE_BINDING_CHANGED, FT_NATIVE_RESOLVE_PROCESS, status);
             route.primary = error;
             route.phase = FT_NATIVE_ROUTE_FAILED;
-            route.render->permit.store(false, std::memory_order_release);
-            route.render->peak.store(0, std::memory_order_relaxed);
-            route.render->invalidated.store(true, std::memory_order_release);
+            route.render->control.permit.store(false, std::memory_order_release);
+            route.render->realtime.peak.store(0, std::memory_order_relaxed);
+            route.render->control.invalidated.store(true, std::memory_order_release);
             callbackSlots.close(
                 route.cookie); // The observer, not its caller, closes stale admission.
             return error;
@@ -399,7 +487,7 @@ FTNativeError update(FTNativeRoute &route, const FTNativeOutputState &state) {
         return failure(FT_NATIVE_CANCELLED, FT_NATIVE_INPUT);
     if (auto error = binding(route); error.kind != FT_NATIVE_NO_FAILURE)
         return error;
-    route.render->commands.collect();
+    route.render->control.commands.collect();
     if (state.revision == route.accepted)
         return {};
     OwnedProcessing desired;
@@ -408,15 +496,16 @@ FTNativeError update(FTNativeRoute &route, const FTNativeOutputState &state) {
     auto candidate = std::unique_ptr<StageCommand>(new (std::nothrow) StageCommand);
     if (!candidate)
         return failure(FT_NATIVE_UNAVAILABLE, FT_NATIVE_PREPARE_DSP);
-    if (auto error = prepareStages(&route.desired, desired, route.render->format.input.sampleRate,
-                                   candidate->stages);
+    if (auto error =
+            prepareStages(&route.desired, desired, route.render->control.format.input.sampleRate,
+                          candidate->stages);
         error.kind != FT_NATIVE_NO_FAILURE)
         return error;
     if (auto error = binding(route); error.kind != FT_NATIVE_NO_FAILURE)
         return error;
     candidate->revision = state.revision;
     candidate->fullLevels = levelsOf(state);
-    route.render->commands.publish(std::move(candidate));
+    route.render->control.commands.publish(std::move(candidate));
     route.desired = desired;
     route.accepted = state.revision;
     return {};
@@ -457,13 +546,14 @@ FTNativeError recheck(FTNativeRoute &route) {
     status = route.api.certify(route.api.context, route.aggregate, route.io, current, tap,
                                currentFormat);
     if (status != noErr || !validCertificate(currentFormat, current, tap) ||
-        !sameLayout(currentFormat.input, route.render->format.input) ||
-        !sameLayout(currentFormat.output, route.render->format.output) ||
-        currentFormat.maximumFrames > route.render->format.maximumFrames ||
-        currentFormat.subTap != route.render->format.subTap ||
-        currentFormat.hasVariableBufferFrames != route.render->format.hasVariableBufferFrames ||
-        currentFormat.inputStreams != route.render->format.inputStreams ||
-        currentFormat.outputStreams != route.render->format.outputStreams)
+        !sameLayout(currentFormat.input, route.render->control.format.input) ||
+        !sameLayout(currentFormat.output, route.render->control.format.output) ||
+        currentFormat.maximumFrames > route.render->control.format.maximumFrames ||
+        currentFormat.subTap != route.render->control.format.subTap ||
+        currentFormat.hasVariableBufferFrames !=
+            route.render->control.format.hasVariableBufferFrames ||
+        currentFormat.inputStreams != route.render->control.format.inputStreams ||
+        currentFormat.outputStreams != route.render->control.format.outputStreams)
         return failure(FT_NATIVE_BINDING_CHANGED, FT_NATIVE_CERTIFY_FORMAT, status);
     return binding(route);
 }
@@ -476,7 +566,7 @@ FTNativeError start(FTNativeRoute &route, const FTNativeOutputState &state, bool
         return error;
     auto &render = *route.render;
     FTNativeLevels latest = levelsOf(state), fast{};
-    if (render.levels.tryRead(fast) && fast.revision >= latest.revision)
+    if (render.control.levels.tryRead(fast) && fast.revision >= latest.revision)
         latest = fast;
     // Quiescent before Start: seed latest target without changing stage history or adding a
     // gain setter to the DSP public boundary. No unity/zero default reaches the first frame.
@@ -486,18 +576,19 @@ FTNativeError start(FTNativeRoute &route, const FTNativeOutputState &state, bool
         return failure(FT_NATIVE_UNAVAILABLE, FT_NATIVE_PREPARE_DSP);
     PreparedPipelineStages transfer;
     transfer.changedMask = PreparedPipelineStages::allChanged;
-    finetune::native::swapPreparedPipelineStages(render.pipeline.get(), transfer);
+    finetune::native::swapPreparedPipelineStages(render.control.pipeline.get(), transfer);
     finetune::native::swapPreparedPipelineStages(seeded.get(), transfer);
-    render.pipeline.swap(seeded);
-    render.commands.apply(render.pipeline.get(), render.installedRevision, render.cachedFullLevels);
-    render.commands.collect(); // NRT, before any active audio callback.
-    render.minimumRevision.store(state.revision, std::memory_order_release);
-    render.permit.store(permitted, std::memory_order_release);
-    render.ready.store(true, std::memory_order_release);
+    render.control.pipeline.swap(seeded);
+    render.control.commands.apply(render.control.pipeline.get(), render.realtime.installedRevision,
+                                  render.realtime.cachedFullLevels);
+    render.control.commands.collect(); // NRT, before any active audio callback.
+    render.control.minimumRevision.store(state.revision, std::memory_order_release);
+    render.control.permit.store(permitted, std::memory_order_release);
+    render.control.ready.store(true, std::memory_order_release);
     route.startAttempted = true;
     const auto status = route.api.start(route.api.context, route.aggregate, route.io);
     if (status != noErr) {
-        render.permit.store(false, std::memory_order_release);
+        render.control.permit.store(false, std::memory_order_release);
         return failure(FT_NATIVE_FAILURE, FT_NATIVE_START, status);
     }
     route.phase = permitted ? FT_NATIVE_COMMITTED : FT_NATIVE_STARTED;
@@ -539,7 +630,7 @@ FTNativeError installListeners(FTNativeRoute &route) {
         return failure(FT_NATIVE_FAILURE, FT_NATIVE_INSTALL_LISTENERS, status);
     if (const auto status = add(route.tap, kAudioTapPropertyFormat); status != noErr)
         return failure(FT_NATIVE_FAILURE, FT_NATIVE_INSTALL_LISTENERS, status);
-    if (route.render->format.hasVariableBufferFrames) {
+    if (route.render->control.format.hasVariableBufferFrames) {
         if (const auto status =
                 add(route.aggregate, kAudioDevicePropertyUsesVariableBufferFrameSizes);
             status != noErr)
@@ -556,10 +647,10 @@ FTNativeError installListeners(FTNativeRoute &route) {
         if (const auto status = add(route.aggregate, selector); status != noErr)
             return failure(FT_NATIVE_FAILURE, FT_NATIVE_INSTALL_LISTENERS, status);
     auto streams = route.physical.outputStreams;
-    streams.insert(streams.end(), route.render->format.inputStreams.begin(),
-                   route.render->format.inputStreams.end());
-    streams.insert(streams.end(), route.render->format.outputStreams.begin(),
-                   route.render->format.outputStreams.end());
+    streams.insert(streams.end(), route.render->control.format.inputStreams.begin(),
+                   route.render->control.format.inputStreams.end());
+    streams.insert(streams.end(), route.render->control.format.outputStreams.begin(),
+                   route.render->control.format.outputStreams.end());
     for (auto stream : streams) {
         for (auto selector :
              {kAudioStreamPropertyVirtualFormat, kAudioStreamPropertyStartingChannel})
@@ -679,28 +770,29 @@ FTNativeResult prepareWithHal(const FTNativeRouteRequest *request, FTNativeRoute
     if (status != noErr || !route->io)
         return abort(failure(FT_NATIVE_FAILURE, FT_NATIVE_CREATE_IOPROC, status));
     status = api.certify(api.context, route->aggregate, route->io, route->physical,
-                         route->tapDescription, route->render->format);
+                         route->tapDescription, route->render->control.format);
     if (status != noErr)
         return abort(failure(FT_NATIVE_FAILURE, FT_NATIVE_CERTIFY_FORMAT, status));
     auto &render = *route->render;
-    if (!validCertificate(render.format, route->physical, route->tapDescription))
+    if (!validCertificate(render.control.format, route->physical, route->tapDescription))
         return abort(failure(FT_NATIVE_UNSUPPORTED, FT_NATIVE_CERTIFY_FORMAT, invalidFormat));
     if (auto problem = activeOutputError(*route); problem.kind != FT_NATIVE_NO_FAILURE)
         return abort(problem);
-    render.input.reset(new (std::nothrow) float[render.format.maximumFrames * 2]);
-    render.output.reset(new (std::nothrow) float[render.format.maximumFrames * 2]);
-    render.pipeline.reset(ft_pipeline_create(request->initial_state.target_gain));
-    if (!render.input || !render.output || !render.pipeline)
+    render.control.input.reset(new (std::nothrow) float[render.control.format.maximumFrames * 2]);
+    render.control.output.reset(new (std::nothrow) float[render.control.format.maximumFrames * 2]);
+    render.control.pipeline.reset(ft_pipeline_create(request->initial_state.target_gain));
+    if (!render.control.input || !render.control.output || !render.control.pipeline)
         return abort(failure(FT_NATIVE_UNAVAILABLE, FT_NATIVE_PREPARE_DSP));
     PreparedPipelineStages initial;
-    if (auto problem = prepareStages(nullptr, desired, render.format.input.sampleRate, initial);
+    if (auto problem =
+            prepareStages(nullptr, desired, render.control.format.input.sampleRate, initial);
         problem.kind != FT_NATIVE_NO_FAILURE)
         return abort(problem);
-    finetune::native::swapPreparedPipelineStages(render.pipeline.get(), initial);
-    render.installedRevision = request->initial_state.revision;
-    render.aggregate = route->aggregate;
-    render.coefficient = finetune::dsp::timeConstantCoefficient(
-        30, 1000.0F / static_cast<float>(render.format.input.sampleRate));
+    finetune::native::swapPreparedPipelineStages(render.control.pipeline.get(), initial);
+    render.realtime.installedRevision = request->initial_state.revision;
+    render.control.aggregate = route->aggregate;
+    render.control.coefficient = finetune::dsp::timeConstantCoefficient(
+        30, 1000.0F / static_cast<float>(render.control.format.input.sampleRate));
     route->accepted = request->initial_state.revision;
     if (auto problem = installListeners(*route); problem.kind != FT_NATIVE_NO_FAILURE)
         return abort(problem);
@@ -754,15 +846,16 @@ extern "C" FTNativeResult ft_native_route_commit(FTNativeRoute *route,
     else {
         problem = update(*route, *state);
         if (problem.kind == FT_NATIVE_NO_FAILURE &&
-            !route->render->armed.load(std::memory_order_acquire))
+            !route->render->realtime.armed.load(std::memory_order_acquire))
             problem = failure(FT_NATIVE_UNAVAILABLE, FT_NATIVE_START, invalidInput);
         if (problem.kind == FT_NATIVE_NO_FAILURE)
             // An armed silent route may have survived an unnoticed topology change; verify the
             // active output member read-only instead of rewriting stream usage on running IO.
             problem = activeOutputError(*route);
         if (problem.kind == FT_NATIVE_NO_FAILURE) {
-            route->render->minimumRevision.store(state->revision, std::memory_order_release);
-            route->render->permit.store(true, std::memory_order_release);
+            route->render->control.minimumRevision.store(state->revision,
+                                                         std::memory_order_release);
+            route->render->control.permit.store(true, std::memory_order_release);
             route->phase = FT_NATIVE_COMMITTED;
         }
     }
@@ -780,7 +873,7 @@ extern "C" FTNativeResult ft_native_route_request_levels(FTNativeRoute *route,
     auto lease = callbackSlots.enter(route->cookie);
     if (!lease)
         return FT_NATIVE_FAILED;
-    static_cast<RenderState *>(lease.context())->levels.publish(levels);
+    static_cast<RenderState *>(lease.context())->control.levels.publish(levels);
     return FT_NATIVE_OK;
 }
 extern "C" void ft_native_route_cancel(FTNativeRoute *route) {
@@ -789,7 +882,8 @@ extern "C" void ft_native_route_cancel(FTNativeRoute *route) {
     route->cancelled.store(true, std::memory_order_release);
     auto lease = callbackSlots.enter(route->cookie);
     if (lease)
-        static_cast<RenderState *>(lease.context())->permit.store(false, std::memory_order_release);
+        static_cast<RenderState *>(lease.context())
+            ->control.permit.store(false, std::memory_order_release);
     callbackSlots.close(route->cookie);
 }
 extern "C" FTNativeResult ft_native_route_snapshot(const FTNativeRoute *route,
@@ -800,10 +894,12 @@ extern "C" FTNativeResult ft_native_route_snapshot(const FTNativeRoute *route,
     snapshot->phase = route->phase;
     snapshot->accepted_revision = route->accepted;
     if (route->render) {
-        route->render->commands.collect(); // Same serialized NRT lane; never caller MainActor.
-        const bool invalidated = route->render->invalidated.load(std::memory_order_acquire);
-        const bool firstApplied = route->render->firstApplied.load(std::memory_order_acquire);
-        const bool armed = route->render->armed.load(std::memory_order_acquire);
+        // Same serialized NRT lane; never the caller MainActor.
+        route->render->control.commands.collect();
+        const bool invalidated = route->render->control.invalidated.load(std::memory_order_acquire);
+        const bool firstApplied =
+            route->render->realtime.firstApplied.load(std::memory_order_acquire);
+        const bool armed = route->render->realtime.armed.load(std::memory_order_acquire);
         copyStats(*route->render,
                   *snapshot); // Acquiring firstApplied precedes its revision/stat reads.
         if (route->phase != FT_NATIVE_RETIRING && route->phase != FT_NATIVE_RETIRED &&
@@ -828,7 +924,7 @@ extern "C" FTNativeResult ft_native_route_enable_timing(FTNativeRoute *route,
     if (!route || !route->render || route->startAttempted || route->phase != FT_NATIVE_PREPARED ||
         route->cancelled.load(std::memory_order_acquire))
         return fail(failure(FT_NATIVE_FAILURE, FT_NATIVE_INPUT, invalidInput), error);
-    if (!route->render->timing.enable(route->render->format.output.sampleRate))
+    if (!route->render->realtime.timing.enable(route->render->control.format.output.sampleRate))
         return fail(failure(FT_NATIVE_UNAVAILABLE, FT_NATIVE_INPUT, invalidInput), error);
     return FT_NATIVE_OK;
 }
@@ -836,7 +932,7 @@ extern "C" FTNativeResult ft_native_route_timing_snapshot(const FTNativeRoute *r
                                                           FTNativeTimingSnapshot *snapshot) {
     if (!route || !snapshot)
         return FT_NATIVE_FAILED;
-    *snapshot = route->render ? route->render->timing.snapshot() : route->timingArchive;
+    *snapshot = route->render ? route->render->realtime.timing.snapshot() : route->timingArchive;
     return FT_NATIVE_OK;
 }
 extern "C" FTNativeResult ft_native_route_invalidation(const FTNativeRoute *route,
@@ -868,7 +964,7 @@ extern "C" FTNativeResult ft_native_route_retire(FTNativeRoute *route, FTNativeE
                 return fail(failure(FT_NATIVE_FAILURE, FT_NATIVE_INPUT, invalidInput), error);
         }
         copyStats(*route->render, route->archive);
-        route->timingArchive = route->render->timing.snapshot();
+        route->timingArchive = route->render->realtime.timing.snapshot();
         route->invalidationArchive = invalidationSnapshot(*route->render);
         route->render
             .reset(); // All DSP/stage/window/scratch destruction is NRT after actual reader-zero.

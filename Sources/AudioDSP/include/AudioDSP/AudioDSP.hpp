@@ -52,6 +52,10 @@ class PreparedBiquad {
     friend Status prepareBiquad(std::span<const double>, std::size_t, PreparedBiquad &) noexcept;
     friend class BiquadProcessor;
     std::array<BiquadCoefficients, maxBiquadSections> sections_{};
+    // Original section indices whose transfer function is not exactly unity, so flat 0 dB bands
+    // can be skipped without changing configuration() (sections_ keeps every prepared section).
+    std::array<std::uint8_t, maxBiquadSections> activeSections_{};
+    std::size_t activeCount_ = 0;
     std::size_t sectionCount_ = 0;
     std::size_t channelCount_ = 0;
     bool valid_ = false;
@@ -98,6 +102,7 @@ class BiquadProcessor {
         double z1 = 0;
         double z2 = 0;
     };
+    Status processStereo(const float *input, float *output, std::size_t frameCount) noexcept;
     PreparedBiquad prepared_{};
     std::array<std::array<Delay, maxBiquadSections>, maxChannels> delays_{};
     bool enabled_ = true;

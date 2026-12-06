@@ -42,7 +42,9 @@ struct ReclaimResult {
 // publish/reclaim require one serialized NRT writer; close/enter may be concurrent.
 // Reuse changes the numeric generation, never retains one heap anchor per route.
 class CallbackSlots {
-    struct Slot {
+    // One slot owns dedicated cache lines: reader counters and the active cookie are touched by
+    // every callback, while context/owner are control-plane fields in the same record.
+    struct alignas(128) Slot {
         std::atomic<std::uint64_t> active{0};
         std::atomic<void *> context{nullptr};
         std::atomic<std::uint32_t> readers{0};
@@ -84,7 +86,9 @@ class CallbackSlots {
         Lease(Slot *slot, void *context) noexcept : slot_(slot), context_(context) {}
         void leave() noexcept {
             if (slot_) {
-                slot_->readers.fetch_sub(1, std::memory_order_seq_cst);
+                // Release keeps the borrowed-context use before the reader decrement that
+                // reclaim() observes before transferring ownership.
+                slot_->readers.fetch_sub(1, std::memory_order_release);
                 slot_ = nullptr;
                 context_ = nullptr;
             }
@@ -123,7 +127,9 @@ class CallbackSlots {
             slot.readers.fetch_sub(1, std::memory_order_seq_cst);
             return {};
         }
-        return Lease(&slot, slot.context.load(std::memory_order_seq_cst));
+        // publish() stores context before the active cookie, so the acquire side of that
+        // seq_cst cookie exchange already makes the pointer visible to a relaxed load here.
+        return Lease(&slot, slot.context.load(std::memory_order_relaxed));
     }
 
     // RT-safe cancellation; stale owners must not close a reused slot. Does not
