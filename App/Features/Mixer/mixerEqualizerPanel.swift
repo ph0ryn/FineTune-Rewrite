@@ -29,8 +29,6 @@ struct MixerEqualizerPanel: View {
   @State private var presetName = ""
   @State private var renamingPresetID: UUID?
   @State private var isPresetListPresented = false
-  @State private var scrollGeometry = ScrollGeometry(
-    contentOffset: .zero, contentSize: .zero, contentInsets: EdgeInsets(), containerSize: .zero)
 
   private let frequencyLabels = ["32", "64", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"]
 
@@ -43,6 +41,9 @@ struct MixerEqualizerPanel: View {
   }
 
   var body: some View {
+    // One match per render; preset rows compare the result instead of re-scanning the catalog.
+    let matchingBuiltIn = self.matchingBuiltIn
+    let matchingUserPreset = self.matchingUserPreset
     VStack(spacing: DesignTokens.Spacing.md) {
       HStack {
         Toggle("EQ", isOn: bindings.eqEnabled(app)).toggleStyle(.switch).controlSize(.mini)
@@ -53,7 +54,7 @@ struct MixerEqualizerPanel: View {
         } else if matchingBuiltIn == nil {
           Button("Save Preset…") { beginNaming(nil) }.buttonStyle(.plain)
         }
-        presetMenu
+        presetMenu(matchingBuiltIn: matchingBuiltIn, matchingUserPreset: matchingUserPreset)
       }
       HStack(spacing: 0) {
         ForEach(0..<EQSettings.bandCount, id: \.self) { index in
@@ -104,7 +105,9 @@ struct MixerEqualizerPanel: View {
       close: { isPresetListPresented = false })
   }
 
-  private var presetMenu: some View {
+  private func presetMenu(
+    matchingBuiltIn: EQPreset?, matchingUserPreset: UserEQPreset?
+  ) -> some View {
     Button {
       isPresetListPresented.toggle()
     } label: {
@@ -124,16 +127,42 @@ struct MixerEqualizerPanel: View {
     .buttonStyle(.plain)
     .fixedSize()
     .popover(isPresented: $isPresetListPresented, arrowEdge: .bottom) {
-      presetList.frame(width: 190)
+      MixerEQPresetList(
+        userPresets: bindings.snapshot.userPresets,
+        selectedBuiltIn: matchingBuiltIn,
+        selectedUserPresetID: matchingUserPreset?.id,
+        selection: selection,
+        onRename: { beginNaming($0) },
+        onDelete: { bindings.actions.app.deletePreset($0) }
+      )
+      .frame(width: 190)
     }
     .accessibilityLabel("EQ preset for \(app.name)")
   }
 
-  private var presetList: some View {
+  private func beginNaming(_ preset: UserEQPreset?) {
+    renamingPresetID = preset?.id
+    presetName = preset?.name ?? ""
+    isNamingPreset = true
+  }
+}
+
+/// The preset popover owns its scroll feedback, so scrolling never re-evaluates the band sliders.
+@MainActor
+private struct MixerEQPresetList: View {
+  let userPresets: [UserEQPreset]
+  let selectedBuiltIn: EQPreset?
+  let selectedUserPresetID: UUID?
+  let selection: MixerEQPresetSelection
+  let onRename: (UserEQPreset) -> Void
+  let onDelete: (UUID) -> Void
+  @State private var scrollGeometry = ScrollGeometry(
+    contentOffset: .zero, contentSize: .zero, contentInsets: EdgeInsets(), containerSize: .zero)
+
+  var body: some View {
     ZStack(alignment: .topTrailing) {
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 0) {
-          let userPresets = bindings.snapshot.userPresets
           if !userPresets.isEmpty {
             sectionHeader("My Presets")
             ForEach(userPresets) { preset in userPresetRow(preset) }
@@ -193,32 +222,32 @@ struct MixerEqualizerPanel: View {
     Button {
       selection.select(preset)
     } label: {
-      presetLabel(preset.name, selected: matchingBuiltIn == preset)
+      presetLabel(preset.name, selected: selectedBuiltIn == preset)
     }
     .buttonStyle(.plain)
     .accessibilityLabel("Apply \(preset.name) preset")
   }
 
-  @ViewBuilder private func userPresetRow(_ preset: UserEQPreset) -> some View {
+  private func userPresetRow(_ preset: UserEQPreset) -> some View {
     HStack(spacing: DesignTokens.Spacing.xxs) {
       Button {
         selection.select(preset.settings)
       } label: {
         presetLabel(
-          preset.name, selected: matchingBuiltIn == nil && matchingUserPreset?.id == preset.id)
+          preset.name, selected: selectedBuiltIn == nil && selectedUserPresetID == preset.id)
       }
       .buttonStyle(.plain)
       .accessibilityLabel("Apply \(preset.name) preset")
       Button {
-        beginNaming(preset)
-        isPresetListPresented = false
+        onRename(preset)
+        selection.close()
       } label: {
         Image(systemName: "pencil").font(.system(size: 10))
       }
       .buttonStyle(.plain).help("Rename preset")
       Button {
-        bindings.actions.app.deletePreset(preset.id)
-        isPresetListPresented = false
+        onDelete(preset.id)
+        selection.close()
       } label: {
         Image(systemName: "trash").font(.system(size: 10))
       }
@@ -239,11 +268,5 @@ struct MixerEqualizerPanel: View {
     .padding(.horizontal, DesignTokens.Spacing.xs)
     .padding(.vertical, DesignTokens.Spacing.xxs)
     .contentShape(Rectangle())
-  }
-
-  private func beginNaming(_ preset: UserEQPreset?) {
-    renamingPresetID = preset?.id
-    presetName = preset?.name ?? ""
-    isNamingPreset = true
   }
 }

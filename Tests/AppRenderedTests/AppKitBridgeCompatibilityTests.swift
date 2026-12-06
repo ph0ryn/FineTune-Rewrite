@@ -167,4 +167,35 @@ struct UpstreamHUDWindowControllerCompatibilityTests {
     hud.hide()
     #expect(!hud.isVisible)
   }
+
+  @Test("Key ticks update the hosted HUD state instead of replacing its root view")
+  func repeatedShowsReuseTheHostedContent() throws {
+    let settings = makeRenderedSettingsManager()
+    let hud = HUDWindowController(
+      settingsManager: settings,
+      mediaKeyStatus: MediaKeyStatus(),
+      popupVisibility: PopupVisibilityService()
+    )
+    hud.fullscreenProvider = { false }
+    defer { hud.shutdown() }
+
+    hud.show(sliderFraction: 0.2, mute: false, deviceName: "Studio Display Speakers")
+    let host = try #require(hud.hostedContentView)
+    #expect(hud.hasHostedContent)
+    let frame = host.superview?.frame
+
+    hud.show(sliderFraction: 0.7, mute: false, deviceName: "Studio Display Speakers")
+    #expect(hud.hostedContentView === host)
+    #expect(hud.hasHostedContent)
+    #expect(host.superview?.frame == frame)
+    #expect(hud.isVisible)
+
+    // A style change still resizes the panel and keeps the same hosted content object.
+    var appSettings = settings.appSettings
+    appSettings.hudStyle = .classic
+    settings.updateAppSettings(appSettings)
+    hud.show(sliderFraction: 0.4, mute: false, deviceName: "Studio Display Speakers")
+    #expect(hud.hostedContentView === host)
+    #expect(host.superview?.frame.size == NSSize(width: 200, height: 200))
+  }
 }

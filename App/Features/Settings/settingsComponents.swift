@@ -95,7 +95,11 @@ struct SettingsTabSelector: NSViewRepresentable {
 @MainActor
 final class SettingsTabSelectorView: NSView {
   var selection: SettingsTab = .general {
-    didSet { refreshSelection() }
+    didSet {
+      // SwiftUI re-applies the current value on every update pass; only a real change restyles.
+      guard oldValue != selection else { return }
+      refreshSelection()
+    }
   }
   var onSelect: ((SettingsTab) -> Void)?
   private var buttons: [SettingsTab: NSButton] = [:]

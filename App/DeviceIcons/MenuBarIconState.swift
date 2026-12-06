@@ -1,7 +1,7 @@
 import FineTuneDomain
 
 /// Rendering requests are independent of AppKit objects and can be compared before drawing.
-enum MenuBarIconImage: Equatable, Sendable {
+enum MenuBarIconImage: Hashable, Sendable {
   case systemSymbol(String)
   case asset(String)
 }

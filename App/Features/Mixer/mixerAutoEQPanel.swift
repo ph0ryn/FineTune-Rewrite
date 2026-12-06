@@ -12,6 +12,7 @@ struct MixerAutoEQPanel: View {
   @State private var importing = false
   @State private var importError: String?
   @State private var highlightedID: String?
+  @State private var searchCache = MixerAutoEQSearchCache()
   @FocusState private var searchFocused: Bool
   @Environment(\.dismiss) private var dismiss
 
@@ -21,7 +22,13 @@ struct MixerAutoEQPanel: View {
 
   var body: some View {
     let current = interface.read(deviceUID)
-    let search = interface.search(query, favoritesOnly)
+    // Highlight and focus changes keep the same catalog query, so the search runs once per input.
+    let search = searchCache.result(
+      query: query, favoritesOnly: favoritesOnly, catalogState: current.catalogState,
+      favoriteIDs: current.favoriteIDs
+    ) {
+      interface.search(query, favoritesOnly)
+    }
     let results = search.entries
     VStack(alignment: .leading, spacing: DesignTokens.Spacing.md) {
       HStack {
@@ -166,6 +173,7 @@ struct MixerAutoEQPanel: View {
       switch result {
       case .success(let url):
         importError = nil
+        searchCache.invalidate()
         bindings.importFile(url)
       case .failure(let error):
         if (error as? CocoaError)?.code != .userCancelled {
@@ -214,4 +222,33 @@ struct MixerAutoEQPanel: View {
     case .ready: EmptyView()
     }
   }
+}
+
+/// Memoizes the catalog query across unrelated render passes (highlight, focus, hover).
+@MainActor
+private final class MixerAutoEQSearchCache {
+  private struct Key: Equatable {
+    var query: String
+    var favoritesOnly: Bool
+    var catalogState: MixerProfileCatalogState
+    var favoriteIDs: Set<String>
+  }
+
+  private var key: Key?
+  private var cached = MixerProfileSearchResult(entries: [], totalCount: 0)
+
+  func result(
+    query: String, favoritesOnly: Bool, catalogState: MixerProfileCatalogState,
+    favoriteIDs: Set<String>, compute: () -> MixerProfileSearchResult
+  ) -> MixerProfileSearchResult {
+    let key = Key(
+      query: query, favoritesOnly: favoritesOnly, catalogState: catalogState,
+      favoriteIDs: favoriteIDs)
+    if self.key == key { return cached }
+    self.key = key
+    cached = compute()
+    return cached
+  }
+
+  func invalidate() { key = nil }
 }

@@ -27,8 +27,13 @@ struct MixerPopupSemantics {
 
   @MainActor
   init(snapshot: MixerSnapshot, bindings: MixerBindings, editing: Bool = false) {
-    let visible = bindings.visibleApps(editing: editing).filter { !$0.isIgnored }
-    let ignored = bindings.visibleApps(editing: true).filter(\.isIgnored)
+    // One ordered pass: both sections are filters over the same presentation order, so the
+    // ICU-backed ordering work happens once instead of once per section.
+    let ordered = bindings.visibleApps(editing: true)
+    let visible = ordered.filter {
+      !$0.isIgnored && (editing || $0.isActive || $0.isPinned)
+    }
+    let ignored = ordered.filter(\.isIgnored)
     outputName = snapshot.outputDevices.first(where: \.isDefault)?.device.name ?? "No Output"
     inputName = snapshot.inputDevices.first(where: \.isDefault)?.device.name ?? "No Input"
     apps = visible
@@ -127,16 +132,21 @@ struct MixerView: View {
     MixerBindings(snapshot: read(), actions: actions, readFresh: read)
   }
 
-  private func rowIDs(in bindings: MixerBindings) -> [PopupKeyboardNavModel.RowID] {
-    bindings.devices(scope: scope, editing: isEditing).map { .device(uid: $0.id) }
-      + bindings.visibleApps(editing: isEditing).map { .app(persistenceID: $0.id) }
+  private func rowIDs(
+    in bindings: MixerBindings, semantics: MixerPopupSemantics
+  ) -> [PopupKeyboardNavModel.RowID] {
+    let apps = isEditing ? semantics.apps + semantics.ignoredApps : semantics.apps
+    return bindings.devices(scope: scope, editing: isEditing).map { .device(uid: $0.id) }
+      + apps.map { .app(persistenceID: $0.id) }
   }
 
   var body: some View {
     let snapshot = read()
     let bindings = MixerBindings(snapshot: snapshot, actions: actions, readFresh: read)
-    let rowIDs = rowIDs(in: bindings)
-    content(snapshot: snapshot, bindings: bindings)
+    let semantics = MixerPopupSemantics(
+      snapshot: snapshot, bindings: bindings, editing: isEditing)
+    let rowIDs = rowIDs(in: bindings, semantics: semantics)
+    content(snapshot: snapshot, semantics: semantics, bindings: bindings)
       .padding(snapshot.settings.popupSize.dimensions.contentPadding)
       .frame(width: snapshot.settings.popupSize.dimensions.width)
       .fixedSize(horizontal: false, vertical: true)
@@ -152,7 +162,8 @@ struct MixerView: View {
       .onKeyPress { handleKey($0) }
       // Any pointer activity yields the transient keyboard selection to the mouse.
       .onContinuousHover { phase in
-        if case .active = phase { keyboard.yieldToPointer() }
+        // Pointer ticks must not write transient keyboard state while it is idle.
+        if case .active = phase, keyboard.isEngaged { keyboard.yieldToPointer() }
       }
       .pointerInteraction { keyboard.yieldToPointer() }
       .onAppear {
@@ -183,10 +194,10 @@ struct MixerView: View {
       }
   }
 
-  private func content(snapshot: MixerSnapshot, bindings: MixerBindings) -> some View {
-    let semantics = MixerPopupSemantics(
-      snapshot: snapshot, bindings: bindings, editing: isEditing)
-    return VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
+  private func content(
+    snapshot: MixerSnapshot, semantics: MixerPopupSemantics, bindings: MixerBindings
+  ) -> some View {
+    VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
       MixerHeader(
         scope: $scope, isEditing: isEditing,
         outputName: semantics.outputName,
@@ -225,10 +236,11 @@ struct MixerView: View {
       if scope == .output && isEditing {
         MixerBluetoothSection(
           read: {
-            var current = read().backend.bluetooth
-            let connectedNames = Set(read().outputDevices.map { $0.device.name })
-            current.paired.removeAll { connectedNames.contains($0.name) }
-            return current
+            let snapshot = read()
+            var bluetooth = snapshot.backend.bluetooth
+            let connectedNames = Set(snapshot.outputDevices.map { $0.device.name })
+            bluetooth.paired.removeAll { connectedNames.contains($0.name) }
+            return bluetooth
           }, actions: actions.backend)
       }
       Divider().padding(.vertical, DesignTokens.Spacing.xs)
@@ -319,7 +331,7 @@ struct MixerView: View {
           .font(DesignTokens.Typography.rowName).foregroundStyle(.secondary)
           .padding(.vertical, DesignTokens.Spacing.md)
       }
-      ForEach(Array(devices.enumerated()), id: \.element.id) { index, device in
+      ForEach(devices) { device in
         if isEditing {
           DeviceEditRow(
             device: device,
@@ -367,13 +379,13 @@ struct MixerView: View {
     -> some View
   {
     let renderScope = scope
-    let profile = profiles.read(device.id)
+    // Input rows never show AutoEQ, so they must not read the profile at all.
+    let profile = renderScope == .output ? profiles.read(device.id) : nil
     let subtitle =
       renderScope == .output
-      ? profile.selection.flatMap {
+      ? profile?.selection.flatMap {
         DeviceRow.autoEQSubtitle(
-          profileName: MixerProfileBindings(deviceUID: device.id, interface: profiles)
-            .selectionLabel,
+          profileName: profile.map(MixerProfileBindings.selectionLabel) ?? "None",
           isEnabled: $0.isEnabled)
       } : nil
     return VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {

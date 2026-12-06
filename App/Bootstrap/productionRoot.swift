@@ -38,6 +38,7 @@ final class ProductionRoot {
     return NSWorkspace.shared.icon(forFile: url.path)
   })
 
+  private let menuBarImages = MenuBarIconImageCache()
   private lazy var menuBarIcon = RootMenuBarIconCoordinator(
     readBaseline: { [unowned self] in
       let id = output.defaultDeviceID
@@ -47,8 +48,10 @@ final class ProductionRoot {
         deviceSymbol: currentMenuBarDeviceSymbol())
     },
     readDeviceSymbol: { [unowned self] in currentMenuBarDeviceSymbol() },
-    apply: { [unowned self] image in menuBar.statusItem.button?.image = image.nsImage() },
-    clock: .continuous)
+    apply: { [unowned self] image in
+      menuBar.statusItem.button?.image = menuBarImages.image(for: image)
+    },
+    clock: .continuous, imageCache: menuBarImages)
 
   lazy var lifecycle: LifecycleCoordinator = LifecycleCoordinator(
     settings: graph.settings,
@@ -528,8 +531,10 @@ final class ProductionRoot {
 
   private func primeApplicationIcons() {
     let saved = graph.settings.getPinnedAppInfo() + graph.settings.getIgnoredAppInfo()
-    applicationIcons.prime(bundleIDs: Set(saved.compactMap(\.bundleID)))
-    presentation.invalidate()
+    // Only new artwork changes what a pinned or ignored row can draw.
+    if applicationIcons.prime(bundleIDs: Set(saved.compactMap(\.bundleID))) {
+      presentation.invalidate()
+    }
   }
 
   static func activateApplication(

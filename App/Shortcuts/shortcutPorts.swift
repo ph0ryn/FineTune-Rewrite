@@ -11,6 +11,15 @@ protocol AudioEngineDispatching: AnyObject {
   func currentVolume(for app: AudioApp) -> Float
   func isMuted(for app: AudioApp) -> Bool
   func isAudibleNow(bundleID: String) -> Bool
+  /// Bundle identities currently audible, in presentation order.
+  var audibleBundleIDs: [String] { get }
+}
+
+extension AudioEngineDispatching {
+  /// Default keeps the exact per-candidate rule for doubles that only model `isAudibleNow`.
+  var audibleBundleIDs: [String] {
+    apps.compactMap(\.bundleID).filter { isAudibleNow(bundleID: $0) }
+  }
 }
 
 @MainActor

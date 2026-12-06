@@ -8,6 +8,7 @@ import Foundation
 import Testing
 
 @testable import FineTune
+@testable import FineTuneControl
 
 @Suite("App composition: ProductionRoot and ApplicationGraph wiring", .timeLimit(.minutes(1)))
 @MainActor
@@ -318,6 +319,42 @@ struct RootWiringTests {
     #expect(policy.intendedDefaultUID == "B")
     #expect(graph.controller.activeDeviceUIDs(for: "unit.player") == ["B"])
     await graph.controller.shutdown()
+  }
+
+  @Test("Identical output observations are not republished and re-planned")
+  func identicalOutputObservationIsNotRepublished() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "FineTuneRootOutputs-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let settings = SettingsManager(directory: directory, launchAtLoginService: RootWiringLogin())
+    let devices = RootWiringDevices()
+    let processes = RootWiringProcesses()
+    let volumes = RootWiringVolumes()
+    let graph = ApplicationGraph(
+      settings: settings,
+      profiles: try AutoEQProfileRepository(
+        directory: directory.appendingPathComponent("Profiles"), cache: AutoEQProfileCache()),
+      devices: devices, processes: processes, volumes: volumes,
+      runtime: RoutingProbeRuntime(), readOutputFailure: { volumes.failure },
+      readDefaultRoutingDecision: { .followObserved },
+      deviceCommand: { _ in Issue.record("Observation only must not write a device") })
+
+    graph.engine.refreshDeviceLevels()
+    #expect(graph.controller.outputs.map(\.uid) == ["A"])
+    let published = graph.controller.revision
+
+    graph.engine.refreshDeviceLevels()
+    #expect(graph.controller.revision == published)
+
+    volumes.failure = "Default output read failed"
+    graph.engine.refreshDeviceLevels()
+    #expect(graph.controller.outputObservationFailure?.message == volumes.failure)
+
+    volumes.failure = nil
+    graph.engine.refreshDeviceLevels()
+    #expect(graph.controller.outputObservationFailure == nil)
+    #expect(graph.controller.outputs.map(\.uid) == ["A"])
+    #expect(graph.controller.revision == published &+ 1)
   }
 }
 

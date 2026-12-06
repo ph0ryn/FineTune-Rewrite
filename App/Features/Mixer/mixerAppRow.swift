@@ -26,20 +26,12 @@ struct MixerAppRow: View {
   var isFocused = false
   var readPeakLevel: ((String, Bool) -> Float?)? = nil
   @State private var isHovered = false
-  @State private var isIconHovered = false
-  @State private var isMuteHovered = false
-  @State private var isBoostHovered = false
-  @State private var isEQHovered = false
-  @State private var isPinHovered = false
-  @State private var isEyeHovered = false
 
-  private var presentation: MixerAppRowPresentation {
-    MixerAppRowPresentation(app: app, bindings: bindings, isEditing: isEditing)
-  }
   private var decorationOpacity: Double { app.isActive || isEditing ? 1 : 0.6 }
   private var sliderValue: Double { VolumeMapping.gainToSlider(app.gain) }
 
   var body: some View {
+    let presentation = MixerAppRowPresentation(app: app, bindings: bindings, isEditing: isEditing)
     VStack(alignment: .leading, spacing: 0) {
       HStack(spacing: DesignTokens.Spacing.sm) {
         if !isEditing {
@@ -51,16 +43,14 @@ struct MixerAppRow: View {
           .opacity(decorationOpacity)
         }
         if app.isActive && !isEditing {
-          Button {
+          MixerAppActivateButton(
+            name: app.name, icon: app.icon, opacity: app.isIgnored ? 0.4 : decorationOpacity
+          ) {
             bindings.actions.app.activate(app.id)
-          } label: {
-            appIcon.opacity(isIconHovered ? 0.7 : 1)
           }
-          .buttonStyle(.plain)
-          .accessibilityLabel("Open \(app.name)")
-          .onHover { isIconHovered = $0 }
         } else {
-          appIcon
+          MixerAppIcon(icon: app.icon, isEditing: isEditing)
+            .opacity(app.isIgnored ? 0.4 : decorationOpacity)
         }
         VStack(alignment: .leading, spacing: 1) {
           Text(presentation.name).font(DesignTokens.Typography.rowName).lineLimit(1)
@@ -74,7 +64,11 @@ struct MixerAppRow: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .opacity(decorationOpacity)
-        if isEditing { editControls } else { audioControls }
+        if isEditing {
+          MixerAppEditControls(app: app, bindings: bindings)
+        } else {
+          audioControls
+        }
       }
       .frame(height: DesignTokens.Dimensions.rowContentHeight)
       if !isEditing {
@@ -117,75 +111,14 @@ struct MixerAppRow: View {
     }
   }
 
-  private var appIcon: some View {
-    let size =
-      isEditing
-      ? DesignTokens.Dimensions.iconSize : DesignTokens.Dimensions.rowContentHeight - 4
-    return Group {
-      if let icon = app.icon {
-        Image(nsImage: icon).resizable().scaledToFit()
-      } else {
-        Image(systemName: "app.fill").resizable().scaledToFit()
-      }
-    }
-    .frame(width: size, height: size)
-    .opacity(app.isIgnored ? 0.4 : decorationOpacity)
-    .accessibilityHidden(true)
-  }
-
-  private var editControls: some View {
-    HStack(spacing: DesignTokens.Spacing.sm) {
-      if !app.isIgnored {
-        Button {
-          bindings.actions.app.setPinned(app.id, !app.isPinned)
-        } label: {
-          Image(systemName: app.isPinned ? "pin.fill" : "pin")
-            .font(.system(size: 12)).symbolRenderingMode(.hierarchical)
-            .foregroundStyle(
-              app.isPinned
-                ? DesignTokens.Colors.accentPrimary
-                : (isPinHovered
-                  ? DesignTokens.Colors.interactiveHover
-                  : DesignTokens.Colors.interactiveDefault)
-            )
-            .frame(
-              minWidth: DesignTokens.Dimensions.minTouchTarget,
-              minHeight: DesignTokens.Dimensions.minTouchTarget
-            ).contentShape(Rectangle())
-            .scaleEffect(isPinHovered ? 1.1 : 1)
-        }
-        .accessibilityLabel(app.isPinned ? "Unpin \(app.name)" : "Pin \(app.name)")
-        .help(app.isPinned ? "Unpin app" : "Pin app")
-        .onHover { isPinHovered = $0 }
-        .animation(DesignTokens.Animation.quick, value: isPinHovered)
-      }
-      Button {
-        bindings.actions.app.setIgnored(app.id, !app.isIgnored)
-      } label: {
-        Image(systemName: app.isIgnored ? "eye.slash" : "eye")
-          .font(.system(size: 13)).symbolRenderingMode(.hierarchical)
-          .foregroundStyle(
-            isEyeHovered
-              ? DesignTokens.Colors.interactiveHover
-              : DesignTokens.Colors.interactiveDefault
-          )
-          .frame(
-            minWidth: DesignTokens.Dimensions.minTouchTarget,
-            minHeight: DesignTokens.Dimensions.minTouchTarget
-          ).contentShape(Rectangle())
-          .scaleEffect(isEyeHovered ? 1.1 : 1)
-      }
-      .accessibilityLabel(app.isIgnored ? "Show \(app.name)" : "Ignore \(app.name)")
-      .help(app.isIgnored ? "Stop ignoring" : "Ignore app")
-      .onHover { isEyeHovered = $0 }
-      .animation(DesignTokens.Animation.quick, value: isEyeHovered)
-    }
-    .buttonStyle(.plain)
-  }
-
   private var audioControls: some View {
     HStack(spacing: DesignTokens.Spacing.sm) {
-      muteButton
+      MixerMuteButton(
+        isMuted: app.isMuted, sliderValue: sliderValue, name: app.name,
+        opacity: decorationOpacity
+      ) {
+        bindings.appMute(app).wrappedValue.toggle()
+      }
       // Do not dim the ancestor: native idle opacity must stay above the hit-test threshold.
       MixerVolumeSlider(
         value: bindings.appVolume(app), label: "\(app.name) volume",
@@ -204,31 +137,164 @@ struct MixerAppRow: View {
         }
       }
       .opacity(decorationOpacity)
-      boostButton.opacity(decorationOpacity)
+      MixerBoostButton(boost: app.boost, name: app.name) {
+        bindings.appBoost(app).wrappedValue = app.boost.next
+      }
+      .opacity(decorationOpacity)
       MixerAppRoutePicker(app: app, bindings: bindings).opacity(decorationOpacity)
-      equalizerButton.opacity(decorationOpacity)
+      MixerEQToggleButton(isExpanded: isEQExpanded, name: app.name) {
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { isEQExpanded.toggle() }
+      }
+      .opacity(decorationOpacity)
     }
     .fixedSize()
   }
+}
 
-  private var muteButton: some View {
-    Button {
-      bindings.appMute(app).wrappedValue.toggle()
-    } label: {
+/// Static app artwork. Hover behavior belongs to the leaf controls that own it.
+@MainActor
+private struct MixerAppIcon: View {
+  let icon: NSImage?
+  var isEditing = false
+
+  var body: some View {
+    let size =
+      isEditing
+      ? DesignTokens.Dimensions.iconSize : DesignTokens.Dimensions.rowContentHeight - 4
+    return Group {
+      if let icon {
+        Image(nsImage: icon).resizable().scaledToFit()
+      } else {
+        Image(systemName: "app.fill").resizable().scaledToFit()
+      }
+    }
+    .frame(width: size, height: size)
+    .accessibilityHidden(true)
+  }
+}
+
+/// Leaf hover state lives here so opening an app does not re-evaluate the whole row.
+@MainActor
+private struct MixerAppActivateButton: View {
+  let name: String
+  let icon: NSImage?
+  let opacity: Double
+  let action: () -> Void
+  @State private var isHovered = false
+
+  var body: some View {
+    Button(action: action) {
+      MixerAppIcon(icon: icon).opacity(opacity * (isHovered ? 0.7 : 1))
+    }
+    .buttonStyle(.plain)
+    .accessibilityLabel("Open \(name)")
+    .onHover { isHovered = $0 }
+  }
+}
+
+/// Edit-grid actions. Their hover state must not re-evaluate the browse row layout.
+@MainActor
+private struct MixerAppEditControls: View {
+  let app: MixerAppPresentation
+  let bindings: MixerBindings
+
+  var body: some View {
+    HStack(spacing: DesignTokens.Spacing.sm) {
+      if !app.isIgnored {
+        MixerPinButton(isPinned: app.isPinned, name: app.name) {
+          bindings.actions.app.setPinned(app.id, !app.isPinned)
+        }
+      }
+      MixerIgnoreButton(isIgnored: app.isIgnored, name: app.name) {
+        bindings.actions.app.setIgnored(app.id, !app.isIgnored)
+      }
+    }
+    .buttonStyle(.plain)
+  }
+}
+
+@MainActor
+private struct MixerPinButton: View {
+  let isPinned: Bool
+  let name: String
+  let action: () -> Void
+  @State private var isHovered = false
+
+  var body: some View {
+    Button(action: action) {
+      Image(systemName: isPinned ? "pin.fill" : "pin")
+        .font(.system(size: 12)).symbolRenderingMode(.hierarchical)
+        .foregroundStyle(
+          isPinned
+            ? DesignTokens.Colors.accentPrimary
+            : (isHovered
+              ? DesignTokens.Colors.interactiveHover : DesignTokens.Colors.interactiveDefault)
+        )
+        .frame(
+          minWidth: DesignTokens.Dimensions.minTouchTarget,
+          minHeight: DesignTokens.Dimensions.minTouchTarget
+        ).contentShape(Rectangle())
+        .scaleEffect(isHovered ? 1.1 : 1)
+    }
+    .accessibilityLabel(isPinned ? "Unpin \(name)" : "Pin \(name)")
+    .help(isPinned ? "Unpin app" : "Pin app")
+    .onHover { isHovered = $0 }
+    .animation(DesignTokens.Animation.quick, value: isHovered)
+  }
+}
+
+@MainActor
+private struct MixerIgnoreButton: View {
+  let isIgnored: Bool
+  let name: String
+  let action: () -> Void
+  @State private var isHovered = false
+
+  var body: some View {
+    Button(action: action) {
+      Image(systemName: isIgnored ? "eye.slash" : "eye")
+        .font(.system(size: 13)).symbolRenderingMode(.hierarchical)
+        .foregroundStyle(
+          isHovered
+            ? DesignTokens.Colors.interactiveHover : DesignTokens.Colors.interactiveDefault
+        )
+        .frame(
+          minWidth: DesignTokens.Dimensions.minTouchTarget,
+          minHeight: DesignTokens.Dimensions.minTouchTarget
+        ).contentShape(Rectangle())
+        .scaleEffect(isHovered ? 1.1 : 1)
+    }
+    .accessibilityLabel(isIgnored ? "Show \(name)" : "Ignore \(name)")
+    .help(isIgnored ? "Stop ignoring" : "Ignore app")
+    .onHover { isHovered = $0 }
+    .animation(DesignTokens.Animation.quick, value: isHovered)
+  }
+}
+
+@MainActor
+private struct MixerMuteButton: View {
+  let isMuted: Bool
+  let sliderValue: Double
+  let name: String
+  let opacity: Double
+  let action: () -> Void
+  @State private var isHovered = false
+
+  var body: some View {
+    Button(action: action) {
       ZStack {
         Image(systemName: "speaker.wave.3.fill").opacity(0)
         Image(
-          systemName: app.isMuted
+          systemName: isMuted
             ? "speaker.slash.fill"
             : VolumeBucket.bucket(for: Float(sliderValue)).symbolName)
       }
       .font(.system(size: 14)).symbolRenderingMode(.hierarchical)
       .foregroundStyle(
-        app.isMuted
+        isMuted
           ? DesignTokens.Colors.mutedIndicator
-          : (isMuteHovered
-            ? DesignTokens.Colors.interactiveHover
-            : DesignTokens.Colors.interactiveDefault)
+          : (isHovered
+            ? DesignTokens.Colors.interactiveHover : DesignTokens.Colors.interactiveDefault)
       )
       .frame(
         minWidth: DesignTokens.Dimensions.minTouchTarget,
@@ -236,25 +302,31 @@ struct MixerAppRow: View {
       ).contentShape(Rectangle())
     }
     .buttonStyle(.plain)
-    .accessibilityLabel("\(app.isMuted ? "Unmute" : "Mute") \(app.name)")
-    .help(app.isMuted ? "Unmute" : "Mute")
-    .onHover { isMuteHovered = $0 }
-    .animation(DesignTokens.Animation.hover, value: isMuteHovered)
-    .opacity(decorationOpacity)
+    .accessibilityLabel("\(isMuted ? "Unmute" : "Mute") \(name)")
+    .help(isMuted ? "Unmute" : "Mute")
+    .onHover { isHovered = $0 }
+    .animation(DesignTokens.Animation.hover, value: isHovered)
+    .opacity(opacity)
   }
+}
 
-  private var boostButton: some View {
-    Button {
-      bindings.appBoost(app).wrappedValue = app.boost.next
-    } label: {
+@MainActor
+private struct MixerBoostButton: View {
+  let boost: BoostLevel
+  let name: String
+  let action: () -> Void
+  @State private var isHovered = false
+
+  var body: some View {
+    Button(action: action) {
       VStack(spacing: -2) {
         ForEach((0..<3).reversed(), id: \.self) { index in
           Image(systemName: "chevron.compact.up")
             .font(.system(size: 12, weight: .heavy))
             .foregroundStyle(
-              index < Int(app.boost.rawValue) - 1
+              index < Int(boost.rawValue) - 1
                 ? DesignTokens.Colors.accentPrimary
-                : Color.primary.opacity(isBoostHovered ? 0.25 : 0.15))
+                : Color.primary.opacity(isHovered ? 0.25 : 0.15))
         }
       }
       .frame(
@@ -263,30 +335,35 @@ struct MixerAppRow: View {
       ).contentShape(Rectangle())
     }
     .buttonStyle(.plain)
-    .help("Volume boost: \(app.boost.label)")
-    .accessibilityLabel("Volume boost for \(app.name): \(app.boost.label)")
-    .onHover { isBoostHovered = $0 }
-    .animation(.snappy(duration: 0.2), value: app.boost)
-    .animation(DesignTokens.Animation.hover, value: isBoostHovered)
+    .help("Volume boost: \(boost.label)")
+    .accessibilityLabel("Volume boost for \(name): \(boost.label)")
+    .onHover { isHovered = $0 }
+    .animation(.snappy(duration: 0.2), value: boost)
+    .animation(DesignTokens.Animation.hover, value: isHovered)
   }
+}
 
-  private var equalizerButton: some View {
-    Button {
-      withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { isEQExpanded.toggle() }
-    } label: {
+@MainActor
+private struct MixerEQToggleButton: View {
+  let isExpanded: Bool
+  let name: String
+  let action: () -> Void
+  @State private var isHovered = false
+
+  var body: some View {
+    Button(action: action) {
       ZStack {
         Image(systemName: "slider.vertical.3")
-          .opacity(isEQExpanded ? 0 : 1).rotationEffect(.degrees(isEQExpanded ? 90 : 0))
+          .opacity(isExpanded ? 0 : 1).rotationEffect(.degrees(isExpanded ? 90 : 0))
         Image(systemName: "xmark")
-          .opacity(isEQExpanded ? 1 : 0).rotationEffect(.degrees(isEQExpanded ? 0 : -90))
+          .opacity(isExpanded ? 1 : 0).rotationEffect(.degrees(isExpanded ? 0 : -90))
       }
       .font(.system(size: 12)).symbolRenderingMode(.hierarchical)
       .foregroundStyle(
-        isEQExpanded
+        isExpanded
           ? DesignTokens.Colors.interactiveActive
-          : (isEQHovered
-            ? DesignTokens.Colors.interactiveHover
-            : DesignTokens.Colors.interactiveDefault)
+          : (isHovered
+            ? DesignTokens.Colors.interactiveHover : DesignTokens.Colors.interactiveDefault)
       )
       .frame(
         minWidth: DesignTokens.Dimensions.minTouchTarget,
@@ -294,11 +371,11 @@ struct MixerAppRow: View {
       ).contentShape(Rectangle())
     }
     .buttonStyle(.plain)
-    .accessibilityLabel("\(isEQExpanded ? "Hide" : "Show") equalizer for \(app.name)")
-    .help(isEQExpanded ? "Close Equalizer" : "Equalizer")
-    .onHover { isEQHovered = $0 }
-    .animation(.spring(response: 0.3, dampingFraction: 0.75), value: isEQExpanded)
-    .animation(DesignTokens.Animation.hover, value: isEQHovered)
+    .accessibilityLabel("\(isExpanded ? "Hide" : "Show") equalizer for \(name)")
+    .help(isExpanded ? "Close Equalizer" : "Equalizer")
+    .onHover { isHovered = $0 }
+    .animation(.spring(response: 0.3, dampingFraction: 0.75), value: isExpanded)
+    .animation(DesignTokens.Animation.hover, value: isHovered)
   }
 }
 
@@ -310,6 +387,11 @@ struct MixerLevelMeter: View {
   let isMuted: Bool
   let appName: String
 
+  /// Fixed by the design bar count; hoisted so a meter tick allocates no threshold array.
+  private static let thresholds: [Float] = [-40, -30, -20, -14, -10, -6, -3, 0]
+  /// Reuses the formatted accessibility/help text while the quantized level is unchanged.
+  @State private var formatCache = MixerLevelFormatCache()
+
   private func decibels(for level: Float?) -> Float? {
     level.map { $0 == 0 ? -.infinity : 20 * log10($0) }
   }
@@ -317,19 +399,12 @@ struct MixerLevelMeter: View {
   var body: some View {
     let currentLevel = readLevel?() ?? level
     let currentDecibels = decibels(for: currentLevel)
-    let description = levelDescription(for: currentDecibels)
+    let description = formatCache.description(decibels: currentDecibels, isMuted: isMuted)
     Group {
       if currentLevel == nil {
         Text("—").font(DesignTokens.Typography.caption).foregroundStyle(.secondary)
       } else {
-        VStack(spacing: 1) {
-          ForEach((0..<DesignTokens.Dimensions.vuMeterBarCount).reversed(), id: \.self) { index in
-            let threshold = Float([-40, -30, -20, -14, -10, -6, -3, 0][index])
-            let isLit = currentDecibels.map { $0 >= threshold } ?? false
-            RoundedRectangle(cornerRadius: 0.5)
-              .fill(isLit ? barColor(index) : DesignTokens.Colors.vuUnlit)
-          }
-        }
+        MixerLevelBars(litBars: litBars(for: currentDecibels), isMuted: isMuted).equatable()
       }
     }
     .frame(width: 10, height: DesignTokens.Dimensions.rowContentHeight - 4)
@@ -339,10 +414,37 @@ struct MixerLevelMeter: View {
     .help(description)
   }
 
-  private func levelDescription(for decibels: Float?) -> String {
-    guard let decibels else { return "Audio level unavailable" }
-    if isMuted { return "Muted" }
-    return decibels == -.infinity ? "−∞ dB" : String(format: "%.1f dB", decibels)
+  /// Only the newest values of the fixed ascending thresholds are lit, so a count is enough.
+  private func litBars(for decibels: Float?) -> Int? {
+    guard let decibels else { return nil }
+    var count = 0
+    for threshold in Self.thresholds where decibels >= threshold { count += 1 }
+    return count
+  }
+}
+
+/// Bar rendering compares only the lit count and mute state, so SwiftUI skips unchanged frames.
+@MainActor
+private struct MixerLevelBars: View, Equatable {
+  let litBars: Int?
+  let isMuted: Bool
+
+  nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+    lhs.litBars == rhs.litBars && lhs.isMuted == rhs.isMuted
+  }
+
+  var body: some View {
+    VStack(spacing: 1) {
+      ForEach((0..<DesignTokens.Dimensions.vuMeterBarCount).reversed(), id: \.self) { index in
+        RoundedRectangle(cornerRadius: 0.5)
+          .fill(isLit(index) ? barColor(index) : DesignTokens.Colors.vuUnlit)
+      }
+    }
+  }
+
+  private func isLit(_ index: Int) -> Bool {
+    guard let litBars else { return false }
+    return index < litBars
   }
 
   private func barColor(_ index: Int) -> Color {
@@ -353,6 +455,45 @@ struct MixerLevelMeter: View {
     case 6: return DesignTokens.Colors.vuOrange
     default: return DesignTokens.Colors.vuRed
     }
+  }
+}
+
+/// Keeps the exact existing strings while formatting only when the visible precision changes.
+@MainActor
+private final class MixerLevelFormatCache {
+  private enum Key: Equatable {
+    case unavailable
+    case muted
+    case decibels(Int)
+    case exact(Float)
+  }
+
+  private var key: Key?
+  private var text = ""
+
+  func description(decibels: Float?, isMuted: Bool) -> String {
+    let key: Key
+    if let decibels {
+      if isMuted {
+        key = .muted
+      } else if decibels.isFinite {
+        key = .decibels(Int((decibels * 10).rounded()))
+      } else {
+        key = .exact(decibels)
+      }
+    } else {
+      key = .unavailable
+    }
+    if key == self.key { return text }
+    self.key = key
+    text = format(decibels: decibels, isMuted: isMuted)
+    return text
+  }
+
+  private func format(decibels: Float?, isMuted: Bool) -> String {
+    guard let decibels else { return "Audio level unavailable" }
+    if isMuted { return "Muted" }
+    return decibels == -.infinity ? "−∞ dB" : String(format: "%.1f dB", decibels)
   }
 }
 

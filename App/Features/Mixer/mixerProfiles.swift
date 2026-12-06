@@ -50,7 +50,11 @@ struct MixerProfileBindings {
   let interface: MixerProfileInterface
 
   var selectionLabel: String {
-    let current = interface.read(deviceUID)
+    Self.selectionLabel(interface.read(deviceUID))
+  }
+
+  /// Same copy for an already read presentation, so a row does not read the profile twice.
+  static func selectionLabel(_ current: MixerProfilePresentation) -> String {
     guard let selection = current.selection else { return "None" }
     let name = current.profileName ?? selection.profileID
     return current.isMissing ? "\(name) (not cached)" : name

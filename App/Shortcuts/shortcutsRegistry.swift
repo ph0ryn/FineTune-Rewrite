@@ -103,9 +103,8 @@ final class ShortcutsRegistry {
   }
 
   private func resolveApp() -> AudioApp? {
-    let candidates = audioEngine.apps.compactMap(\.bundleID).filter {
-      audioEngine.isAudibleNow(bundleID: $0)
-    }
+    // One audibility pass; per-candidate `isAudibleNow` would rescan every app each time.
+    let candidates = audioEngine.audibleBundleIDs
     guard let bundleID = resolver.resolveTargetBundleID(audibleCandidates: candidates) else {
       hud.showPerAppNotControlledHUD(displayName: nil, bundleID: nil, icon: nil)
       return nil

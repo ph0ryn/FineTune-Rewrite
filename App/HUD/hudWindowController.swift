@@ -16,7 +16,15 @@ final class HUDWindowController {
   private(set) var hideTask: Task<Void, Never>?
   private var lastStyle: HUDStyle = .tahoe
   private var soundSettingsObserver: NSObjectProtocol?
+  private var activationObserver: NSObjectProtocol?
   private var swallowedAt: ContinuousClock.Instant?
+  /// The hosting view renders this value, so a key tick only mutates state instead of a root view.
+  private var displayState: HUDDisplayState?
+  private var lastAppliedSize: NSSize?
+  private var lastAppliedOrigin: NSPoint?
+  private var lastAppliedAppearance: AppearancePreference?
+  /// Refreshed only while the HUD is visible; recreation of the panel clears it.
+  private var cachedFullscreen: Bool?
 
   var volumeWriter: ((Double) -> Void)?
   var hideDelayOverride: Duration?
@@ -27,6 +35,9 @@ final class HUDWindowController {
   private(set) var showCallCount = 0
   private(set) var showDidUpdatePanel = false
   var isVisible: Bool { panel?.isVisible ?? false }
+  /// Render seam: the hosted content must be installed once and only its state may change.
+  private(set) var hostedContentView: NSView?
+  var hasHostedContent: Bool { hostedContentView is NSHostingView<HUDHostView> }
 
   init(
     settingsManager: SettingsManager, mediaKeyStatus: MediaKeyStatus,
@@ -36,6 +47,12 @@ final class HUDWindowController {
     self.mediaKeyStatus = mediaKeyStatus
     self.popupVisibility = popupVisibility
     self.clock = clock
+    // A different active app can enter or leave fullscreen while the HUD stays visible.
+    activationObserver = NSWorkspace.shared.notificationCenter.addObserver(
+      forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+    ) { [weak self] _ in
+      Task { @MainActor [weak self] in self?.cachedFullscreen = nil }
+    }
     soundSettingsObserver = DistributedNotificationCenter.default().addObserver(
       forName: Notification.Name("com.apple.sound.settingsChangedNotification"), object: nil,
       queue: .main
@@ -49,6 +66,9 @@ final class HUDWindowController {
     if let soundSettingsObserver {
       DistributedNotificationCenter.default().removeObserver(soundSettingsObserver)
     }
+    if let activationObserver {
+      NSWorkspace.shared.notificationCenter.removeObserver(activationObserver)
+    }
     panel?.orderOut(nil)
   }
 
@@ -57,23 +77,21 @@ final class HUDWindowController {
   func show(sliderFraction: Double, mute: Bool, deviceName: String) {
     showCallCount += 1
     showDidUpdatePanel = false
-    guard !popupVisibility.isVisible, !fullscreenProvider() else { return }
+    // The popup check precedes fullscreen detection so an open popup never scans windows.
+    guard !popupVisibility.isVisible else { return }
+    let fullscreen = isForegroundFullscreen()
+    guard !fullscreen else { return }
 
     let style = settingsManager.appSettings.hudStyle
     let fraction = Float(max(0, min(1, sliderFraction)))
-    let content: AnyView
-    switch style {
-    case .tahoe:
-      content = AnyView(
-        TahoeStyleHUD(
-          sliderFraction: fraction, mute: mute, deviceName: deviceName,
-          onSliderChange: { [weak self] in self?.volumeWriter?(Double($0)) },
-          onHoverChange: { [weak self] in self?.hoverChanged($0) }
-        ))
-    case .classic:
-      content = AnyView(ClassicStyleHUD(sliderFraction: fraction, mute: mute))
-    }
-    present(content, style: style, interactive: style == .tahoe)
+    let state = resolvedDisplayState()
+    state.content = .device(style: style)
+    state.sliderFraction = fraction
+    state.isMuted = mute
+    state.deviceName = deviceName
+    present(style: style, interactive: style == .tahoe)
+    // Only a visible HUD reuses this result; hide and app activation invalidate it.
+    cachedFullscreen = fullscreen
     let label = deviceName.isEmpty ? "Unknown device" : deviceName
     announce(
       mute ? "\(label), muted" : "\(label), volume \(Int((fraction * 100).rounded())) percent")
@@ -101,62 +119,71 @@ final class HUDWindowController {
     showCallCount += 1
     showDidUpdatePanel = false
     guard !popupVisibility.isVisible else { return }
-    let content = HStack(spacing: 10) {
-      if let icon {
-        Image(nsImage: icon).resizable().frame(width: 28, height: 28)
-      } else {
-        Image(systemName: "app.dashed").font(.system(size: 20))
-      }
-      VStack(alignment: .leading, spacing: 6) {
-        Text(title).font(TahoeStyleHUD.nameFont).lineLimit(1)
-        if let message {
-          Text(message).font(.system(size: 11)).foregroundStyle(.secondary)
-        } else {
-          ProgressView(value: max(0, min(1, fraction)))
-          Text("\(Int((max(0, min(1, fraction)) * 100).rounded()))%").font(
-            .system(size: 11).monospacedDigit())
-        }
-      }
-      Spacer(minLength: 0)
-    }
-    .padding(14)
-    .frame(width: 300, height: 72)
-    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22))
-    present(AnyView(content), style: .tahoe, interactive: false)
+    let state = resolvedDisplayState()
+    state.content = .app(
+      HUDDisplayState.AppContent(
+        title: title, icon: icon, fraction: max(0, min(1, fraction)), message: message))
+    present(style: .tahoe, interactive: false)
     announce(
       "\(title), \(message ?? "volume \(Int((max(0, min(1, fraction)) * 100).rounded())) percent")")
   }
 
-  private func present(_ content: AnyView, style: HUDStyle, interactive: Bool) {
+  /// The hosting view is created once; later ticks only update its observable state.
+  private func resolvedDisplayState() -> HUDDisplayState {
+    if let displayState { return displayState }
+    let state = HUDDisplayState()
+    displayState = state
+    return state
+  }
+
+  private func present(style: HUDStyle, interactive: Bool) {
     let panel = ensurePanel()
     let appearance = settingsManager.appSettings.appearance
-    panel.appearance = appearance.nsAppearance
+    if lastAppliedAppearance != appearance {
+      panel.appearance = appearance.nsAppearance
+      lastAppliedAppearance = appearance
+    }
     panel.ignoresMouseEvents = !interactive
     let size = style == .tahoe ? NSSize(width: 300, height: 72) : NSSize(width: 200, height: 200)
-    let root = AnyView(content.preferredColorScheme(appearance.swiftUIColorScheme))
-    if let host = panel.contentView as? NSHostingView<AnyView> {
-      host.rootView = root
-    } else {
-      panel.contentView = NSHostingView(rootView: root)
+    if !(panel.contentView is NSHostingView<HUDHostView>) { installHostingView() }
+    if lastAppliedSize != size {
+      panel.setContentSize(size)
+      lastAppliedSize = size
+      // A new content size invalidates the previous origin even inside the same style.
+      lastAppliedOrigin = nil
     }
-    panel.setContentSize(size)
     if let frame = frameProvider() {
-      panel.setFrameOrigin(
-        Self.computePosition(
-          style: style, size: size, visibleFrame: frame,
-          suppressionDegraded: mediaKeyStatus.suppressionDegraded
-        ))
+      let origin = Self.computePosition(
+        style: style, size: size, visibleFrame: frame,
+        suppressionDegraded: mediaKeyStatus.suppressionDegraded)
+      if lastAppliedOrigin != origin {
+        panel.setFrameOrigin(origin)
+        lastAppliedOrigin = origin
+      }
     }
-    panel.orderFrontRegardless()
+    if !panel.isVisible { panel.orderFrontRegardless() }
     showDidUpdatePanel = true
     lastStyle = style
     scheduleHide()
+  }
+
+  private func installHostingView() {
+    let state = resolvedDisplayState()
+    let host = NSHostingView(
+      rootView: HUDHostView(
+        state: state,
+        onSliderChange: { [weak self] in self?.volumeWriter?(Double($0)) },
+        onHoverChange: { [weak self] in self?.hoverChanged($0) }
+      ))
+    hostedContentView = host
+    panel?.contentView = host
   }
 
   func hide() {
     hideTask?.cancel()
     hideTask = nil
     panel?.orderOut(nil)
+    cachedFullscreen = nil
   }
 
   func shutdown() { hide() }
@@ -186,6 +213,11 @@ final class HUDWindowController {
     } else {
       scheduleHide()
     }
+  }
+
+  /// Fullscreen detection walks every on-screen window, so a visible HUD reuses one result.
+  private func isForegroundFullscreen() -> Bool {
+    cachedFullscreen ?? fullscreenProvider()
   }
 
   private func ensurePanel() -> NSPanel {
@@ -241,5 +273,78 @@ final class HUDWindowController {
       else { return false }
       return rect.width >= frame.width && rect.height >= frame.height
     }
+  }
+}
+
+/// Small render payload for the HUD panel: ticks mutate fields, never the hosting root view.
+@MainActor @Observable
+final class HUDDisplayState {
+  struct AppContent {
+    var title: String
+    var icon: NSImage?
+    var fraction: Double
+    var message: String?
+  }
+
+  enum Content {
+    case device(style: HUDStyle)
+    case app(AppContent)
+  }
+
+  var content: Content = .device(style: .tahoe)
+  var sliderFraction: Float = 0
+  var isMuted = false
+  var deviceName = ""
+}
+
+@MainActor
+private struct HUDHostView: View {
+  let state: HUDDisplayState
+  let onSliderChange: @MainActor @Sendable (Float) -> Void
+  let onHoverChange: @MainActor @Sendable (Bool) -> Void
+
+  var body: some View {
+    switch state.content {
+    case .device(let style):
+      switch style {
+      case .tahoe:
+        TahoeStyleHUD(
+          sliderFraction: state.sliderFraction, mute: state.isMuted, deviceName: state.deviceName,
+          onSliderChange: onSliderChange, onHoverChange: onHoverChange)
+      case .classic:
+        ClassicStyleHUD(sliderFraction: state.sliderFraction, mute: state.isMuted)
+      }
+    case .app(let content):
+      HUDAppView(content: content)
+    }
+  }
+}
+
+@MainActor
+private struct HUDAppView: View {
+  let content: HUDDisplayState.AppContent
+
+  var body: some View {
+    HStack(spacing: 10) {
+      if let icon = content.icon {
+        Image(nsImage: icon).resizable().frame(width: 28, height: 28)
+      } else {
+        Image(systemName: "app.dashed").font(.system(size: 20))
+      }
+      VStack(alignment: .leading, spacing: 6) {
+        Text(content.title).font(TahoeStyleHUD.nameFont).lineLimit(1)
+        if let message = content.message {
+          Text(message).font(.system(size: 11)).foregroundStyle(.secondary)
+        } else {
+          ProgressView(value: content.fraction)
+          Text("\(Int((content.fraction * 100).rounded()))%").font(
+            .system(size: 11).monospacedDigit())
+        }
+      }
+      Spacer(minLength: 0)
+    }
+    .padding(14)
+    .frame(width: 300, height: 72)
+    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22))
   }
 }

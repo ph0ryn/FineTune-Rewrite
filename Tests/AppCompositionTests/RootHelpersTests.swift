@@ -116,6 +116,23 @@ struct RootHelpersTests {
     #expect(resolved.count == 3 && resolved.last == "unit.new")
   }
 
+  @Test("Large installed artwork is rasterized once to the row size and pruned with its bundle")
+  func installedArtworkIsDownscaledAndPruned() throws {
+    let image = NSImage(size: NSSize(width: 512, height: 512))
+    let cache = RootApplicationIconCache(resolve: { _ in image })
+    #expect(cache.prime(bundleIDs: ["unit.large"]))
+    let cached = try #require(cache.icon(for: "unit.large"))
+    #expect(cached !== image)
+    #expect(cached.size == RootApplicationIconCache.iconSize)
+    let representation = try #require(cached.representations.first)
+    #expect(representation.pixelsWide == 48 && representation.pixelsHigh == 48)
+    #expect(cache.icon(for: "unit.large") === cached)
+    #expect(!cache.prime(bundleIDs: ["unit.large"]))
+
+    #expect(!cache.prime(bundleIDs: []))
+    #expect(cache.icon(for: "unit.large") == nil)
+  }
+
   @Test(
     "Bundled app clicks request LS reopen and report its real completion rather than activate alone",
     arguments: [false, true])

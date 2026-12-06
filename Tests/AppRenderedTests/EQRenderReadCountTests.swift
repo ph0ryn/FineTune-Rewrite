@@ -4,6 +4,7 @@ import SwiftUI
 import Testing
 
 @testable import FineTune
+@testable import FineTuneControl
 
 /// Guards the EQ-open regression: one render pass must not rebuild the whole mixer snapshot
 /// once per slider. Counts the production `read` entry point, not private view internals.
@@ -68,6 +69,42 @@ struct EQRenderReadCountTests {
     #expect(
       renders == rendersAfterClose,
       "closed popover must not re-render after close: before=\(rendersAfterClose) after=\(renders)")
+  }
+
+  @Test("Inactive pinned rows never subscribe to the 50 Hz route peak owner")
+  func inactivePinnedRowSkipsPeakSubscription() async throws {
+    _ = NSApplication.shared
+    let fixture = try RootPresentationRenderFixture()
+    defer { fixture.cleanUp() }
+    let presentation = fixture.presentation()
+    let controller = fixture.graph.controller
+    var peak: Float = 0.1
+    func publishPeak() {
+      let key = AudioRouteKey(
+        appIdentifier: "pinned.app", deviceUID: "output-0", generation: 1)
+      controller.routeObservations[key] = AudioRouteObservation(
+        key: key, phase: .firstApplied, peakLevel: peak)
+    }
+    publishPeak()
+
+    func invalidationCount(isActive: Bool) async -> Int {
+      let invalidations = AsyncStream<Void>.makeStream()
+      withObservationTracking {
+        _ = presentation.peakLevel(for: "pinned.app", isActive: isActive)
+      } onChange: {
+        invalidations.continuation.yield(())
+      }
+      peak += 0.1
+      publishPeak()
+      invalidations.continuation.finish()
+      var count = 0
+      for await _ in invalidations.stream { count += 1 }
+      return count
+    }
+
+    #expect(await invalidationCount(isActive: false) == 0)
+    #expect(await invalidationCount(isActive: true) == 1)
+    #expect(presentation.peakLevel(for: "pinned.app", isActive: false) == nil)
   }
 }
 

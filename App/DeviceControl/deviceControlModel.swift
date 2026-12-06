@@ -112,10 +112,13 @@ final class DeviceControlModel {
   }
 
   var backend: DeviceSettingsPresentation {
-    DeviceSettingsPresentation(
+    // The system-output menu needs identity and name only; projecting every row first would be
+    // one full extra pass over the same device list.
+    let outputs = ordered(devices.outputDevices, priority: settings.devicePriorityOrder)
+    return DeviceSettingsPresentation(
       systemOutputUID: systemSounds.outputUID,
-      systemOutputOptions: outputDevices.map {
-        DeviceSystemOutputOption(uid: $0.id, name: $0.device.name)
+      systemOutputOptions: outputs.map {
+        DeviceSystemOutputOption(uid: $0.uid, name: $0.name)
       },
       canSetSystemOutput: systemSounds.canSetOutput,
       followsDefault: settings.isSystemSoundsFollowingDefault,
@@ -367,9 +370,14 @@ final class DeviceControlModel {
     try systemSounds.setOutput(forUID: uid)
   }
   private func ordered(_ values: [AudioDevice], priority: [String]) -> [AudioDevice] {
-    values.enumerated().sorted { left, right in
-      let a = priority.firstIndex(of: left.element.uid) ?? priority.count
-      let b = priority.firstIndex(of: right.element.uid) ?? priority.count
+    guard !priority.isEmpty else { return values }
+    // One rank table replaces a firstIndex scan per comparison.
+    var rank: [String: Int] = [:]
+    rank.reserveCapacity(priority.count)
+    for (index, uid) in priority.enumerated() where rank[uid] == nil { rank[uid] = index }
+    return values.enumerated().sorted { left, right in
+      let a = rank[left.element.uid] ?? priority.count
+      let b = rank[right.element.uid] ?? priority.count
       return a == b ? left.offset < right.offset : a < b
     }.map(\.element)
   }

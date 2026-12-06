@@ -32,7 +32,9 @@ struct MixerAppRoutePicker: View {
   }
 
   var body: some View {
-    Button {
+    // One label evaluation per render feeds both the tooltip and the accessibility label.
+    let label = bindings.routeLabel(app)
+    return Button {
       isPresented.toggle()
     } label: {
       triggerIcon
@@ -44,8 +46,8 @@ struct MixerAppRoutePicker: View {
         .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
-    .help(bindings.routeLabel(app))
-    .accessibilityLabel("Output for \(app.name): \(bindings.routeLabel(app))")
+    .help(label)
+    .accessibilityLabel("Output for \(app.name): \(label)")
     .onHover { isHovered = $0 }
     .animation(DesignTokens.Animation.hover, value: isHovered)
     .popover(isPresented: $isPresented, arrowEdge: .bottom) {
