@@ -283,14 +283,22 @@ OSStatus audioCallback(AudioObjectID device, const AudioTimeStamp *now,
         clearPeak(state);
         return noErr;
     }
-    const auto *pipelineInput = state.control.input.get();
+    const float *pipelineInput = nullptr;
     if (state.control.format.input.bufferCount == 1) {
-        // Interleaved stereo: process the HAL tap buffer directly when it cannot alias our
-        // output scratch buffer. The copy exists only for the rejected aliasing case.
+        // Interleaved stereo: process the HAL tap buffer directly. state.control.output is a
+        // private heap buffer allocated during prepare, so external HAL buffers cannot legitimately
+        // overlap it; reject any theoretical overlap without allocating an unused scratch buffer.
         const auto *direct = static_cast<const float *>(input->mBuffers[0].mData);
         const auto bytes = static_cast<std::size_t>(inputFrames) * 2 * sizeof(float);
         if (overlapsRange(direct, state.control.output.get(), bytes)) {
+            if (!state.control.input) {
+                recordError(state, failure(FT_NATIVE_FAILURE, FT_NATIVE_PROCESS, invalidInput));
+                observeSilence();
+                clearOutput(output);
+                return noErr;
+            }
             std::memcpy(state.control.input.get(), direct, bytes);
+            pipelineInput = state.control.input.get();
         } else {
             pipelineInput = direct;
         }
@@ -302,6 +310,7 @@ OSStatus audioCallback(AudioObjectID device, const AudioTimeStamp *now,
             interleaved[f * 2] = left[f];
             interleaved[f * 2 + 1] = right[f];
         }
+        pipelineInput = interleaved;
     }
     // Diagnose the samples that actually feed the pipeline, including the direct tap buffer.
     state.realtime.timing.observeInput(pipelineInput, inputFrames * 2);
@@ -815,10 +824,14 @@ FTNativeResult prepareWithHal(const FTNativeRouteRequest *request, FTNativeRoute
         return abort(failure(FT_NATIVE_UNSUPPORTED, FT_NATIVE_CERTIFY_FORMAT, invalidFormat));
     if (auto problem = activeOutputError(*route); problem.kind != FT_NATIVE_NO_FAILURE)
         return abort(problem);
-    render.control.input.reset(new (std::nothrow) float[render.control.format.maximumFrames * 2]);
+    const bool needsInputScratch = render.control.format.input.bufferCount != 1;
+    if (needsInputScratch)
+        render.control.input.reset(
+            new (std::nothrow) float[render.control.format.maximumFrames * 2]);
     render.control.output.reset(new (std::nothrow) float[render.control.format.maximumFrames * 2]);
     render.control.pipeline.reset(ft_pipeline_create(request->initial_state.target_gain));
-    if (!render.control.input || !render.control.output || !render.control.pipeline)
+    if ((needsInputScratch && !render.control.input) || !render.control.output ||
+        !render.control.pipeline)
         return abort(failure(FT_NATIVE_UNAVAILABLE, FT_NATIVE_PREPARE_DSP));
     PreparedPipelineStages initial;
     if (auto problem =

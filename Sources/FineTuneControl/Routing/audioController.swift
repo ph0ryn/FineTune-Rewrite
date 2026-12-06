@@ -100,6 +100,9 @@ public final class AudioController: AudioCommandHandling {
     }
   }
 
+  /// Bound total retained retired diagnostics across long sessions with many ephemeral apps.
+  private static let maxRetiredRouteObservations = 64
+
   /// One touched route: keep the dictionary copy-on-write buffer and re-project only this key.
   func setRouteObservation(_ observation: AudioRouteObservation, for key: AudioRouteKey) {
     let prior = routeObservationStorage[key]
@@ -107,6 +110,96 @@ public final class AudioController: AudioCommandHandling {
     routeObservationStorage[key] = observation
     if project(observation, previous: prior) { routeDiagnosticRevision &+= 1 }
     applyPeakProjection(observation)
+  }
+
+  /// Removes superseded retired observations in place without touching the active peak hot path.
+  func pruneRetiredRouteObservations(for identifier: String, preserving keptKey: AudioRouteKey?) {
+    var latestRetiredGeneration: UInt64?
+    var latestRetiredFailureGeneration: UInt64?
+    var latestRetiredCleanupFailureGeneration: UInt64?
+    var activeCommittedGeneration: UInt64?
+    for (key, observation) in routeObservationStorage where key.appIdentifier == identifier {
+      if observation.phase == .retired, owned[key] == nil {
+        latestRetiredGeneration = max(latestRetiredGeneration ?? 0, key.generation)
+        if observation.cleanupFailure != nil {
+          latestRetiredCleanupFailureGeneration = max(
+            latestRetiredCleanupFailureGeneration ?? 0, key.generation)
+        } else if observation.failure != nil {
+          latestRetiredFailureGeneration = max(latestRetiredFailureGeneration ?? 0, key.generation)
+        }
+      } else if observation.phase == .committed || observation.phase == .firstApplied,
+        observation.failure == nil, observation.cleanupFailure == nil
+      {
+        activeCommittedGeneration = max(activeCommittedGeneration ?? 0, key.generation)
+      }
+    }
+    var toRemove: [AudioRouteKey] = []
+    for (key, observation) in routeObservationStorage
+    where key.appIdentifier == identifier && observation.phase == .retired && owned[key] == nil
+      && key != keptKey
+    {
+      if observation.cleanupFailure != nil {
+        if let latest = latestRetiredCleanupFailureGeneration, key.generation < latest {
+          toRemove.append(key)
+        }
+      } else if observation.failure != nil {
+        if let latest = latestRetiredFailureGeneration, key.generation < latest {
+          toRemove.append(key)
+        }
+      } else if let latest = latestRetiredGeneration, key.generation < latest {
+        toRemove.append(key)
+      } else if let committed = activeCommittedGeneration, key.generation < committed {
+        toRemove.append(key)
+      }
+    }
+    removeRetiredObservations(toRemove)
+
+    var retiredCandidates: [(key: AudioRouteKey, observation: AudioRouteObservation)] = []
+    var totalRetired = 0
+    for (key, observation) in routeObservationStorage
+    where observation.phase == .retired && owned[key] == nil {
+      totalRetired += 1
+      if key != keptKey { retiredCandidates.append((key, observation)) }
+    }
+    guard totalRetired > Self.maxRetiredRouteObservations else { return }
+    retiredCandidates.sort { lhs, rhs in
+      let lhsVanished =
+        applicationsByID[lhs.key.appIdentifier] == nil
+        && routeFailures[lhs.key.appIdentifier] == nil
+      let rhsVanished =
+        applicationsByID[rhs.key.appIdentifier] == nil
+        && routeFailures[rhs.key.appIdentifier] == nil
+      if lhsVanished != rhsVanished { return lhsVanished }
+      let lhsClean = lhs.observation.failure == nil && lhs.observation.cleanupFailure == nil
+      let rhsClean = rhs.observation.failure == nil && rhs.observation.cleanupFailure == nil
+      if lhsClean != rhsClean { return lhsClean }
+      if lhs.key.generation != rhs.key.generation { return lhs.key.generation < rhs.key.generation }
+      if lhs.key.appIdentifier != rhs.key.appIdentifier {
+        return lhs.key.appIdentifier < rhs.key.appIdentifier
+      }
+      return lhs.key.deviceUID < rhs.key.deviceUID
+    }
+    let excess = totalRetired - Self.maxRetiredRouteObservations
+    removeRetiredObservations(retiredCandidates.prefix(excess).map(\.key))
+  }
+
+  private func removeRetiredObservations(_ keys: [AudioRouteKey]) {
+    guard !keys.isEmpty else { return }
+    var touchedApps: Set<String> = []
+    for key in keys {
+      routeObservationStorage.removeValue(forKey: key)
+      if routePeakLevels[key] != nil { routePeakLevels[key] = nil }
+      if let projection = peakProjections[key.appIdentifier] {
+        projection.peaks.removeValue(forKey: key)
+        touchedApps.insert(key.appIdentifier)
+      }
+    }
+    for appIdentifier in touchedApps
+    where applicationsByID[appIdentifier] == nil
+      && !routeObservationStorage.keys.contains(where: { $0.appIdentifier == appIdentifier })
+    {
+      peakProjections.removeValue(forKey: appIdentifier)
+    }
   }
 
   /// Wholesale replacement supports projections and tests; production routes mutate one key.
@@ -202,8 +295,9 @@ public final class AudioController: AudioCommandHandling {
   private func project(
     _ observation: AudioRouteObservation, previous: AudioRouteObservation?
   ) -> Bool {
-    if routePeakLevels[observation.key] != observation.peakLevel {
-      routePeakLevels[observation.key] = observation.peakLevel
+    let projectedPeak = observation.phase == .retired ? nil : observation.peakLevel
+    if routePeakLevels[observation.key] != projectedPeak {
+      routePeakLevels[observation.key] = projectedPeak
     }
     return !Self.sameRouteDiagnostics(previous, observation)
   }

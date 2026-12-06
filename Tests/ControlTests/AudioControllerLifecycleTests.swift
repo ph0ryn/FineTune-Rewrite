@@ -506,4 +506,68 @@ struct AudioControllerLifecycleTests {
     await controller.shutdown()
     #expect(owner.retired && owner.retirementAttempts == 1 && runtime.requests.count == 1)
   }
+
+  @Test("Retired route observations and peak levels stay bounded across generations and apps")
+  func retiredRouteHistoryStaysBounded() async throws {
+    let settings = InMemoryControlSettingsStore()
+    let runtime = ControlledRoutingRuntime()
+    let controller = makeController(settings: settings, runtime: runtime)
+    controller.observeOutputs([a, b], defaultUID: "A")
+    controller.observeApplications([application])
+    controller.perform(.requestCaptureStart)
+    await controller.waitForCurrentWork()
+
+    // 1. Repeated clean device switches with peak updates keep observations and peaks bounded.
+    for step in 0..<25 {
+      let uid = step.isMultiple(of: 2) ? "B" : "A"
+      controller.perform(
+        .setRoute(identifier: application.identifier, mode: .single, uids: [uid]))
+      await controller.waitForCurrentWork()
+      let current = try #require(runtime.handle(uid))
+      current.onObservation?(
+        AudioRouteObservation(key: current.key, phase: .firstApplied, peakLevel: 0.5))
+      #expect(controller.routePeakLevels == [current.key: 0.5])
+      #expect(controller.routeObservations.count == 1)
+      #expect(controller.routeObservations[current.key]?.phase == .firstApplied)
+    }
+
+    // 2. Repeated bindingChanged failures preserve the latest retired diagnostic while pruning older ones.
+    var lastFailedKey: AudioRouteKey?
+    let bindingFailure = AudioRouteFailure(
+      kind: .bindingChanged, stage: "certifyFormat", code: -5101, message: "Binding changed")
+    for _ in 0..<10 {
+      let activeUID = try #require(controller.activeDeviceUIDs(for: application.identifier).first)
+      let failing = try #require(runtime.handle(activeUID))
+      lastFailedKey = failing.key
+      failing.rendering = false
+      failing.onObservation?(
+        AudioRouteObservation(key: failing.key, phase: .failed, failure: bindingFailure))
+      await controller.waitForCurrentWork()
+    }
+    let retainedFailureKey = try #require(lastFailedKey)
+    #expect(controller.routeObservations[retainedFailureKey]?.phase == .retired)
+    #expect(controller.routeObservations[retainedFailureKey]?.failure == bindingFailure)
+    #expect(controller.routeObservations.count <= 2)
+    #expect(controller.routePeakLevels[retainedFailureKey] == nil)
+
+    // 3. Many ephemeral apps vanishing keep global retired history bounded and clear peak levels.
+    controller.observeApplications([])
+    await controller.waitForCurrentWork()
+    for index in 1...80 {
+      let ephemeral = AudioApplicationDescriptor(
+        identifier: "unit.ephemeral.\(index)", processID: Int32(200 + index), processRevision: 1,
+        displayName: "Ephemeral \(index)", bundleID: "unit.ephemeral.\(index)")
+      controller.observeApplications([ephemeral])
+      await controller.waitForCurrentWork()
+      let handle = try #require(
+        runtime.handles.last(where: { $0.key.appIdentifier == ephemeral.identifier }))
+      handle.onObservation?(
+        AudioRouteObservation(key: handle.key, phase: .firstApplied, peakLevel: 0.4))
+      controller.observeApplications([])
+      while !handle.retired { await Task.yield() }
+    }
+    #expect(controller.routePeakLevels.isEmpty)
+    #expect(controller.routeObservations.count <= 64)
+    await controller.shutdown()
+  }
 }

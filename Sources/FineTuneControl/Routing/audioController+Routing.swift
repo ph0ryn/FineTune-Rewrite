@@ -550,6 +550,13 @@ extension AudioController {
         active[incoming.key.appIdentifier]?[incoming.key.deviceUID] = nil
       }
     }
+    if prior?.phase != phase,
+      phase == .retired
+        || ((phase == .committed || phase == .firstApplied) && merged.failure == nil
+          && merged.cleanupFailure == nil)
+    {
+      pruneRetiredRouteObservations(for: incoming.key.appIdentifier, preserving: incoming.key)
+    }
   }
 
   func receiptSucceeded(_ value: AudioRouteObservation) throws {

@@ -16,3 +16,12 @@ inline void deletion(void *p) noexcept {
         ++deletions;
 }
 } // namespace callback_observation
+
+namespace allocation_meter {
+inline std::atomic<bool> active{false};
+inline std::atomic<std::size_t> bytes{0};
+inline void record(std::size_t size) noexcept {
+    if (active.load(std::memory_order_relaxed))
+        bytes.fetch_add(size, std::memory_order_relaxed);
+}
+} // namespace allocation_meter

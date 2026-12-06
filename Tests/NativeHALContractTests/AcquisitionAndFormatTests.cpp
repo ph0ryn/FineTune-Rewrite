@@ -441,7 +441,100 @@ void bluetoothTapPolicy() {
     CHECK(hal.requestedDrift == 1);
 }
 
-constexpr std::array<CaseUnit, 11> cases{{
+void interleavedSkipsInputScratchAllocation() {
+    inputs = 3;
+    constexpr UInt32 maxFrames = 8192;
+    constexpr std::size_t scratchBytes = static_cast<std::size_t>(maxFrames) * 2 * sizeof(float);
+
+    resetFixture();
+    hal.maximumFrames = maxFrames;
+    hal.planar = false;
+    allocation_meter::bytes = 0;
+    allocation_meter::active = true;
+    auto interleaved = prepare(request(state(1, 0.5F)));
+    allocation_meter::active = false;
+    const auto interleavedBytes = allocation_meter::bytes.load();
+    REQUIRE(interleaved);
+
+    FTNativeError error{};
+    CHECK(ft_native_route_enable_timing(interleaved.get(), &error) == FT_NATIVE_OK);
+    commit(interleaved, state(1, 0.5F));
+    const auto io = hal.ios.back();
+    Signal signal;
+    signal.render(io);
+    for (std::size_t n = 0; n < signal.input.size(); ++n)
+        CHECK(std::fabs(signal.output[n] - signal.input[n] * 0.5F) < 1e-7F);
+    // Aliased HAL input/output buffer also renders without clobbering input before DSP/fidelity.
+    std::array<float, 32> aliased{};
+    for (std::size_t i = 0; i < aliased.size(); i += 2) {
+        aliased[i] = 0.25F;
+        aliased[i + 1] = -0.125F;
+    }
+    AudioBufferList aliasedList{};
+    aliasedList.mNumberBuffers = 1;
+    aliasedList.mBuffers[0] = {2, static_cast<UInt32>(sizeof(aliased)), aliased.data()};
+    AudioTimeStamp time{};
+    const auto allocsBefore = callback_observation::allocations.load(),
+               deletesBefore = callback_observation::deletions.load();
+    callback_observation::active = true;
+    const auto aliasedStatus =
+        io.callback(io.device, &time, &aliasedList, &time, &aliasedList, &time, io.data);
+    callback_observation::active = false;
+    CHECK(aliasedStatus == noErr);
+    CHECK(callback_observation::allocations == allocsBefore &&
+          callback_observation::deletions == deletesBefore);
+    for (std::size_t i = 0; i < aliased.size(); i += 2) {
+        CHECK(std::fabs(aliased[i] - 0.125F) < 1e-7F);
+        CHECK(std::fabs(aliased[i + 1] + 0.0625F) < 1e-7F);
+    }
+    FTNativeTimingSnapshot timing{};
+    CHECK(ft_native_route_timing_snapshot(interleaved.get(), &timing) == FT_NATIVE_OK);
+    CHECK(timing.input_output_mismatches == 0);
+    interleaved.reset();
+
+    resetFixture();
+    hal.maximumFrames = maxFrames;
+    hal.planar = true;
+    allocation_meter::bytes = 0;
+    allocation_meter::active = true;
+    auto planar = prepare(request(state(1, 0.5F)));
+    allocation_meter::active = false;
+    const auto planarBytes = allocation_meter::bytes.load();
+    REQUIRE(planar);
+    CHECK(planarBytes >= interleavedBytes + scratchBytes);
+
+    commit(planar, state(1, 0.5F));
+    const auto planarIO = hal.ios.back();
+    struct TwoBuffers {
+        UInt32 mNumberBuffers;
+        AudioBuffer mBuffers[2];
+    };
+    std::array<float, 16> inL{}, inR{}, outL{}, outR{};
+    inL.fill(0.5F);
+    inR.fill(-0.25F);
+    TwoBuffers in{2,
+                  {{1, static_cast<UInt32>(sizeof(inL)), inL.data()},
+                   {1, static_cast<UInt32>(sizeof(inR)), inR.data()}}};
+    TwoBuffers out{2,
+                   {{1, static_cast<UInt32>(sizeof(outL)), outL.data()},
+                    {1, static_cast<UInt32>(sizeof(outR)), outR.data()}}};
+    const auto pAllocsBefore = callback_observation::allocations.load(),
+               pDeletesBefore = callback_observation::deletions.load();
+    callback_observation::active = true;
+    const auto planarStatus =
+        planarIO.callback(planarIO.device, &time, reinterpret_cast<AudioBufferList *>(&in), &time,
+                          reinterpret_cast<AudioBufferList *>(&out), &time, planarIO.data);
+    callback_observation::active = false;
+    CHECK(planarStatus == noErr);
+    CHECK(callback_observation::allocations == pAllocsBefore &&
+          callback_observation::deletions == pDeletesBefore);
+    for (std::size_t i = 0; i < outL.size(); ++i) {
+        CHECK(std::fabs(outL[i] - 0.25F) < 1e-7F);
+        CHECK(std::fabs(outR[i] + 0.125F) < 1e-7F);
+    }
+}
+
+constexpr std::array<CaseUnit, 12> cases{{
     {"Tests/NativeHALContractTests/main.cpp::activeMemberMismatchRejected",
      activeMemberMismatchRejected},
     {"Tests/NativeHALContractTests/main.cpp::activeMemberChangeBlocksHandoff",
@@ -458,6 +551,8 @@ constexpr std::array<CaseUnit, 11> cases{{
     {"Tests/NativeHALContractTests/main.cpp::streamLayoutChannelOrigins",
      streamLayoutChannelOrigins},
     {"Tests/NativeHALContractTests/main.cpp::bluetoothTapPolicy", bluetoothTapPolicy},
+    {"Tests/NativeHALContractTests/main.cpp::interleavedSkipsInputScratchAllocation",
+     interleavedSkipsInputScratchAllocation},
 }};
 
 } // namespace

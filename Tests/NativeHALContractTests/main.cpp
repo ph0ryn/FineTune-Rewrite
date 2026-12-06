@@ -5,11 +5,20 @@
 
 void *operator new(std::size_t size) {
     callback_observation::allocation();
+    allocation_meter::record(size);
     if (void *p = std::malloc(size ? size : 1))
         return p;
     std::abort();
 }
 void *operator new[](std::size_t size) { return ::operator new(size); }
+void *operator new(std::size_t size, const std::nothrow_t &) noexcept {
+    callback_observation::allocation();
+    allocation_meter::record(size);
+    return std::malloc(size ? size : 1);
+}
+void *operator new[](std::size_t size, const std::nothrow_t &tag) noexcept {
+    return ::operator new(size, tag);
+}
 void operator delete(void *p) noexcept {
     callback_observation::deletion(p);
     std::free(p);
@@ -19,6 +28,7 @@ void operator delete(void *p, std::size_t) noexcept { ::operator delete(p); }
 void operator delete[](void *p, std::size_t) noexcept { ::operator delete(p); }
 void *operator new(std::size_t size, std::align_val_t alignment) {
     callback_observation::allocation();
+    allocation_meter::record(size);
     void *p = nullptr;
     if (posix_memalign(&p, static_cast<std::size_t>(alignment), size ? size : 1) != 0)
         std::abort();
