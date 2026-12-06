@@ -268,6 +268,7 @@ OSStatus audioCallback(AudioObjectID device, const AudioTimeStamp *now,
     auto observeSilence = [&]() noexcept {
         if (!state.realtime.timing.isEnabled())
             return;
+        state.realtime.timing.resetFidelityBaseline();
         if (outputFrames)
             std::fill_n(state.control.output.get(), outputFrames * 2, 0.0F);
         state.realtime.timing.observeOutput(state.control.output.get(), outputFrames * 2);

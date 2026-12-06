@@ -394,7 +394,42 @@ void timingDetectsCallbackBoundaryDiscontinuity() {
     CHECK(after.output_discontinuities >= baseline.output_discontinuities + 2);
 }
 
-constexpr std::array<CaseUnit, 13> cases{{
+void timingMeasuresQuietInputStepBeforeGain() {
+    resetFixture();
+    auto route = prepare(request(state(1, 0.125F)));
+    REQUIRE(route && !hal.ios.empty());
+    enableTiming(route);
+    commit(route, state(1, 0.125F));
+    const auto io = hal.ios.back();
+
+    Signal first;
+    first.input.fill(0);
+    first.input[4] = 0.00390625F;
+    first.render(io);
+    CHECK(timingSnapshot(route).max_input_sample_delta == 0.00390625);
+
+    Signal second;
+    second.input.fill(0.015625F);
+    second.render(io);
+    const auto observed = timingSnapshot(route);
+    CHECK(observed.max_input_sample_delta == 0.015625);
+    CHECK(observed.max_output_sample_delta == 0.001953125);
+    CHECK(observed.input_discontinuities == 0 && observed.output_discontinuities == 0);
+
+    const FTNativeLevels muted{2, 0.125F, true, 0.5F};
+    CHECK(ft_native_route_request_levels(route.get(), muted) == FT_NATIVE_OK);
+    Signal gap;
+    gap.input.fill(0.25F);
+    gap.render(io);
+    CHECK(gap.zero());
+    const FTNativeLevels unmuted{3, 0.125F, false, 0.5F};
+    CHECK(ft_native_route_request_levels(route.get(), unmuted) == FT_NATIVE_OK);
+    gap.render(io);
+    CHECK(!gap.zero());
+    CHECK(timingSnapshot(route).max_input_sample_delta == observed.max_input_sample_delta);
+}
+
+constexpr std::array<CaseUnit, 14> cases{{
     {"Tests/NativeHALContractTests/main.cpp::timingDisabledByDefault", timingDisabledByDefault},
     {"Tests/NativeHALContractTests/main.cpp::halObservationOnlyWhileOwnedAndEnabled",
      halObservationOnlyWhileOwnedAndEnabled},
@@ -417,6 +452,8 @@ constexpr std::array<CaseUnit, 13> cases{{
      timingDetectsOutputWaveformDiscontinuity},
     {"Tests/NativeHALContractTests/main.cpp::timingDetectsCallbackBoundaryDiscontinuity",
      timingDetectsCallbackBoundaryDiscontinuity},
+    {"Tests/NativeHALContractTests/main.cpp::timingMeasuresQuietInputStepBeforeGain",
+     timingMeasuresQuietInputStepBeforeGain},
     {"Tests/NativeHALContractTests/main.cpp::timingIgnoresMutedWaveform",
      timingIgnoresMutedWaveform},
 }};

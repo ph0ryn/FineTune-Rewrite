@@ -202,6 +202,7 @@ typedef struct FTNativeTimingSnapshot {
     // differs from the tap input by more than the applied gain would explain.
     uint64_t input_discontinuities;
     uint64_t input_output_mismatches;
+    double max_input_sample_delta; // Largest adjacent-sample step in permitted tap input.
 } FTNativeTimingSnapshot;
 
 typedef struct FTNativeOutputDescription {

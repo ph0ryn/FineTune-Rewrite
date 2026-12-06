@@ -238,6 +238,7 @@ inline bool sameTiming(const FTNativeTimingSnapshot &a, const FTNativeTimingSnap
            a.last_io_offset_frames == b.last_io_offset_frames &&
            a.max_io_offset_change_frames == b.max_io_offset_change_frames &&
            a.max_output_sample_delta == b.max_output_sample_delta &&
+           a.max_input_sample_delta == b.max_input_sample_delta &&
            a.output_discontinuities == b.output_discontinuities;
 }
 
