@@ -22,8 +22,9 @@ public struct ImportedProfileText: Sendable {
   }
 }
 
-@MainActor
-public protocol ProfileFileStoring: AnyObject {
+/// Catalog loads and refreshes run this work off the main actor; startup restoration still calls
+/// it synchronously, so the requirements stay synchronous and implementations must be Sendable.
+public protocol ProfileFileStoring: AnyObject, Sendable {
   func readCatalog() throws -> CachedAutoEQCatalog?
   func writeCatalog(_ entries: [AutoEQCatalogEntry]) throws
   func readFetchedText(id: String) throws -> String?
@@ -36,11 +37,8 @@ public protocol ProfileFileStoring: AnyObject {
 
 /// The root is supplied by composition, never inferred from the original application's namespace.
 /// Construction only validates the URL; it performs no filesystem operations.
-@MainActor
 public final class ProfileFileStore: ProfileFileStoring {
   public let directory: URL
-  private static let encoder = JSONEncoder()
-  private static let decoder = JSONDecoder()
   private var importsDirectory: URL {
     directory.appendingPathComponent("AutoEQ", isDirectory: true)
   }
@@ -60,7 +58,9 @@ public final class ProfileFileStore: ProfileFileStoring {
     guard let data = try allowingMissingFile({ try Data(contentsOf: catalogURL) }) else {
       return nil
     }
-    let entries = try Self.decoder.decode([AutoEQCatalogEntry].self, from: data)
+    // Catalog work runs on a serial utility lane, so each call owns its coder; a shared
+    // non-Sendable JSONDecoder cannot cross that boundary safely.
+    let entries = try JSONDecoder().decode([AutoEQCatalogEntry].self, from: data)
     let attributes = try FileManager.default.attributesOfItem(atPath: catalogURL.path)
     guard let modifiedAt = attributes[.modificationDate] as? Date else {
       throw ProfileRepositoryError.missingModificationDate
@@ -69,7 +69,7 @@ public final class ProfileFileStore: ProfileFileStoring {
   }
 
   public func writeCatalog(_ entries: [AutoEQCatalogEntry]) throws {
-    let data = try Self.encoder.encode(entries)
+    let data = try JSONEncoder().encode(entries)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     try data.write(to: catalogURL, options: .atomic)
   }

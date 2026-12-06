@@ -1,8 +1,13 @@
 import FineTuneDomain
 import Foundation
+import Observation
 import Testing
 
 @testable import FineTunePlatform
+
+private final class SettingsInvalidationCounter: @unchecked Sendable {
+  var count = 0
+}
 
 // Independently authored tests of the new storage/service boundary (MIT).
 @Suite("Persistence boundary", .timeLimit(.minutes(1)))
@@ -204,6 +209,42 @@ struct PersistenceTests {
           manager: manager, clock: clock,
           additionalTasks: [supersededSaveForCleanup, replacementSaveForCleanup].compactMap { $0 })
       })
+  }
+
+  @Test("An identical write is not a settings mutation: no invalidation, no rescheduled save")
+  func identicalWriteIsInert() throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let manager = SettingsManager(directory: directory, launchAtLoginService: LoginSpy())
+    manager.flushSync()
+    manager.setVolume(for: "app", to: 0.5)
+    let pendingSave = manager.saveTask
+    #expect(pendingSave != nil)
+
+    let invalidations = SettingsInvalidationCounter()
+    withObservationTracking {
+      _ = manager.appSettings
+      _ = manager.getVolume(for: "app")
+    } onChange: {
+      invalidations.count += 1
+    }
+    manager.updateAppSettings(manager.appSettings)
+    manager.setVolume(for: "app", to: 0.5)
+    manager.setVolume(for: "app", to: 0.5)
+    #expect(invalidations.count == 0)
+    // The already scheduled debounced write survives; a no-op never cancels it.
+    #expect(manager.saveTask != nil)
+    pendingSave?.cancel()
+
+    let realChangeInvalidations = SettingsInvalidationCounter()
+    withObservationTracking {
+      _ = manager.getVolume(for: "app")
+    } onChange: {
+      realChangeInvalidations.count += 1
+    }
+    manager.setVolume(for: "app", to: 0.75)
+    #expect(realChangeInvalidations.count == 1)
+    #expect(manager.getVolume(for: "app") == 0.75)
   }
 
   @Test("Malformed input is backed up byte-for-byte and its load error remains observable")

@@ -127,6 +127,74 @@ struct ProfileFileStoreTests {
 
 private enum ProfileTestFailure: Error, Equatable { case io, unexpectedRequest }
 
+/// Records the executor catalog I/O runs on so the off-main-actor contract stays observable.
+private final class ThreadRecordingProfileFiles: ProfileFileStoring, @unchecked Sendable {
+  private let lock = NSLock()
+  private var catalogMainThreadAccesses = 0
+  private var importMainThreadAccesses = 0
+  private var writes = 0
+  private var storedImported: [ImportedProfileText] = []
+
+  var catalogAccessWasOnMainThread: Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return catalogMainThreadAccesses > 0
+  }
+  var importAccessWasOnMainThread: Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return importMainThreadAccesses > 0
+  }
+  var catalogWrites: Int {
+    lock.lock()
+    defer { lock.unlock() }
+    return writes
+  }
+  var imported: [ImportedProfileText] {
+    get {
+      lock.lock()
+      defer { lock.unlock() }
+      return storedImported
+    }
+    set {
+      lock.lock()
+      defer { lock.unlock() }
+      storedImported = newValue
+    }
+  }
+
+  private func recordCatalogAccess() {
+    guard Thread.isMainThread else { return }
+    lock.lock()
+    catalogMainThreadAccesses += 1
+    lock.unlock()
+  }
+
+  func readCatalog() throws -> CachedAutoEQCatalog? {
+    recordCatalogAccess()
+    return nil
+  }
+  func writeCatalog(_ entries: [AutoEQCatalogEntry]) throws {
+    recordCatalogAccess()
+    lock.lock()
+    writes += 1
+    lock.unlock()
+  }
+  func readFetchedText(id: String) throws -> String? { nil }
+  func writeFetchedText(_ text: String, id: String) throws {}
+  func readImportedProfiles() throws -> [ImportedProfileText] {
+    if Thread.isMainThread {
+      lock.lock()
+      importMainThreadAccesses += 1
+      lock.unlock()
+    }
+    return imported
+  }
+  func readImportText(from url: URL) throws -> String { "" }
+  func writeImportedProfile(text: String, name: String, id: String) throws {}
+  func removeImportedProfile(id: String) throws {}
+}
+
 private actor ProfileHTTPStub: ProfileHTTPTransport {
   private var responses: [ProfileHTTPResponse]
   private(set) var requestedURLs: [URL] = []
@@ -140,49 +208,99 @@ private actor ProfileHTTPStub: ProfileHTTPTransport {
   }
 }
 
-@MainActor
-private final class ProfileFilesStub: ProfileFileStoring {
+/// Catalog operations run this store off the main actor, so the test double keeps one locked
+/// snapshot that stays safe to inspect from the test's main actor between awaited calls.
+private final class ProfileFilesStub: ProfileFileStoring, @unchecked Sendable {
   enum FailurePoint { case readCatalog, writeFetched, writeImport, removeImport }
-  var failure: FailurePoint?
-  var cachedCatalog: CachedAutoEQCatalog?
-  var fetched: [String: String] = [:]
-  var imported: [ImportedProfileText] = []
-  var importText = "Preamp: -3 dB\nFilter 1: ON PK Fc 500 Hz Gain 2 dB Q 1"
-  var reads = 0
-  var catalogWrites = 0
+  private struct Storage {
+    var failure: FailurePoint?
+    var cachedCatalog: CachedAutoEQCatalog?
+    var fetched: [String: String] = [:]
+    var imported: [ImportedProfileText] = []
+    var importText = "Preamp: -3 dB\nFilter 1: ON PK Fc 500 Hz Gain 2 dB Q 1"
+    var reads = 0
+    var catalogWrites = 0
+  }
+  private let lock = NSLock()
+  private var storage = Storage()
+
+  private func withLock<Value>(_ body: (inout Storage) throws -> Value) rethrows -> Value {
+    lock.lock()
+    defer { lock.unlock() }
+    return try body(&storage)
+  }
+
+  var failure: FailurePoint? {
+    get { withLock { $0.failure } }
+    set { withLock { $0.failure = newValue } }
+  }
+  var cachedCatalog: CachedAutoEQCatalog? {
+    get { withLock { $0.cachedCatalog } }
+    set { withLock { $0.cachedCatalog = newValue } }
+  }
+  var fetched: [String: String] {
+    get { withLock { $0.fetched } }
+    set { withLock { $0.fetched = newValue } }
+  }
+  var imported: [ImportedProfileText] {
+    get { withLock { $0.imported } }
+    set { withLock { $0.imported = newValue } }
+  }
+  var importText: String {
+    get { withLock { $0.importText } }
+    set { withLock { $0.importText = newValue } }
+  }
+  var reads: Int { withLock { $0.reads } }
+  var catalogWrites: Int { withLock { $0.catalogWrites } }
 
   func readCatalog() throws -> CachedAutoEQCatalog? {
-    reads += 1
-    if failure == .readCatalog { throw ProfileTestFailure.io }
-    return cachedCatalog
+    try withLock { storage in
+      storage.reads += 1
+      if storage.failure == .readCatalog { throw ProfileTestFailure.io }
+      return storage.cachedCatalog
+    }
   }
   func writeCatalog(_ entries: [AutoEQCatalogEntry]) throws {
-    catalogWrites += 1
-    cachedCatalog = CachedAutoEQCatalog(entries: entries, modifiedAt: Date())
+    withLock { storage in
+      storage.catalogWrites += 1
+      storage.cachedCatalog = CachedAutoEQCatalog(entries: entries, modifiedAt: Date())
+    }
   }
   func readFetchedText(id: String) throws -> String? {
-    reads += 1
-    return fetched[id]
+    withLock { storage in
+      storage.reads += 1
+      return storage.fetched[id]
+    }
   }
   func writeFetchedText(_ text: String, id: String) throws {
-    if failure == .writeFetched { throw ProfileTestFailure.io }
-    fetched[id] = text
+    try withLock { storage in
+      if storage.failure == .writeFetched { throw ProfileTestFailure.io }
+      storage.fetched[id] = text
+    }
   }
   func readImportedProfiles() throws -> [ImportedProfileText] {
-    reads += 1
-    return imported
+    withLock { storage in
+      storage.reads += 1
+      return storage.imported
+    }
   }
   func readImportText(from url: URL) throws -> String {
-    reads += 1
-    return importText
+    withLock { storage in
+      storage.reads += 1
+      return storage.importText
+    }
   }
   func writeImportedProfile(text: String, name: String, id: String) throws {
-    if failure == .writeImport { throw ProfileTestFailure.io }
-    imported.append(ImportedProfileText(id: id, name: name, text: text))
+    try withLock { storage in
+      if storage.failure == .writeImport { throw ProfileTestFailure.io }
+      storage.imported.append(ImportedProfileText(id: id, name: name, text: text))
+    }
   }
   func removeImportedProfile(id: String) throws {
-    if failure == .removeImport { throw ProfileTestFailure.io }
-    imported.removeAll { $0.id == id }
+    try withLock { storage in
+      if storage.failure == .removeImport { throw ProfileTestFailure.io }
+      storage.imported.removeAll { $0.id == id }
+    }
   }
 }
 
@@ -221,6 +339,46 @@ struct ProfileRepositoryTests {
     _ = repository(files: files, http: http)
     #expect(files.reads == 0)
     #expect(await http.requestedURLs.isEmpty)
+  }
+
+  @Test("Catalog loading, parsing, and persistence run off the main actor")
+  func catalogWorkLeavesMainActor() async throws {
+    let files = ThreadRecordingProfileFiles()
+    let http = ProfileHTTPStub([
+      ProfileHTTPResponse(
+        data: Data(
+          """
+          - [Unit Phone](./oratory1990/over-ear/Unit%20Phone) by oratory1990
+          - [Unit Phone (Closed)](./crinacle/over-ear/Unit%20Phone%20(Closed)) by crinacle
+          """.utf8),
+        statusCode: 200)
+    ])
+    let repository = AutoEQProfileRepository(
+      cache: AutoEQProfileCache(), files: files, transport: http, now: { now },
+      makeImportedID: { "import-uuid" })
+    try await repository.loadCatalog()
+    #expect(repository.catalogState == .ready)
+    #expect(repository.catalog.count == 2)
+    #expect(
+      repository.search(query: "Unit Phone").entries.map(\.id) == [
+        "unit-phone", "unit-phone-closed",
+      ])
+    #expect(files.catalogWrites == 1)
+    #expect(!files.catalogAccessWasOnMainThread)
+    #expect(await http.requestedURLs.count == 1)
+  }
+
+  @Test("Selected local profile restoration stays synchronous on the main actor")
+  func localRestorationStaysOnMainActor() throws {
+    let files = ThreadRecordingProfileFiles()
+    files.imported = [ImportedProfileText(id: "local", name: "Local", text: text)]
+    let repository = AutoEQProfileRepository(
+      cache: AutoEQProfileCache(), files: files, transport: ProfileHTTPStub(), now: { now })
+    // No await: startup restoration is a synchronous, main-actor operation by contract.
+    let loaded = try repository.loadLocalProfiles()
+    #expect(loaded == ["local"])
+    #expect(repository.profile(for: "local") != nil)
+    #expect(files.importAccessWasOnMainThread)
   }
 
   @Test("A shared memory profile is resolved without file or HTTP fallback")

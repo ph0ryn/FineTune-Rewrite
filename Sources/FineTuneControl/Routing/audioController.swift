@@ -63,6 +63,25 @@ public final class AudioController: AudioCommandHandling {
   @ObservationIgnored var armWaiters: [AudioRouteKey: CheckedContinuation<Void, any Error>] = [:]
   @ObservationIgnored var retirementWaiters: [AudioRouteKey: CheckedContinuation<Void, any Error>] =
     [:]
+  /// Per-app meters stay outside the controller's observation graph: one app's 50 Hz peak change
+  /// must not invalidate any other app's reader.
+  @ObservationIgnored private var peakMeters: [String: AppPeakMeter] = [:]
+  /// Newest-generation active peaks per app, so retired history is never rescanned.
+  @ObservationIgnored private var peakProjections: [String: AppPeakProjection] = [:]
+  /// Test instrumentation: route observations visited by the peak projection, proving the
+  /// retired-history cost stays out of the hot path.
+  @ObservationIgnored var peakProjectionRouteVisits = 0
+
+  /// The only peaks a meter may publish: the newest generation seen for one app.
+  /// A reference box keeps the 50 Hz update in place instead of copying a dictionary per tick.
+  final class AppPeakProjection {
+    var generation: UInt64
+    var peaks: [AudioRouteKey: Float] = [:]
+
+    init(generation: UInt64) { self.generation = generation }
+
+    var peak: Float? { peaks.values.max() }
+  }
 
   public init(
     settings: any AudioControlSettingsStore, runtime: (any AudioRoutingRuntime)?,
@@ -87,6 +106,7 @@ public final class AudioController: AudioCommandHandling {
     guard prior != observation else { return }
     routeObservationStorage[key] = observation
     if project(observation, previous: prior) { routeDiagnosticRevision &+= 1 }
+    applyPeakProjection(observation)
   }
 
   /// Wholesale replacement supports projections and tests; production routes mutate one key.
@@ -104,6 +124,76 @@ public final class AudioController: AudioCommandHandling {
       diagnosticsChanged = project(observation, previous: previous[key]) || diagnosticsChanged
     }
     if diagnosticsChanged { routeDiagnosticRevision &+= 1 }
+    rebuildPeakProjections()
+  }
+
+  /// The isolated newest-generation meter for one app. Reading `peakLevel` subscribes only to
+  /// that app; nil means no healthy first-applied route and zero means measured silence.
+  public func peakMeter(for appIdentifier: String) -> AppPeakMeter {
+    if let meter = peakMeters[appIdentifier] { return meter }
+    let meter = AppPeakMeter()
+    peakMeters[appIdentifier] = meter
+    meter.publish(peakProjections[appIdentifier]?.peak)
+    return meter
+  }
+
+  /// One observation plus its derived meter in O(active routes for that app), independent of how
+  /// much retired diagnostic history the app keeps.
+  private func applyPeakProjection(_ observation: AudioRouteObservation) {
+    let appIdentifier = observation.key.appIdentifier
+    let generation = observation.key.generation
+    let projection: AppPeakProjection
+    if let existing = peakProjections[appIdentifier] {
+      // A newer generation replaces the whole projection; an older one cannot affect the maximum.
+      guard generation >= existing.generation else { return }
+      if generation > existing.generation {
+        existing.generation = generation
+        existing.peaks.removeAll(keepingCapacity: true)
+      }
+      projection = existing
+    } else {
+      projection = AppPeakProjection(generation: generation)
+      peakProjections[appIdentifier] = projection
+    }
+    projection.peaks[observation.key] = Self.projectedPeak(observation)
+    peakProjectionRouteVisits += projection.peaks.count
+    // A background app has no visible meter, so it never pays for the aggregate maximum.
+    if let meter = peakMeters[appIdentifier] { meter.publish(projection.peak) }
+  }
+
+  /// Wholesale assignment (projections and tests) may remove the newest generation, so the
+  /// per-app projections are rebuilt from the complete value instead of guessed per key.
+  private func rebuildPeakProjections() {
+    peakProjectionRouteVisits += routeObservationStorage.count
+    var next: [String: AppPeakProjection] = [:]
+    for (key, observation) in routeObservationStorage {
+      let projection: AppPeakProjection
+      if let existing = next[key.appIdentifier] {
+        if key.generation > existing.generation {
+          existing.generation = key.generation
+          existing.peaks.removeAll(keepingCapacity: true)
+        }
+        projection = existing
+      } else {
+        projection = AppPeakProjection(generation: key.generation)
+        next[key.appIdentifier] = projection
+      }
+      if key.generation == projection.generation {
+        projection.peaks[key] = Self.projectedPeak(observation)
+      }
+    }
+    peakProjections = next
+    for (appIdentifier, meter) in peakMeters {
+      meter.publish(next[appIdentifier]?.peak)
+    }
+  }
+
+  /// RootPresentation.peakLevel's route-derived predicate, without the App-owned health gates.
+  private static func projectedPeak(_ observation: AudioRouteObservation) -> Float? {
+    guard observation.phase == .firstApplied, observation.failure == nil,
+      observation.cleanupFailure == nil, let peak = observation.peakLevel, peak.isFinite, peak >= 0
+    else { return nil }
+    return peak
   }
 
   /// Projects one observation and reports whether its lifecycle diagnostics changed. The caller

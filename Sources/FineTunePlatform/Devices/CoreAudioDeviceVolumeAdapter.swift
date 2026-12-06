@@ -54,6 +54,20 @@ public final class CoreAudioDeviceVolumeAdapter: DeviceVolumeProviding {
     let scope: AudioObjectPropertyScope
   }
 
+  /// One refresh-wide answer for the shared `VirtualMainVolume` capability probes.
+  private enum VirtualMainVolumeProbe {
+    case absent
+    case settable(Bool)
+    case failed(any Error)
+
+    var isPresent: Bool {
+      switch self {
+      case .absent: false
+      case .settable, .failed: true
+      }
+    }
+  }
+
   public init(
     deviceProvider: any AudioDeviceProviding, settingsManager: SettingsManager,
     autoDetectedBackend: (@MainActor (AudioDeviceID) -> VolumeControlTier)? = nil,
@@ -111,9 +125,16 @@ public final class CoreAudioDeviceVolumeAdapter: DeviceVolumeProviding {
 
   /// The already-resolved device form avoids one linear scan per output in a full refresh.
   private func detectAutomaticBackend(for device: AudioDevice) -> VolumeControlTier {
+    detectAutomaticBackend(for: device, virtualMainVolume: { probeVirtualMainVolume(device.id) })
+  }
+
+  /// The probe is a lazy closure so an injected or DDC backend never pays for a query it skips.
+  private func detectAutomaticBackend(
+    for device: AudioDevice, virtualMainVolume: () -> VirtualMainVolumeProbe
+  ) -> VolumeControlTier {
     if let detectBackend { return detectBackend(device.id) }
     if ddc?.states[device.uid] != nil { return .ddc }
-    return detectHALBackend(for: device.id)
+    return detectHALBackend(for: device.id, virtualMainVolume: virtualMainVolume)
   }
 
   private func detectAutomaticBackend(for deviceID: AudioDeviceID) -> VolumeControlTier {
@@ -123,22 +144,27 @@ public final class CoreAudioDeviceVolumeAdapter: DeviceVolumeProviding {
     {
       return .ddc
     }
-    return detectHALBackend(for: deviceID)
+    return detectHALBackend(
+      for: deviceID, virtualMainVolume: { probeVirtualMainVolume(deviceID) })
   }
 
-  private func detectHALBackend(for deviceID: AudioDeviceID) -> VolumeControlTier {
-    guard
-      reader.hasProperty(
-        deviceID, selector: kAudioHardwareServiceDeviceProperty_VirtualMainVolume,
-        scope: kAudioObjectPropertyScopeOutput)
-    else { return .software }
-    do {
-      return try canWrite(deviceID, selector: kAudioHardwareServiceDeviceProperty_VirtualMainVolume)
-        ? .hardware : .software
-    } catch {
-      // The property exists; unknown writability must not invent successful software capability.
-      return .hardware
+  private func detectHALBackend(
+    for deviceID: AudioDeviceID, virtualMainVolume: () -> VirtualMainVolumeProbe
+  ) -> VolumeControlTier {
+    switch virtualMainVolume() {
+    case .absent, .settable(false): return .software
+    // The property exists; unknown writability must not invent successful software capability.
+    case .settable(true), .failed: return .hardware
     }
+  }
+
+  private func probeVirtualMainVolume(_ deviceID: AudioDeviceID) -> VirtualMainVolumeProbe {
+    let selector = kAudioHardwareServiceDeviceProperty_VirtualMainVolume
+    let scope = kAudioObjectPropertyScopeOutput
+    guard reader.hasProperty(deviceID, selector: selector, scope: scope) else { return .absent }
+    do {
+      return .settable(try reader.isPropertySettable(deviceID, selector: selector, scope: scope))
+    } catch { return .failed(error) }
   }
 
   public func outputProcessingGain(for deviceID: AudioDeviceID) -> Float {
@@ -247,10 +273,22 @@ public final class CoreAudioDeviceVolumeAdapter: DeviceVolumeProviding {
     let oldInput = defaultInputDeviceUID
     readDefaults()
     let devices = deviceProvider.outputDevices
+    // One refresh-wide capability answer per device: backend detection, readback and observation
+    // reconciliation all consume the same VirtualMainVolume probe instead of repeating it.
+    var probedVirtualMainVolume: [AudioDeviceID: VirtualMainVolumeProbe] = [:]
+    func virtualVolumeProbe(_ deviceID: AudioDeviceID) -> VirtualMainVolumeProbe {
+      if let cached = probedVirtualMainVolume[deviceID] { return cached }
+      let probe = probeVirtualMainVolume(deviceID)
+      probedVirtualMainVolume[deviceID] = probe
+      return probe
+    }
     var detected: [AudioDeviceID: VolumeControlTier] = [:]
     detected.reserveCapacity(devices.count)
-    for device in devices { detected[device.id] = detectAutomaticBackend(for: device) }
-    automaticTiers = detected
+    for device in devices {
+      detected[device.id] = detectAutomaticBackend(
+        for: device, virtualMainVolume: { virtualVolumeProbe(device.id) })
+    }
+    if automaticTiers != detected { automaticTiers = detected }
     var nextVolumes: [AudioDeviceID: Float] = [:]
     var nextMutes: [AudioDeviceID: Bool] = [:]
     var nextVolumeWrites: Set<AudioDeviceID> = []
@@ -259,20 +297,23 @@ public final class CoreAudioDeviceVolumeAdapter: DeviceVolumeProviding {
     for device in devices {
       let tier =
         settings.getDeviceVolumeTierOverride(for: device.uid) ?? detected[device.id] ?? .software
-      let state = readDeviceState(for: device, tier: tier)
+      let state = readDeviceState(
+        for: device, tier: tier, virtualMainVolume: { virtualVolumeProbe(device.id) })
       if let value = state.volume { nextVolumes[device.id] = value }
       if let value = state.muted { nextMutes[device.id] = value }
       if state.volumeWritable { nextVolumeWrites.insert(device.id) }
       if state.muteWritable { nextMuteWrites.insert(device.id) }
       if let error = state.error { errors[device.uid] = error }
     }
-    volumes = nextVolumes
-    muteStates = nextMutes
-    writableVolumes = nextVolumeWrites
-    writableMutes = nextMuteWrites
-    deviceErrors = errors
-    lastError = defaultErrors.values.first ?? firstDeviceError()
-    if running { reconcileObservations() }
+    // Equality guards keep an unchanged refresh out of the observation graph entirely.
+    if volumes != nextVolumes { volumes = nextVolumes }
+    if muteStates != nextMutes { muteStates = nextMutes }
+    if writableVolumes != nextVolumeWrites { writableVolumes = nextVolumeWrites }
+    if writableMutes != nextMuteWrites { writableMutes = nextMuteWrites }
+    if !Self.sameErrors(deviceErrors, errors) { deviceErrors = errors }
+    let nextLastError = defaultErrors.values.first ?? firstDeviceError()
+    if !Self.sameError(lastError, nextLastError) { lastError = nextLastError }
+    if running { reconcileObservations(virtualVolumeProbe: virtualVolumeProbe) }
     for (id, value) in nextVolumes where oldVolumes[id] != value { onVolumeChanged?(id, value) }
     for (id, value) in nextMutes where oldMutes[id] != value { onMuteChanged?(id, value) }
     if let uid = defaultDeviceUID, oldOutput != uid { onDefaultDeviceChanged?(uid) }
@@ -322,20 +363,28 @@ public final class CoreAudioDeviceVolumeAdapter: DeviceVolumeProviding {
   /// Exactly one `hasProperty`/`isPropertySettable` pair per property, not the previous repeats.
   private func readDeviceState(for device: AudioDevice, tier: VolumeControlTier) -> DeviceReadState
   {
+    readDeviceState(
+      for: device, tier: tier, virtualMainVolume: { probeVirtualMainVolume(device.id) })
+  }
+
+  private func readDeviceState(
+    for device: AudioDevice, tier: VolumeControlTier,
+    virtualMainVolume: () -> VirtualMainVolumeProbe
+  ) -> DeviceReadState {
     var state = DeviceReadState()
     switch tier {
     case .hardware:
       do {
-        let hasVirtualMain = reader.hasProperty(
-          device.id, selector: kAudioHardwareServiceDeviceProperty_VirtualMainVolume,
-          scope: kAudioObjectPropertyScopeOutput)
+        let probe = virtualMainVolume()
         let selector =
-          hasVirtualMain
+          probe.isPresent
           ? kAudioHardwareServiceDeviceProperty_VirtualMainVolume
           : kAudioDevicePropertyVolumeScalar
-        if reader.hasProperty(
-          device.id, selector: selector, scope: kAudioObjectPropertyScopeOutput)
-        {
+        let isPresent =
+          probe.isPresent
+          || reader.hasProperty(
+            device.id, selector: selector, scope: kAudioObjectPropertyScopeOutput)
+        if isPresent {
           let value = try reader.readScalar(
             device.id, selector: selector, scope: kAudioObjectPropertyScopeOutput,
             initial: Float(0))
@@ -344,13 +393,7 @@ public final class CoreAudioDeviceVolumeAdapter: DeviceVolumeProviding {
           }
           state.volume = value
           // The writable control is always the documented virtual-main selector.
-          if hasVirtualMain,
-            try reader.isPropertySettable(
-              device.id, selector: kAudioHardwareServiceDeviceProperty_VirtualMainVolume,
-              scope: kAudioObjectPropertyScopeOutput)
-          {
-            state.volumeWritable = true
-          }
+          if try canWrite(device.id, virtualMainVolume: probe) { state.volumeWritable = true }
         }
       } catch { state.error = error }
       do {
@@ -425,6 +468,15 @@ public final class CoreAudioDeviceVolumeAdapter: DeviceVolumeProviding {
     return try reader.isPropertySettable(
       id, selector: selector, scope: kAudioObjectPropertyScopeOutput)
   }
+  private func canWrite(
+    _ id: AudioDeviceID, virtualMainVolume probe: VirtualMainVolumeProbe
+  ) throws -> Bool {
+    switch probe {
+    case .absent: return false
+    case .settable(let isSettable): return isSettable
+    case .failed(let error): throw error
+    }
+  }
   private func record(_ error: any Error, uid: String) {
     deviceErrors[uid] = error
     lastError = error
@@ -439,7 +491,11 @@ public final class CoreAudioDeviceVolumeAdapter: DeviceVolumeProviding {
   }
 
   private func readDefaults() {
-    defaultErrors.removeAll()
+    // Build the next defaults/errors first so a no-op refresh never touches observable storage.
+    var nextInputUID = defaultInputDeviceUID
+    var nextOutputID = defaultDeviceID
+    var nextOutputUID = defaultDeviceUID
+    var nextErrors: [AudioObjectPropertySelector: any Error] = [:]
     for input in [false, true] {
       let selector =
         input ? kAudioHardwarePropertyDefaultInputDevice : kAudioHardwarePropertyDefaultOutputDevice
@@ -453,13 +509,17 @@ public final class CoreAudioDeviceVolumeAdapter: DeviceVolumeProviding {
           throw DeviceBackendError.unavailableDevice("Current default audio device")
         }
         if input {
-          defaultInputDeviceUID = uid
+          nextInputUID = uid
         } else {
-          defaultDeviceID = id
-          defaultDeviceUID = uid
+          nextOutputID = id
+          nextOutputUID = uid
         }
-      } catch { defaultErrors[selector] = error }
+      } catch { nextErrors[selector] = error }
     }
+    if defaultInputDeviceUID != nextInputUID { defaultInputDeviceUID = nextInputUID }
+    if defaultDeviceID != nextOutputID { defaultDeviceID = nextOutputID }
+    if defaultDeviceUID != nextOutputUID { defaultDeviceUID = nextOutputUID }
+    if !Self.sameErrors(defaultErrors, nextErrors) { defaultErrors = nextErrors }
   }
 
   private func setDefault(_ id: AudioDeviceID, input: Bool) -> Bool {
@@ -491,7 +551,9 @@ public final class CoreAudioDeviceVolumeAdapter: DeviceVolumeProviding {
     }
   }
 
-  private func reconcileObservations() {
+  private func reconcileObservations(
+    virtualVolumeProbe: (AudioDeviceID) -> VirtualMainVolumeProbe
+  ) {
     var wanted: Set<PropertyKey> = []
     for selector in [
       kAudioHardwarePropertyDefaultOutputDevice, kAudioHardwarePropertyDefaultInputDevice,
@@ -502,12 +564,17 @@ public final class CoreAudioDeviceVolumeAdapter: DeviceVolumeProviding {
       }
     }
     for device in deviceProvider.outputDevices {
+      let hasVirtualMainVolume = virtualVolumeProbe(device.id).isPresent
       for selector in [
         kAudioHardwareServiceDeviceProperty_VirtualMainVolume, kAudioDevicePropertyVolumeScalar,
         kAudioDevicePropertyMute,
       ] {
-        if reader.hasProperty(device.id, selector: selector, scope: kAudioObjectPropertyScopeOutput)
-        {
+        let isPresent =
+          selector == kAudioHardwareServiceDeviceProperty_VirtualMainVolume
+          ? hasVirtualMainVolume
+          : reader.hasProperty(
+            device.id, selector: selector, scope: kAudioObjectPropertyScopeOutput)
+        if isPresent {
           wanted.insert(
             PropertyKey(
               object: device.id, selector: selector, scope: kAudioObjectPropertyScopeOutput))
@@ -540,5 +607,24 @@ public final class CoreAudioDeviceVolumeAdapter: DeviceVolumeProviding {
       return
     }
     refreshDevice(device)
+  }
+
+  /// Errors are not Equatable; their observable projections are their localized descriptions.
+  private static func sameErrors<Key: Hashable>(
+    _ lhs: [Key: any Error], _ rhs: [Key: any Error]
+  ) -> Bool {
+    lhs.count == rhs.count
+      && lhs.allSatisfy { key, error in
+        guard let other = rhs[key] else { return false }
+        return error.localizedDescription == other.localizedDescription
+      }
+  }
+
+  private static func sameError(_ lhs: (any Error)?, _ rhs: (any Error)?) -> Bool {
+    switch (lhs, rhs) {
+    case (nil, nil): return true
+    case (let lhs?, let rhs?): return lhs.localizedDescription == rhs.localizedDescription
+    default: return false
+    }
   }
 }

@@ -54,6 +54,24 @@ public final class AutoEQProfileRepository {
   @ObservationIgnored private var catalogByID: [String: AutoEQCatalogEntry] = [:]
   // Observation marker for the externally owned cache, not a duplicate collection of profiles.
   private var cacheRevision = 0
+  /// Catalog parse/decode/encode and disk work are CPU and I/O, never UI work.
+  private static let catalogQueue = DispatchQueue(
+    label: "com.finetune-rewrite.autoeq-catalog", qos: .utility)
+  private static let catalogWrites = CatalogWriteSequencer()
+
+  /// Catalog writes stay monotonic when a superseded refresh finishes last.
+  private final class CatalogWriteSequencer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var latestGeneration = 0
+
+    func claim(_ generation: Int) -> Bool {
+      lock.lock()
+      defer { lock.unlock() }
+      guard generation >= latestGeneration else { return false }
+      latestGeneration = generation
+      return true
+    }
+  }
 
   public init(
     cache: AutoEQProfileCache, files: any ProfileFileStoring,
@@ -126,7 +144,7 @@ public final class AutoEQProfileRepository {
     catalogGeneration += 1
     let generation = catalogGeneration
     do {
-      if let modifiedAt = try loadCachedCatalog(),
+      if let modifiedAt = try await loadCachedCatalogOffMain(generation: generation),
         now().timeIntervalSince(modifiedAt) <= Self.catalogTTL
       {
         status = .ready
@@ -145,13 +163,25 @@ public final class AutoEQProfileRepository {
     status = .loading
     do {
       let response = try await transport.get(Self.indexURL)
-      let text = try responseText(response)
-      let entries = AutoEQCatalogParser.parseIndexMarkdown(text)
-      guard !entries.isEmpty else { throw ProfileRepositoryError.invalidCatalog }
+      let files = files
+      let sequencer = Self.catalogWrites
+      // Parsing INDEX.md and encoding/writing the catalog cache are the expensive parts of a
+      // refresh; only the generation checks and published state stay on the main actor.
+      let entries = try await Self.offMain {
+        let entries = AutoEQCatalogParser.parseIndexMarkdown(try Self.responseText(response))
+        guard !entries.isEmpty else { throw ProfileRepositoryError.invalidCatalog }
+        return entries
+      }
       try Task.checkCancellation()
       // An older caller can finish or fail, but cannot publish over a newer catalog operation.
       guard catalogGeneration == generation else { throw CancellationError() }
-      try files.writeCatalog(entries)
+      try await Self.offMain {
+        // A superseded refresh must never replace a newer catalog on disk.
+        guard sequencer.claim(generation) else { return }
+        try files.writeCatalog(entries)
+      }
+      try Task.checkCancellation()
+      guard catalogGeneration == generation else { throw CancellationError() }
       applyCatalog(entries)
       diskCatalog = .present(now())
       invalidateSearchIndex()
@@ -185,7 +215,7 @@ public final class AutoEQProfileRepository {
       return result.profile
     }
     let response = try await transport.get(try Self.profileURL(for: entry))
-    let text = try responseText(response)
+    let text = try Self.responseText(response)
     let result = try parseFetched(text, entry: entry)
     try Task.checkCancellation()
     try files.writeFetchedText(text, id: id)
@@ -254,7 +284,38 @@ public final class AutoEQProfileRepository {
     }
   }
 
-  private func responseText(_ response: ProfileHTTPResponse) throws -> String {
+  /// The startup path stays synchronous so selected local profiles restore before first paint;
+  /// only the async catalog entry points offload their decode and disk work.
+  private func loadCachedCatalogOffMain(generation: Int) async throws -> Date? {
+    switch diskCatalog {
+    case .present(let date): return date
+    case .absent: return nil
+    case .unread:
+      let files = files
+      guard let cached = try await Self.offMain({ try files.readCatalog() }) else {
+        diskCatalog = .absent
+        return nil
+      }
+      try Task.checkCancellation()
+      guard catalogGeneration == generation else { throw CancellationError() }
+      applyCatalog(cached.entries)
+      diskCatalog = .present(cached.modifiedAt)
+      invalidateSearchIndex()
+      status = .ready
+      return cached.modifiedAt
+    }
+  }
+
+  /// Runs one synchronous catalog operation on the utility lane and resumes the caller's actor.
+  private static func offMain<Value: Sendable>(
+    _ operation: @escaping @Sendable () throws -> Value
+  ) async throws -> Value {
+    try await withCheckedThrowingContinuation { continuation in
+      catalogQueue.async { continuation.resume(with: Result { try operation() }) }
+    }
+  }
+
+  nonisolated private static func responseText(_ response: ProfileHTTPResponse) throws -> String {
     guard response.statusCode == 200 else {
       throw ProfileRepositoryError.httpStatus(response.statusCode)
     }

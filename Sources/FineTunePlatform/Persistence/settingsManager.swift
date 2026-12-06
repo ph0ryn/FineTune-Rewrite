@@ -103,10 +103,13 @@ public final class SettingsManager {
   }
 
   private func change(_ update: (inout Settings) -> Void) {
-    let previous = settings
-    update(&settings)
+    // Mutating a copy keeps an identical write out of the observable graph: writing through
+    // `settings` would invalidate every reader even when the snapshot did not change.
+    var next = settings
+    update(&next)
     // Repeated identical writes (slider settling, reconcile re-publication) must not reach disk.
-    guard settings != previous else { return }
+    guard next != settings else { return }
+    settings = next
     saveTask?.cancel()
     saveGeneration &+= 1
     let generation = saveGeneration

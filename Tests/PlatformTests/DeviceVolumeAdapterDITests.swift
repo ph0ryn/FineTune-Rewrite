@@ -6,6 +6,10 @@ import Testing
 
 @testable import FineTunePlatform
 
+private final class AdapterInvalidationCounter: @unchecked Sendable {
+  var count = 0
+}
+
 @Suite("Actual output volume adapter DI")
 @MainActor
 struct DeviceVolumeAdapterDITests {
@@ -148,6 +152,75 @@ struct DeviceVolumeAdapterDITests {
     #expect(
       rig.hal.writes.last?.key == OutputHAL.Key(.system, kAudioHardwarePropertyDefaultOutputDevice))
   }
+  @Test("One refresh probes VirtualMainVolume once for detection, readback, and observations")
+  func virtualMainVolumeProbeIsDeduplicated() {
+    let rig = OutputAdapterFixture()
+    rig.adapter.start()
+    let before = rig.hal.counts
+    rig.adapter.refreshOutputDeviceStates()
+    let delta = rig.hal.counts - before
+    #expect(delta.virtualMainVolumeHasProperty == 1)
+    #expect(delta.virtualMainVolumeSettable == 1)
+    // VirtualMainVolume 1, mute 2, default output/input 2, volume scalar 1.
+    #expect(delta.hasProperty == 6)
+    #expect(delta.isSettable == 2)
+    #expect(delta.reads == 4)
+  }
+
+  @Test("A software output pays one absent VirtualMainVolume probe per refresh")
+  func absentVirtualMainVolumeProbeIsDeduplicated() {
+    let rig = OutputAdapterFixture()
+    rig.provider.outputDevices.append(OutputProvider.device(11, "usb"))
+    rig.adapter.start()
+    let before = rig.hal.counts
+    rig.adapter.refreshOutputDeviceStates()
+    let delta = rig.hal.counts - before
+    #expect(delta.virtualMainVolumeHasProperty == 2)
+    #expect(delta.virtualMainVolumeSettable == 1)
+  }
+
+  @Test("An unchanged refresh invalidates no observable adapter state")
+  func unchangedRefreshIsObservationFree() {
+    let rig = OutputAdapterFixture()
+    rig.adapter.start()
+    let reads: [() -> Void] = [
+      { _ = rig.adapter.volumes },
+      { _ = rig.adapter.muteStates },
+      { _ = rig.adapter.defaultDeviceUID },
+      { _ = rig.adapter.defaultInputDeviceUID },
+      { _ = rig.adapter.defaultDeviceID },
+      { _ = rig.adapter.defaultOutputReadFailure },
+      { _ = rig.adapter.defaultInputReadFailure },
+      { _ = rig.adapter.lastError },
+      { _ = rig.adapter.canSetVolume(for: 10) },
+      { _ = rig.adapter.canSetMute(for: 10) },
+      { _ = rig.adapter.cachedAutomaticOutputVolumeBackend(for: 10) },
+      { _ = rig.adapter.deviceError(forUID: "speaker") },
+    ]
+    for read in reads {
+      let invalidations = AdapterInvalidationCounter()
+      withObservationTracking {
+        read()
+      } onChange: {
+        invalidations.count += 1
+      }
+      rig.adapter.refreshOutputDeviceStates()
+      #expect(invalidations.count == 0)
+    }
+
+    // The same observation does report a real change, so the assertion above is meaningful.
+    let changed = AdapterInvalidationCounter()
+    rig.hal.values[
+      OutputHAL.Key(10, kAudioHardwareServiceDeviceProperty_VirtualMainVolume)] = Float(0.75)
+    withObservationTracking {
+      _ = rig.adapter.volumes
+    } onChange: {
+      changed.count += 1
+    }
+    rig.adapter.refreshOutputDeviceStates()
+    #expect(changed.count == 1)
+    #expect(rig.adapter.volumes[10] == 0.75)
+  }
 }
 
 @MainActor
@@ -218,6 +291,24 @@ nonisolated private final class OutputHAL: AudioDevicePropertyReading, AudioDevi
     let key: Key
     let value: Any
   }
+  struct Counts {
+    var hasProperty = 0
+    var virtualMainVolumeHasProperty = 0
+    var isSettable = 0
+    var virtualMainVolumeSettable = 0
+    var reads = 0
+
+    static func - (lhs: Counts, rhs: Counts) -> Counts {
+      Counts(
+        hasProperty: lhs.hasProperty - rhs.hasProperty,
+        virtualMainVolumeHasProperty: lhs.virtualMainVolumeHasProperty
+          - rhs.virtualMainVolumeHasProperty,
+        isSettable: lhs.isSettable - rhs.isSettable,
+        virtualMainVolumeSettable: lhs.virtualMainVolumeSettable
+          - rhs.virtualMainVolumeSettable,
+        reads: lhs.reads - rhs.reads)
+    }
+  }
   var values: [Key: Any] = [
     Key(.system, kAudioHardwarePropertyDefaultOutputDevice): AudioDeviceID(10),
     Key(.system, kAudioHardwarePropertyDefaultInputDevice): AudioDeviceID(20),
@@ -227,13 +318,25 @@ nonisolated private final class OutputHAL: AudioDevicePropertyReading, AudioDevi
   var failedReads: Set<Key> = []
   var volumeReadback: Float?
   var ignoreWrites = false
-  var reads = 0
+  private var hasPropertyCalls = 0
+  private var virtualMainVolumeHasPropertyCalls = 0
+  private var isSettableCalls = 0
+  private var virtualMainVolumeSettableCalls = 0
+  private var readScalarCalls = 0
+  var counts: Counts {
+    Counts(
+      hasProperty: hasPropertyCalls,
+      virtualMainVolumeHasProperty: virtualMainVolumeHasPropertyCalls,
+      isSettable: isSettableCalls, virtualMainVolumeSettable: virtualMainVolumeSettableCalls,
+      reads: readScalarCalls)
+  }
+  var reads: Int { readScalarCalls }
   var writes: [Write] = []
   func readScalar<Value: BitwiseCopyable>(
     _ object: AudioObjectID, selector: AudioObjectPropertySelector, scope: AudioObjectPropertyScope,
     initial: Value
   ) throws -> Value {
-    reads += 1
+    readScalarCalls += 1
     let key = Key(object, selector, scope)
     guard !failedReads.contains(key), let value = values[key] as? Value else {
       throw OutputFailure.read
@@ -246,10 +349,22 @@ nonisolated private final class OutputHAL: AudioDevicePropertyReading, AudioDevi
   ) throws -> [Value] { throw OutputFailure.read }
   func hasProperty(
     _ object: AudioObjectID, selector: AudioObjectPropertySelector, scope: AudioObjectPropertyScope
-  ) -> Bool { values[Key(object, selector, scope)] != nil }
+  ) -> Bool {
+    hasPropertyCalls += 1
+    if selector == kAudioHardwareServiceDeviceProperty_VirtualMainVolume {
+      virtualMainVolumeHasPropertyCalls += 1
+    }
+    return values[Key(object, selector, scope)] != nil
+  }
   func isPropertySettable(
     _ object: AudioObjectID, selector: AudioObjectPropertySelector, scope: AudioObjectPropertyScope
-  ) throws -> Bool { hasProperty(object, selector: selector, scope: scope) }
+  ) throws -> Bool {
+    isSettableCalls += 1
+    if selector == kAudioHardwareServiceDeviceProperty_VirtualMainVolume {
+      virtualMainVolumeSettableCalls += 1
+    }
+    return values[Key(object, selector, scope)] != nil
+  }
   func writeScalar<Value: BitwiseCopyable>(
     _ object: AudioObjectID, selector: AudioObjectPropertySelector, scope: AudioObjectPropertyScope,
     value: Value
