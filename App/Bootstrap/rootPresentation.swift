@@ -161,31 +161,11 @@ final class RootPresentation {
     // Inactive pinned rows render no meter: never subscribe them to the 50 Hz peak owner.
     guard isActive else { return nil }
     let controller = graph.controller
-    let peakLevels = controller.routePeakLevels
-    _ = controller.routeDiagnosticRevision
     guard graph.processes.observation.health == .healthy,
       graph.devices.observation.health == .healthy,
       controller.applicationObservationFailure == nil, controller.outputObservationFailure == nil
     else { return nil }
-    // A single allocation-free pass: only the newest generation of this app contributes a peak.
-    var generation: UInt64?
-    var maximum: Float?
-    for route in controller.routeObservations.values where route.key.appIdentifier == identifier {
-      if let current = generation {
-        guard route.key.generation >= current else { continue }
-        if route.key.generation > current {
-          generation = route.key.generation
-          maximum = nil
-        }
-      } else {
-        generation = route.key.generation
-      }
-      guard route.phase == .firstApplied, route.failure == nil, route.cleanupFailure == nil,
-        let peak = peakLevels[route.key], peak.isFinite, peak >= 0
-      else { continue }
-      maximum = max(maximum ?? peak, peak)
-    }
-    return maximum
+    return controller.peakMeter(for: identifier).peakLevel
   }
 
   private func routeStatus(

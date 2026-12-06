@@ -109,6 +109,15 @@ struct RootPresentationWiringTests {
           key: key, phase: .firstApplied, peakLevel: 0.75)
       })
     #expect(peakInvalidations == 1)
+
+    let foreignKey = AudioRouteKey(appIdentifier: "unit.other", deviceUID: "speaker", generation: 1)
+    let foreignInvalidations = await invalidationCount(
+      read: { _ = presentation.peakLevel(for: "unit.player", isActive: true) },
+      mutate: {
+        controller.routeObservations[foreignKey] = AudioRouteObservation(
+          key: foreignKey, phase: .firstApplied, peakLevel: 0.5)
+      })
+    #expect(foreignInvalidations == 0)
   }
 
   @Test("Route diagnostic changes still invalidate settings snapshots")
