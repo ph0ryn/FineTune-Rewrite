@@ -51,7 +51,8 @@ public final class InputDevicePolicyController {
     bluetoothUIDs: Set<String>, failure: String? = nil
   ) {
     if let failure {
-      observationFailure = AudioRouteFailure(stage: "input-observation", message: failure)
+      let observedFailure = AudioRouteFailure(stage: "input-observation", message: failure)
+      if observationFailure != observedFailure { observationFailure = observedFailure }
       return
     }
     let current = Set(availableUIDs)
@@ -59,22 +60,28 @@ public final class InputDevicePolicyController {
       builtInUIDs.isSubset(of: current), bluetoothUIDs.isSubset(of: current),
       builtInUIDs.isDisjoint(with: bluetoothUIDs)
     else {
-      observationFailure = AudioRouteFailure(
+      let observedFailure = AudioRouteFailure(
         kind: .bindingChanged, stage: "input-observation",
         message: "Input observation contains invalid or inconsistent UID bindings.")
+      if observationFailure != observedFailure { observationFailure = observedFailure }
       return
     }
     let initialized = hasObservation
-    let removed = Set(self.availableUIDs).subtracting(current)
-    let connected = availableUIDs.filter { !self.availableUIDs.contains($0) }
+    let previousUIDs = Set(self.availableUIDs)
+    let removed = previousUIDs.subtracting(current)
+    let connected = availableUIDs.filter { !previousUIDs.contains($0) }
     let oldDefault = observedDefaultUID
-    self.availableUIDs = availableUIDs
-    self.builtInUIDs = builtInUIDs
-    self.bluetoothUIDs = bluetoothUIDs
-    observedDefaultUID = defaultUID
+    if self.availableUIDs != availableUIDs { self.availableUIDs = availableUIDs }
+    if self.builtInUIDs != builtInUIDs { self.builtInUIDs = builtInUIDs }
+    if self.bluetoothUIDs != bluetoothUIDs { self.bluetoothUIDs = bluetoothUIDs }
+    if observedDefaultUID != defaultUID { observedDefaultUID = defaultUID }
     hasObservation = true
-    observationFailure = nil
-    if defaultUID == pendingDefaultUID || oldDefault != defaultUID { pendingDefaultUID = nil }
+    if observationFailure != nil { observationFailure = nil }
+    if pendingDefaultUID != nil,
+      defaultUID == pendingDefaultUID || oldDefault != defaultUID
+    {
+      pendingDefaultUID = nil
+    }
     guard !suspended else { return }
     do {
       if settings.appSettings.lockInputDevice,
@@ -119,7 +126,7 @@ public final class InputDevicePolicyController {
     }
     settings.setPreferredInputDeviceUID(uid)
     settings.setLockedInputDeviceUID(uid)
-    pendingDefaultUID = nil
+    if pendingDefaultUID != nil { pendingDefaultUID = nil }
     do { try request(uid) } catch {
       operationFailure = routeFailure(error)
       throw error
@@ -204,8 +211,8 @@ public final class InputDevicePolicyController {
         message: "The requested input is not in a healthy current observation: \(uid).")
     }
     if observedDefaultUID == uid {
-      pendingDefaultUID = nil
-      operationFailure = nil
+      if pendingDefaultUID != nil { pendingDefaultUID = nil }
+      if operationFailure != nil { operationFailure = nil }
       return
     }
     if pendingDefaultUID == uid { return }

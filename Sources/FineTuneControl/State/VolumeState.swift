@@ -121,9 +121,24 @@ public final class VolumeState {
 
   public func removeVolume(for process: Int32) { states.removeValue(forKey: process) }
   public func cleanup(keeping processes: Set<Int32>) {
+    guard states.keys.contains(where: { !processes.contains($0) }) else { return }
     states = states.filter { processes.contains($0.key) }
   }
   public func resetAll() { states.removeAll() }
+
+  /// One observation write for a whole restore instead of a mutation per persisted field.
+  public func restoreSavedState(for process: Int32, identifier: String) {
+    var state = states[process] ?? State(identifier: identifier, volume: defaultVolume)
+    state.identifier = identifier
+    if let volume = settingsManager?.getVolume(for: identifier) { state.volume = volume }
+    if let muted = settingsManager?.getMute(for: identifier) { state.muted = muted }
+    if let boost = settingsManager?.getBoost(for: identifier) { state.boost = boost }
+    if let mode = settingsManager?.getDeviceSelectionMode(for: identifier) { state.mode = mode }
+    if let devices = settingsManager?.getSelectedDeviceUIDs(for: identifier) {
+      state.selectedDevices = devices
+    }
+    states[process] = state
+  }
 
   private func ensureState(_ process: Int32, identifier: String) {
     if states[process] == nil {

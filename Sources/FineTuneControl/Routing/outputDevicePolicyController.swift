@@ -92,7 +92,8 @@ public final class OutputDevicePolicyController {
   ) {
     if let failure {
       explicitSelection?.canCorrect = false
-      observationFailure = AudioRouteFailure(stage: "output-observation", message: failure)
+      let observedFailure = AudioRouteFailure(stage: "output-observation", message: failure)
+      if observationFailure != observedFailure { observationFailure = observedFailure }
       return
     }
     let current = Set(availableUIDs)
@@ -100,9 +101,10 @@ public final class OutputDevicePolicyController {
       bluetoothUIDs.isSubset(of: current), airPlayUIDs.isSubset(of: current)
     else {
       explicitSelection?.canCorrect = false
-      observationFailure = AudioRouteFailure(
+      let observedFailure = AudioRouteFailure(
         kind: .bindingChanged, stage: "output-observation",
         message: "Output observation contains invalid or inconsistent UID bindings.")
+      if observationFailure != observedFailure { observationFailure = observedFailure }
       return
     }
     let initialized = hasObservation
@@ -112,18 +114,22 @@ public final class OutputDevicePolicyController {
     if !connected.isEmpty || !removed.isEmpty || self.bluetoothUIDs != bluetoothUIDs {
       explicitSelection?.canCorrect = false
     }
-    self.availableUIDs = availableUIDs
-    self.bluetoothUIDs = bluetoothUIDs
-    observedDefaultUID = defaultUID
-    observationFailure = nil
+    if self.availableUIDs != availableUIDs { self.availableUIDs = availableUIDs }
+    if self.bluetoothUIDs != bluetoothUIDs { self.bluetoothUIDs = bluetoothUIDs }
+    if observedDefaultUID != defaultUID { observedDefaultUID = defaultUID }
+    if observationFailure != nil { observationFailure = nil }
     hasObservation = true
     guard !suspended else { return }
     // Compute callback ordering before registration changes the saved priority list.
-    let connectedOrder =
-      settings.devicePriorityOrder.filter(connected.contains)
-      + connected.subtracting(settings.devicePriorityOrder).sorted()
+    let connectedOrder: [String] =
+      initialized && !connected.isEmpty
+      ? settings.devicePriorityOrder.filter(connected.contains)
+        + connected.subtracting(settings.devicePriorityOrder).sorted()
+      : []
     for uid in initialized ? connectedOrder : availableUIDs { settings.ensureDeviceInPriority(uid) }
-    previousPriority = settings.devicePriorityOrder
+    if previousPriority != settings.devicePriorityOrder {
+      previousPriority = settings.devicePriorityOrder
+    }
     if !initialized {
       intendedDefaultUID = defaultUID.flatMap { current.contains($0) ? $0 : nil }
       return
@@ -173,6 +179,8 @@ public final class OutputDevicePolicyController {
       // A connect batch starts a fresh grace episode: assert priority once, then defer to the OS.
       if !connectedOrder.isEmpty { restoredGraceUID = nil }
       var restoredThisObserve = false
+      var pendingGrace: (uid: String, bluetooth: Bool)?
+      let priorityUID = connectedOrder.isEmpty ? nil : highestPriority()
       for uid in connectedOrder {
         // AirPlay receivers are chosen from Control Center, not the priority order: accept the
         // OS selection instead of treating the connection as an unwanted auto-switch.
@@ -185,15 +193,16 @@ public final class OutputDevicePolicyController {
           }
           continue
         }
-        if uid == highestPriority() {
+        if priorityUID == uid {
           try request(uid)
         } else if defaultUID == uid, !ownEcho {
           try restoreIntendedDefault()
           restoredGraceUID = uid
           restoredThisObserve = true
         }
-        grace.start(uid: uid, bluetooth: bluetoothUIDs.contains(uid))
+        pendingGrace = (uid, bluetoothUIDs.contains(uid))
       }
+      if let pendingGrace { grace.start(uid: pendingGrace.uid, bluetooth: pendingGrace.bluetooth) }
       guard defaultChanged, !ownEcho, let defaultUID else { return }
       if let pending = grace.uid, defaultUID == pending, !restoredThisObserve {
         if restoredGraceUID == pending {

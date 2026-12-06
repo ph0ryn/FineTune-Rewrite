@@ -9,16 +9,19 @@ private let routeRebuildDiagnosticsEnabled =
 extension AudioController {
   func changed(_ identifiers: [String], explicitRetry: Bool = false) {
     revision &+= 1
-    for identifier in Set(identifiers) {
+    let targets = Set(identifiers)
+    for identifier in targets {
       if explicitRetry {
         routeRetryRevisions[identifier, default: 0] &+= 1
         captureRetryFailures[identifier] = nil
       }
       appRevisions[identifier] = revision
-      for record in owned.values where record.key.appIdentifier == identifier {
-        deliverLevels(record)
-        enqueueUpdate(record)
-      }
+    }
+    for record in owned.values where targets.contains(record.key.appIdentifier) {
+      deliverLevels(record)
+      enqueueUpdate(record)
+    }
+    for identifier in targets {
       reconcile(identifier, explicitRetry: explicitRetry)
     }
   }
@@ -43,7 +46,7 @@ extension AudioController {
     guard hasApplications, hasOutputs, applicationObservationFailure == nil,
       outputObservationFailure == nil, !knownPermissionDenied
     else { return }
-    let available = Dictionary(uniqueKeysWithValues: outputs.map { ($0.uid, $0) })
+    let available = outputsByUID
     let wanted: Set<String>
     let followsDefault = settingsStore.isFollowingDefault(for: identifier)
     if followsDefault {
@@ -172,10 +175,18 @@ extension AudioController {
   }
 
   func defaultRoutingUID() -> String? {
-    switch readDefaultRoutingDecision() {
+    let decision = readDefaultRoutingDecision()
+    if observedRoutingDecision != decision { observedRoutingDecision = decision }
+    return switch decision {
     case .followObserved: defaultOutputUID
     case .routeToApprovedUID(let uid): uid
     }
+  }
+
+  /// A passive snapshot may arrive after the approved target changed without an output change;
+  /// that snapshot is the only re-evaluation point, so it must not be skipped.
+  func routingDecisionChanged() -> Bool {
+    observedRoutingDecision != readDefaultRoutingDecision()
   }
 
   func defaultPlanIsCurrent(_ identifier: String) -> Bool {
@@ -237,7 +248,7 @@ extension AudioController {
           output: output)
         candidates.append(record)
         owned[key] = record
-        routeObservations[key] = AudioRouteObservation(key: key, phase: .prepared)
+        setRouteObservation(AudioRouteObservation(key: key, phase: .prepared), for: key)
         handle.onObservation = { [weak self] observation in self?.receive(observation) }
         try current(identifier, generation: generation)
       }
@@ -352,8 +363,10 @@ extension AudioController {
   }
 
   func currentOutput(_ previous: AudioOutputDescriptor) -> AudioOutputDescriptor {
-    outputs.first { $0.uid == previous.uid && $0.bindingRevision == previous.bindingRevision }
-      ?? previous
+    guard let output = outputsByUID[previous.uid],
+      output.bindingRevision == previous.bindingRevision
+    else { return previous }
+    return output
   }
 
   func makeState(_ record: ManagedAudioRoute) throws -> AudioOutputState {
@@ -481,9 +494,7 @@ extension AudioController {
       appliedRevision: maxRevision(prior?.appliedRevision, incoming.appliedRevision),
       failure: failure, cleanupFailure: cleanupFailure,
       peakLevel: hasPeak ? incoming.peakLevel : nil)
-    if merged != prior {
-      routeObservations[incoming.key] = merged
-    }
+    setRouteObservation(merged, for: incoming.key)
     if let error = merged.failure ?? merged.cleanupFailure {
       armWaiters.removeValue(forKey: incoming.key)?.resume(throwing: error)
     } else {

@@ -363,4 +363,31 @@ struct AudioControllerUpdateAndErrorTests {
     #expect(controller.routeObservations[current.key]?.peakLevel == nil)
     await controller.shutdown()
   }
+
+  @Test("Meter-only route updates never bump the lifecycle diagnostic revision")
+  func routeProjectionSeparatesMetersFromDiagnostics() async throws {
+    let (controller, _, runtime) = makeController()
+    controller.observeOutputs([a], defaultUID: "A")
+    controller.observeApplications([application])
+    controller.perform(.requestCaptureStart)
+    await controller.waitForCurrentWork()
+    let route = try #require(runtime.handle("A"))
+
+    route.onObservation?(
+      AudioRouteObservation(key: route.key, phase: .firstApplied, peakLevel: 0.25))
+    let revision = controller.routeDiagnosticRevision
+    #expect(controller.routePeakLevels[route.key] == 0.25)
+
+    route.onObservation?(
+      AudioRouteObservation(key: route.key, phase: .firstApplied, peakLevel: 0.75))
+    #expect(controller.routePeakLevels[route.key] == 0.75)
+    #expect(controller.routeDiagnosticRevision == revision)
+
+    route.onObservation?(
+      AudioRouteObservation(
+        key: route.key, phase: .firstApplied, acceptedRevision: 7, peakLevel: 0.5))
+    #expect(controller.routePeakLevels[route.key] == 0.5)
+    #expect(controller.routeDiagnosticRevision == revision &+ 1)
+    await controller.shutdown()
+  }
 }

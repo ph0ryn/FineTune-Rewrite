@@ -40,7 +40,11 @@ final class DeviceDefaultEchoes {
   /// Settle the newest in-flight write for `uid`. Older echoes to the same UID are already
   /// superseded; the owner ignores their timeouts because it gates them by the pending token.
   func consume(_ uid: String) -> Bool {
-    guard let token = entries.keys.filter({ entries[$0]?.uid == uid }).max() else { return false }
+    var newest: UInt64?
+    for (token, entry) in entries where entry.uid == uid {
+      if token > (newest ?? 0) { newest = token }
+    }
+    guard let token = newest else { return false }
     cancel(token)
     return true
   }

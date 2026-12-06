@@ -15,10 +15,15 @@ public final class AudioController: AudioCommandHandling {
   public private(set) var defaultOutputUID: String?
   public private(set) var captureIntent: AudioCaptureIntent = .none
   public internal(set) var knownPermissionDenied = false
+  @ObservationIgnored private var routeObservationStorage: [AudioRouteKey: AudioRouteObservation] =
+    [:]
+  /// Whole-dictionary storage exists for wholesale projections; production mutates one key so the
+  /// dictionary keeps copy-on-write eligibility instead of snapshotting it on every meter tick.
   @ObservationIgnored public internal(set) var routeObservations:
-    [AudioRouteKey: AudioRouteObservation] = [:]
+    [AudioRouteKey: AudioRouteObservation]
   {
-    didSet { updateRouteObservationProjection(previous: oldValue) }
+    get { routeObservationStorage }
+    set { replaceRouteObservations(with: newValue) }
   }
   /// Meter updates are intentionally separate from route lifecycle/failure diagnostics.
   public private(set) var routePeakLevels: [AudioRouteKey: Float] = [:]
@@ -33,6 +38,11 @@ public final class AudioController: AudioCommandHandling {
   public internal(set) var unresolvedRetirementFailures: [AudioRouteKey: AudioRouteFailure] = [:]
   var hasApplications = false
   var hasOutputs = false
+  /// O(1) identity lookups for the routing hot paths; rebuilt only when the inventory changes.
+  @ObservationIgnored var applicationsByID: [String: AudioApplicationDescriptor] = [:]
+  @ObservationIgnored var outputsByUID: [String: AudioOutputDescriptor] = [:]
+  /// Last approved routing target this controller evaluated, for passive-snapshot short-circuits.
+  @ObservationIgnored var observedRoutingDecision: ControlDefaultOutputRoutingDecision?
   var revision: UInt64 = 1
   var appRevisions: [String: UInt64] = [:]
   var generations: [String: UInt64] = [:]
@@ -71,30 +81,51 @@ public final class AudioController: AudioCommandHandling {
     }
   }
 
-  private func updateRouteObservationProjection(
-    previous: [AudioRouteKey: AudioRouteObservation]
+  /// One touched route: keep the dictionary copy-on-write buffer and re-project only this key.
+  func setRouteObservation(_ observation: AudioRouteObservation, for key: AudioRouteKey) {
+    let prior = routeObservationStorage[key]
+    guard prior != observation else { return }
+    routeObservationStorage[key] = observation
+    project(observation, previous: prior)
+  }
+
+  /// Wholesale replacement supports projections and tests; production routes mutate one key.
+  private func replaceRouteObservations(
+    with values: [AudioRouteKey: AudioRouteObservation]
   ) {
-    var nextPeakLevels = routePeakLevels
-    for key in previous.keys where routeObservations[key] == nil { nextPeakLevels[key] = nil }
-    for (key, observation) in routeObservations { nextPeakLevels[key] = observation.peakLevel }
-    if nextPeakLevels != routePeakLevels { routePeakLevels = nextPeakLevels }
-    if !Self.sameRouteDiagnostics(previous, routeObservations) {
+    let previous = routeObservationStorage
+    routeObservationStorage = values
+    var diagnosticsChanged = false
+    for key in previous.keys where values[key] == nil {
+      if routePeakLevels[key] != nil { routePeakLevels[key] = nil }
+      diagnosticsChanged = true
+    }
+    for (key, observation) in values where previous[key] != observation {
+      project(observation, previous: previous[key])
+      if !Self.sameRouteDiagnostics(previous[key], observation) { diagnosticsChanged = true }
+    }
+    if diagnosticsChanged { routeDiagnosticRevision &+= 1 }
+  }
+
+  private func project(
+    _ observation: AudioRouteObservation, previous: AudioRouteObservation?
+  ) {
+    if routePeakLevels[observation.key] != observation.peakLevel {
+      routePeakLevels[observation.key] = observation.peakLevel
+    }
+    if !Self.sameRouteDiagnostics(previous, observation) {
       routeDiagnosticRevision &+= 1
     }
   }
 
   private static func sameRouteDiagnostics(
-    _ lhs: [AudioRouteKey: AudioRouteObservation],
-    _ rhs: [AudioRouteKey: AudioRouteObservation]
+    _ lhs: AudioRouteObservation?, _ rhs: AudioRouteObservation
   ) -> Bool {
-    guard lhs.keys == rhs.keys else { return false }
-    return lhs.allSatisfy { key, value in
-      guard let other = rhs[key] else { return false }
-      return value.key == other.key && value.phase == other.phase
-        && value.acceptedRevision == other.acceptedRevision
-        && value.appliedRevision == other.appliedRevision
-        && value.failure == other.failure && value.cleanupFailure == other.cleanupFailure
-    }
+    guard let lhs else { return false }
+    return lhs.key == rhs.key && lhs.phase == rhs.phase
+      && lhs.acceptedRevision == rhs.acceptedRevision
+      && lhs.appliedRevision == rhs.appliedRevision
+      && lhs.failure == rhs.failure && lhs.cleanupFailure == rhs.cleanupFailure
   }
 
   public var lastFailure: AudioRouteFailure? {
@@ -103,13 +134,13 @@ public final class AudioController: AudioCommandHandling {
   }
 
   public var routeFailure: AudioRouteFailure? {
-    routeFailures.keys.sorted().first.flatMap { routeFailures[$0] }
+    routeFailures.keys.min().flatMap { routeFailures[$0] }
   }
 
   /// A failed acquisition awaiting recovery, not an authorization status.
   /// Another app succeeding does not erase this failure; nil does not imply permission.
   public var captureRetryFailure: AudioRouteFailure? {
-    captureRetryFailures.keys.sorted().first.flatMap { captureRetryFailures[$0]?.failure }
+    captureRetryFailures.keys.min().flatMap { captureRetryFailures[$0]?.failure }
   }
 
   public var unavailableAutoEQProfiles: [String: String] {
@@ -165,12 +196,21 @@ public final class AudioController: AudioCommandHandling {
       return
     }
     let previous = applications
+    // An identical observation cannot change state; a cleared failure or a changed approved
+    // routing target still needs the reconciliation that observation notifications provide.
+    if hasApplications, values == previous, applicationObservationFailure == nil,
+      !routingDecisionChanged()
+    {
+      return
+    }
+    let previousByID = applicationsByID
     applications = values
+    applicationsByID = Dictionary(uniqueKeysWithValues: values.map { ($0.identifier, $0) })
     hasApplications = true
     applicationObservationFailure = nil
     volumeState.cleanup(keeping: Set(values.map(\.processID)))
     for value in values {
-      let prior = previous.first { $0.identifier == value.identifier }
+      let prior = previousByID[value.identifier]
       if value.isRunning, prior?.isRunning == false {
         exhaustedBindingPlans[value.identifier] = nil
       }
@@ -179,8 +219,7 @@ public final class AudioController: AudioCommandHandling {
         restore(value)
       }
     }
-    for vanished in previous where !values.contains(where: { $0.identifier == vanished.identifier })
-    {
+    for vanished in previous where applicationsByID[vanished.identifier] == nil {
       stopRoutes(for: vanished.identifier, cancelPending: false)
     }
     reconcileAll()
@@ -204,7 +243,15 @@ public final class AudioController: AudioCommandHandling {
         kind: .unsupported, stage: "outputs", message: "Invalid output observation.")
       return
     }
+    // An identical observation cannot change state; a cleared failure or a changed approved
+    // routing target still needs the reconciliation that observation notifications provide.
+    if hasOutputs, outputs == values, defaultOutputUID == defaultUID,
+      outputObservationFailure == nil, !routingDecisionChanged()
+    {
+      return
+    }
     outputs = values
+    outputsByUID = Dictionary(uniqueKeysWithValues: values.map { ($0.uid, $0) })
     defaultOutputUID = defaultUID
     hasOutputs = true
     outputObservationFailure = nil
@@ -384,27 +431,26 @@ public final class AudioController: AudioCommandHandling {
   }
 
   func app(_ identifier: String) -> AudioApplicationDescriptor? {
-    applications.first { $0.identifier == identifier }
+    applicationsByID[identifier]
   }
   func restore(_ app: AudioApplicationDescriptor) {
-    volumeState.loadSavedVolume(for: app.processID, identifier: app.identifier)
-    volumeState.loadSavedMute(for: app.processID, identifier: app.identifier)
-    volumeState.loadSavedBoost(for: app.processID, identifier: app.identifier)
-    volumeState.loadSavedDeviceSelectionMode(for: app.processID, identifier: app.identifier)
-    volumeState.loadSavedSelectedDeviceUIDs(for: app.processID, identifier: app.identifier)
+    volumeState.restoreSavedState(for: app.processID, identifier: app.identifier)
   }
   func setGain(_ value: Float, identifier: String, unmute: Bool) throws {
     guard !identifier.isEmpty, value.isFinite, (0...1).contains(value) else {
       throw invalidCommand("App gain must be finite and within 0...1.")
     }
-    if let app = app(identifier) {
-      volumeState.setVolume(for: app.processID, to: value, identifier: identifier)
+    let current = app(identifier)
+    if let current {
+      volumeState.setVolume(for: current.processID, to: value, identifier: identifier)
     } else {
       settingsStore.setVolume(for: identifier, to: value)
     }
     if unmute {
-      if let app = app(identifier) {
-        volumeState.setMute(for: app.processID, to: false, identifier: identifier)
+      if let current {
+        if volumeState.getMute(for: current.processID) {
+          volumeState.setMute(for: current.processID, to: false, identifier: identifier)
+        }
       } else {
         settingsStore.setMute(for: identifier, to: false)
       }
@@ -420,10 +466,14 @@ public final class AudioController: AudioCommandHandling {
     changed([identifier])
   }
   func orderedUIDs(_ values: Set<String>) -> [String] {
+    if values.count <= 1 { return Array(values) }
     let priority = settingsStore.devicePriorityOrder
+    var ranks: [String: Int] = [:]
+    ranks.reserveCapacity(priority.count)
+    for (index, uid) in priority.enumerated() where ranks[uid] == nil { ranks[uid] = index }
     return values.sorted {
-      let lhs = priority.firstIndex(of: $0) ?? Int.max
-      let rhs = priority.firstIndex(of: $1) ?? Int.max
+      let lhs = ranks[$0] ?? Int.max
+      let rhs = ranks[$1] ?? Int.max
       return lhs == rhs ? $0 < $1 : lhs < rhs
     }
   }
