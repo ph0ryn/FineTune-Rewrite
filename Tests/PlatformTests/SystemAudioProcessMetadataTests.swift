@@ -4,45 +4,9 @@ import Testing
 
 @testable import FineTunePlatform
 
-@Suite("System audio process icon rasterization and caching")
+@Suite("System audio process icon caching")
 @MainActor
 struct SystemAudioProcessMetadataTests {
-  @Test("Rasterization downscales large icons to 28 pt (56x56 px bitmap) and preserves small ones")
-  func rasterizationDownscalesLargeAndPreservesSmall() throws {
-    let large = makeBitmapImage(pointSize: NSSize(width: 512, height: 512), pixels: (512, 512))
-    let rasterized = SystemAudioProcessMetadata.rasterizedIcon(large)
-    #expect(rasterized !== large)
-    #expect(rasterized.size == NSSize(width: 28, height: 28))
-    let rep = try #require(rasterized.representations.first as? NSBitmapImageRep)
-    #expect(rasterized.representations.count == 1)
-    #expect(rep.pixelsWide == 56)
-    #expect(rep.pixelsHigh == 56)
-
-    let wide = makeBitmapImage(pointSize: NSSize(width: 200, height: 100), pixels: (400, 200))
-    let rasterizedWide = SystemAudioProcessMetadata.rasterizedIcon(wide)
-    #expect(rasterizedWide.size == NSSize(width: 28, height: 14))
-    let wideRep = try #require(rasterizedWide.representations.first as? NSBitmapImageRep)
-    #expect(wideRep.pixelsWide == 56)
-    #expect(wideRep.pixelsHigh == 28)
-
-    let smallPointOversizedBitmap = makeBitmapImage(
-      pointSize: NSSize(width: 24, height: 24), pixels: (512, 512))
-    let downscaledBitmap = SystemAudioProcessMetadata.rasterizedIcon(smallPointOversizedBitmap)
-    #expect(downscaledBitmap !== smallPointOversizedBitmap)
-    #expect(downscaledBitmap.size == NSSize(width: 24, height: 24))
-    let downscaledRep = try #require(downscaledBitmap.representations.first as? NSBitmapImageRep)
-    #expect(downscaledRep.pixelsWide == 48)
-    #expect(downscaledRep.pixelsHigh == 48)
-
-    let small = makeBitmapImage(pointSize: NSSize(width: 16, height: 16), pixels: (32, 32))
-    let preservedSmall = SystemAudioProcessMetadata.rasterizedIcon(small)
-    #expect(preservedSmall === small)
-    #expect(preservedSmall.size == NSSize(width: 16, height: 16))
-
-    let empty = NSImage()
-    #expect(SystemAudioProcessMetadata.rasterizedIcon(empty) === empty)
-  }
-
   @Test("Icons load lazily only for queried PIDs and cache identical NSImage instances")
   func lazyLoadingAndIdenticalCachedInstance() throws {
     @MainActor
@@ -80,10 +44,6 @@ struct SystemAudioProcessMetadataTests {
     let firstIcon = try #require(metadata.applicationIcon(for: 100))
     let secondIcon = try #require(metadata.applicationIcon(for: 100))
     #expect(firstIcon === secondIcon)
-    #expect(firstIcon.size == NSSize(width: 28, height: 28))
-    let rep = try #require(firstIcon.representations.first as? NSBitmapImageRep)
-    #expect(rep.pixelsWide == 56)
-    #expect(rep.pixelsHigh == 56)
 
     // Nil results for live PIDs are also cached; unqueried PID 101 is never loaded.
     #expect(metadata.applicationIcon(for: 102) == nil)

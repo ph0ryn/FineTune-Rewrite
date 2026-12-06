@@ -34,10 +34,6 @@ final class ProcessResponsibilityLookup {
 
 @MainActor
 final class SystemAudioProcessMetadata: AudioProcessMetadataReading {
-  /// Maximum drawn size for active app icons (24 pt in Mixer rows, 28 pt in HUDAppView) at @2x.
-  static let maxIconPointSize: CGFloat = 28
-  static let iconScale: CGFloat = 2
-
   private struct IconCacheKey: Hashable {
     let pid: pid_t
     let bundleID: String?
@@ -83,53 +79,18 @@ final class SystemAudioProcessMetadata: AudioProcessMetadataReading {
 
   func applicationIcon(for pid: pid_t) -> NSImage? {
     guard pid > 0 else { return nil }
+    // Keep the lazy AppKit ISBundleIcon without eager offscreen rasterization; drawing into a
+    // bitmap forces full IconServices decoding in the background even while the popover is closed.
     guard let bundleID = liveBundleIDs[pid] else {
-      return loadApplicationIcon(pid).map { Self.rasterizedIcon($0) }
+      return loadApplicationIcon(pid)
     }
     let key = IconCacheKey(pid: pid, bundleID: bundleID)
     if let cached = iconCache[key] {
       return cached
     }
-    let rasterized = loadApplicationIcon(pid).map { Self.rasterizedIcon($0) }
-    iconCache[key] = rasterized
-    return rasterized
-  }
-
-  static func rasterizedIcon(
-    _ image: NSImage, maxPointSize: CGFloat = maxIconPointSize, scale: CGFloat = iconScale
-  ) -> NSImage {
-    let size = image.size
-    guard size.width > 0, size.height > 0, maxPointSize > 0, scale > 0 else { return image }
-    let maxPixelSize = Int(ceil(maxPointSize * scale))
-    let hasOversizedRep = image.representations.contains {
-      $0.pixelsWide > maxPixelSize || $0.pixelsHigh > maxPixelSize
-    }
-    if size.width <= maxPointSize && size.height <= maxPointSize && !hasOversizedRep {
-      return image
-    }
-    let ratio = min(1, maxPointSize / max(size.width, size.height))
-    let pixelWidth = min(maxPixelSize, max(1, Int((size.width * ratio * scale).rounded())))
-    let pixelHeight = min(maxPixelSize, max(1, Int((size.height * ratio * scale).rounded())))
-    let targetSize = NSSize(
-      width: CGFloat(pixelWidth) / scale, height: CGFloat(pixelHeight) / scale)
-    guard
-      let rep = NSBitmapImageRep(
-        bitmapDataPlanes: nil, pixelsWide: pixelWidth, pixelsHigh: pixelHeight,
-        bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-        colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)
-    else { return image }
-    rep.size = targetSize
-    NSGraphicsContext.saveGraphicsState()
-    defer { NSGraphicsContext.restoreGraphicsState() }
-    guard let context = NSGraphicsContext(bitmapImageRep: rep) else { return image }
-    NSGraphicsContext.current = context
-    context.imageInterpolation = .high
-    image.draw(
-      in: NSRect(origin: .zero, size: targetSize), from: .zero, operation: .copy, fraction: 1)
-    let rasterized = NSImage(size: targetSize)
-    rasterized.addRepresentation(rep)
-    rasterized.isTemplate = image.isTemplate
-    return rasterized
+    let icon = loadApplicationIcon(pid)
+    iconCache[key] = icon
+    return icon
   }
 
   private static func workspaceRunningApplications() -> [ProcessApplicationMetadata] {
