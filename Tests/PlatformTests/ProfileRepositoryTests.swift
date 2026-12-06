@@ -665,6 +665,37 @@ struct ProfileRepositoryTests {
     #expect(after.entries == before.entries)
   }
 
+  @Test("releaseCatalog() drops catalog metadata but keeps loaded values, imports, and diagnostics")
+  func releaseCatalogPreservesLiveState() async throws {
+    let files = files()
+    files.fetched[entry.id] = text
+    let cache = AutoEQProfileCache()
+    let repo = repository(cache: cache, files: files)
+    try await repo.loadCatalog()
+    let fetched = try await repo.resolveProfile(for: entry.id)
+    let imported = try repo.importProfile(
+      from: URL(fileURLWithPath: "/explicitly-selected-unit-input.txt"), name: "Imported Unit")
+    _ = repo.search(query: "Unit")
+    #expect(repo.hasCachedSearchIndex)
+
+    repo.releaseCatalog()
+    #expect(repo.catalog.isEmpty)
+    #expect(!repo.hasCachedSearchIndex)
+    #expect(repo.catalogState == .idle)
+    #expect(cache.profile(for: entry.id) == fetched)
+    #expect(repo.profile(for: entry.id) == fetched)
+    #expect(repo.profile(for: imported.id) == imported)
+    #expect(repo.catalogEntry(for: imported.id) != nil)
+    #expect(repo.parseDiagnostics[entry.id] != nil)
+
+    // The released catalog reloads from the same disk cache, without a request.
+    try await repo.loadCatalog()
+    #expect(repo.catalogState == .ready)
+    #expect(repo.catalog == [entry])
+    #expect(repo.profile(for: entry.id) == fetched)
+    #expect(repo.catalogEntry(for: imported.id) != nil)
+  }
+
   @Test("measuredBy interning preserves exact AutoEQCatalogEntry equality")
   func measuredByInterningPreservesEquality() async throws {
     let longSourceA = String("Reference Audio Analyzer")

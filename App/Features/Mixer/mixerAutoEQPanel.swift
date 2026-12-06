@@ -150,7 +150,10 @@ struct MixerAutoEQPanel: View {
     }
     .padding(DesignTokens.Spacing.lg)
     .frame(width: 380)
-    .onAppear { searchFocused = true }
+    .onAppear {
+      searchFocused = true
+      interface.ensureCatalogLoaded()
+    }
     .onChange(of: query) { _, _ in highlightedID = nil }
     .onChange(of: favoritesOnly) { _, _ in highlightedID = nil }
     .onKeyPress(.downArrow) {

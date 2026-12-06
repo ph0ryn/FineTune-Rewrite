@@ -209,6 +209,18 @@ public final class AutoEQProfileRepository {
     cachedSearchIndex = nil
   }
 
+  /// Drops the fetchable catalog while keeping every resolved value: live DSP reads only the cache,
+  /// imported entries stay addressable, and diagnostics stay historical. A later read reloads from
+  /// disk; incrementing the generation keeps an in-flight load from repopulating after the release.
+  public func releaseCatalog() {
+    catalogGeneration += 1
+    catalog = []
+    catalogByID = [:]
+    cachedSearchIndex = nil
+    diskCatalog = .unread
+    status = .idle
+  }
+
   public func search(
     query: String, limit: Int = 50, eligibleIDs: Set<String>? = nil
   ) -> AutoEQSearchResult {

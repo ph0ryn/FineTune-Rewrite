@@ -53,7 +53,6 @@ final class AutoEQAutomation {
     isRunning = true
     isStopped = false
     lifecycleGeneration += 1
-    let generation = lifecycleGeneration
     startupError = nil
     let ids = Set(
       connectedDeviceUIDs().compactMap { preferences.getAutoEQSelection(for: $0)?.profileID })
@@ -64,7 +63,23 @@ final class AutoEQAutomation {
       lastError = error
       startupError = "Saved profile data could not be loaded. \(Self.message(for: error))"
     }
+    // Restoring the selected local profiles above may have read the cached catalog; it stays
+    // resident only when a wish is still unresolved.
+    guard hasUnresolvedSelection() else {
+      repository.releaseCatalog()
+      return nil
+    }
+    return ensureCatalogLoaded()
+  }
+
+  /// The catalog is acquisition metadata for browsing and for unresolved wishes. Every other
+  /// consumer reads the injected profile cache, so the catalog is loaded only when it is needed.
+  @discardableResult
+  func ensureCatalogLoaded() -> Task<Void, Never>? {
+    guard isRunning, !isStopped, repository.catalogState != .ready else { return nil }
+    if let catalogTask { return catalogTask }
     let repository = repository
+    let generation = lifecycleGeneration
     let task = Task { @MainActor [weak self, repository] in
       do {
         try Task.checkCancellation()
@@ -78,10 +93,21 @@ final class AutoEQAutomation {
       guard !Task.isCancelled, let self, !self.isStopped,
         self.lifecycleGeneration == generation
       else { return }
+      // A finished load must not keep this slot occupied for a later on-demand request.
+      self.catalogTask = nil
       self.devicesDidChange()
     }
     catalogTask = task
     return task
+  }
+
+  /// The popover and startup are the only catalog consumers: once nothing is resolving, the
+  /// six-thousand-entry metadata index is not worth keeping resident.
+  func releaseCatalogWhenIdle() {
+    guard resolutionTasks.isEmpty else { return }
+    catalogTask?.cancel()
+    catalogTask = nil
+    repository.releaseCatalog()
   }
 
   /// Service teardown, not the user's Stop Capture command.
@@ -95,7 +121,7 @@ final class AutoEQAutomation {
     resolutionTasks = [:]
     requestTokens = [:]
     pendingProfiles = [:]
-    repository.releaseSearchIndex()
+    repository.releaseCatalog()
   }
 
   func releaseSearchIndex() {
@@ -112,6 +138,11 @@ final class AutoEQAutomation {
         continue
       }
       guard repository.profile(for: selection.profileID) == nil else { continue }
+      // An idle catalog was released, not emptied: its absence is not evidence about the wish.
+      if repository.catalogState == .idle {
+        _ = ensureCatalogLoaded()
+        continue
+      }
       // A failed/not-yet-loaded catalog is not evidence that an unknown saved identity is invalid.
       if repository.catalogState != .ready
         && repository.catalogEntry(for: selection.profileID) == nil
@@ -240,7 +271,17 @@ final class AutoEQAutomation {
       importProfile: { _ = self.importProfile(forDeviceUID: $0, from: $1, name: $2) },
       select: { _ = self.select($1, forDeviceUID: $0) },
       setFavorite: { self.setFavorite(id: $0, favorite: $1) },
-      setPreampEnabled: { self.setPreampEnabled($0) })
+      setPreampEnabled: { self.setPreampEnabled($0) },
+      ensureCatalogLoaded: { _ = self.ensureCatalogLoaded() })
+  }
+
+  /// Only an enabled wish whose profile value is still missing needs catalog metadata.
+  private func hasUnresolvedSelection() -> Bool {
+    connectedDeviceUIDs().contains { uid in
+      guard let selection = preferences.getAutoEQSelection(for: uid), selection.isEnabled
+      else { return false }
+      return repository.profile(for: selection.profileID) == nil
+    }
   }
 
   private func beginResolution(profileID: String, deviceUID uid: String) -> Task<Void, Never> {

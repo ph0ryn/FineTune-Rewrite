@@ -401,10 +401,11 @@ struct AutoEQAutomationTests {
   func catalogFailureIsObservable() async throws {
     let fixture = try await fixture(prepareCatalog: false)
     defer { fixture.cleanUp() }
-    let task = fixture.automation.start()
+    _ = fixture.automation.start()
+    let task = try #require(fixture.automation.ensureCatalogLoaded())
     try await fixture.http.waitForRequest()
     await fixture.http.respond(ProfileHTTPResponse(data: Data(), statusCode: 503))
-    await task?.value
+    await task.value
     guard case .failed(let message) = fixture.automation.presentation(for: "origin").catalogState
     else {
       Issue.record("Expected an explicit failed catalog presentation")
@@ -420,24 +421,89 @@ struct AutoEQAutomationTests {
   func canceledCatalogCannotOverwriteRestartedReady(oldStatus: Int) async throws {
     let fixture = try await fixture(prepareCatalog: false)
     defer { fixture.cleanUp() }
-    let first = fixture.automation.start()
+    _ = fixture.automation.start()
+    let first = try #require(fixture.automation.ensureCatalogLoaded())
     try await fixture.http.waitForRequest()
     fixture.automation.stop()
-    let restarted = fixture.automation.start()
+    _ = fixture.automation.start()
+    let restarted = try #require(fixture.automation.ensureCatalogLoaded())
     try await fixture.http.waitForRequest(count: 2)
     let freshIndex = "- [Newest B](./oratory1990/over-ear/Newest%20B) by oratory1990"
     await fixture.http.respond(
       ProfileHTTPResponse(data: Data(freshIndex.utf8), statusCode: 200), at: 1)
-    await restarted?.value
+    await restarted.value
     #expect(fixture.repository.catalogState == .ready)
     let oldIndex = "- [Old A](./oratory1990/over-ear/Old%20A) by oratory1990"
     await fixture.http.respond(
       ProfileHTTPResponse(data: Data(oldIndex.utf8), statusCode: oldStatus))
-    await first?.value
+    await first.value
     #expect(fixture.repository.catalog.map(\.id) == ["newest-b"])
     #expect(fixture.repository.catalogState == .ready)
     #expect(fixture.repository.catalogError == nil)
     #expect(fixture.automation.presentation(for: "origin").catalogState == .ready)
+  }
+
+  @Test("Startup without an unresolved selection releases the catalog instead of loading it")
+  func startWithoutUnresolvedSelectionKeepsCatalogReleased() async throws {
+    let fixture = try await fixture()
+    defer { fixture.cleanUp() }
+    // A disabled wish still restores local profiles, so the cached catalog is read and then dropped.
+    fixture.preferences.selections["origin"] = AutoEQSelection(profileID: "A", isEnabled: false)
+
+    let task = fixture.automation.start()
+    #expect(task == nil)
+    #expect(fixture.repository.catalog.isEmpty)
+    #expect(fixture.repository.catalogState == .idle)
+    #expect(await fixture.http.requestedURLs.isEmpty)
+  }
+
+  @Test("Startup loads the catalog when an enabled selection is still unresolved")
+  func startLoadsCatalogForUnresolvedSelection() async throws {
+    let fixture = try await fixture(prepareCatalog: false)
+    defer { fixture.cleanUp() }
+    fixture.preferences.selections["origin"] = AutoEQSelection(
+      profileID: "profile-a", isEnabled: true)
+
+    let task = try #require(fixture.automation.start())
+    try await fixture.http.waitForRequest()
+    #expect(fixture.repository.catalogState == .loading)
+    let index = "- [Profile A](./source/Profile%20A) by source"
+    await fixture.http.respond(ProfileHTTPResponse(data: Data(index.utf8), statusCode: 200))
+    await task.value
+    #expect(fixture.repository.catalog.map(\.id) == ["profile-a"])
+    #expect(fixture.repository.catalogState == .ready)
+    // The catalog load re-evaluates devices, so the newly answerable wish starts resolving.
+    #expect(fixture.automation.presentation(for: "origin").isResolving)
+  }
+
+  @Test("Releasing while idle keeps loaded profiles and imports and reloads cleanly")
+  func releaseCatalogWhenIdlePreservesLiveState() async throws {
+    let selected = profile("A")
+    let fixture = try await fixture(cachedProfiles: [selected])
+    defer { fixture.cleanUp() }
+    let input = fixture.directory.appendingPathComponent("release-unit-input.txt")
+    try text.write(to: input, atomically: true, encoding: .utf8)
+    let imported = try fixture.automation.importProfile(
+      forDeviceUID: "origin", from: input, name: "Imported"
+    ).get()
+    #expect(fixture.automation.search(query: "Profile", favoritesOnly: false).totalCount == 2)
+    #expect(fixture.repository.hasCachedSearchIndex)
+
+    fixture.automation.releaseCatalogWhenIdle()
+    #expect(fixture.repository.catalog.isEmpty)
+    #expect(!fixture.repository.hasCachedSearchIndex)
+    #expect(fixture.repository.catalogState == .idle)
+    #expect(fixture.repository.profile(for: selected.id) == selected)
+    #expect(fixture.repository.profile(for: imported.id) == imported)
+    #expect(fixture.repository.catalogEntry(for: imported.id) != nil)
+
+    _ = fixture.automation.start()
+    let reload = try #require(fixture.automation.ensureCatalogLoaded())
+    await reload.value
+    #expect(fixture.repository.catalog.map(\.id) == ["A", "B"])
+    #expect(fixture.repository.catalogState == .ready)
+    #expect(fixture.repository.profile(for: selected.id) == selected)
+    #expect(await fixture.http.requestedURLs.isEmpty)
   }
 
   @Test("presentation(for:) resolves catalog metadata without building the search index")

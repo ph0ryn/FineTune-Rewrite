@@ -42,6 +42,8 @@ struct MixerProfileInterface {
   let select: (String, AutoEQSelection?) -> Void
   let setFavorite: (String, Bool) -> Void
   let setPreampEnabled: (Bool) -> Void
+  /// On-demand catalog acquisition for the browsing surface; composing fixtures stay inert.
+  var ensureCatalogLoaded: @MainActor () -> Void = {}
 }
 
 @MainActor
