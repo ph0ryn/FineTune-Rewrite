@@ -2,9 +2,23 @@ import Dispatch
 import Foundation
 import NativeAudio
 
+/// A route's whole native boundary: one owned pointer plus the lane that serializes every native
+/// call. Tests substitute an inert owner so route state machines never reach Core Audio.
+protocol NativeRouteOwning: AnyObject, Sendable {
+  var pointer: NativeRoutePointer { get }
+  func cancel()
+  @MainActor
+  func perform(
+    _ body: @escaping @Sendable (OpaquePointer) -> NativeRouteResult
+  ) async -> NativeRouteResult
+  func fetchSnapshot(
+    retire: Bool, diagnostics: Bool, completion: @escaping @Sendable (NativeRouteResult) -> Void
+  )
+}
+
 /// Immutable pointer ownership is shareable; all blocking operations still use this route's lane.
 /// Release happens only after the final Swift borrower disappears and native retirement succeeds.
-final class NativeRouteOwner: @unchecked Sendable {
+final class NativeRouteOwner: NativeRouteOwning, @unchecked Sendable {
   let pointer: NativeRoutePointer
   let lane: DispatchQueue
   let reportCleanup: @Sendable (FTNativeError) -> Void
@@ -27,9 +41,9 @@ final class NativeRouteOwner: @unchecked Sendable {
   }
 
   @MainActor
-  func perform<Result: Sendable>(
-    _ body: @escaping @Sendable (OpaquePointer) -> Result
-  ) async -> Result {
+  func perform(
+    _ body: @escaping @Sendable (OpaquePointer) -> NativeRouteResult
+  ) async -> NativeRouteResult {
     await withCheckedContinuation { continuation in
       lane.async { [self] in continuation.resume(returning: body(pointer.value)) }
     }

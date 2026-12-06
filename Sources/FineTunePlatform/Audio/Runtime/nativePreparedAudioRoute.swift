@@ -14,7 +14,7 @@ final class NativePreparedAudioRoute: PreparedAudioRoute {
   var onObservation: (@MainActor (AudioRouteObservation) -> Void)?
   /// Set by the owning runtime so a cadence transition can reschedule the shared timer.
   var onPollingCadenceChange: (@MainActor () -> Void)?
-  private let owner: NativeRouteOwner
+  private let owner: any NativeRouteOwning
   private let readMeterObservationActive: @MainActor () -> Bool
   private var pollInFlight = false
   private var cancelled = false
@@ -42,7 +42,7 @@ final class NativePreparedAudioRoute: PreparedAudioRoute {
   private var didTraceFailure = false
 
   init(
-    key: AudioRouteKey, owner: NativeRouteOwner, initialRevision: UInt64,
+    key: AudioRouteKey, owner: any NativeRouteOwning, initialRevision: UInt64,
     readMeterObservationActive: @escaping @MainActor () -> Bool = { true }
   ) {
     self.key = key
@@ -171,12 +171,24 @@ final class NativePreparedAudioRoute: PreparedAudioRoute {
 
   /// Current polling need, derived from state so the runtime can coalesce all routes on one timer.
   var pollingCadence: PollingCadence {
+    switch stateCadence {
+    case .stopped: return .stopped
+    case .fast: return .fast
+    case .idle: return readMeterObservationActive() ? .fast : .idle
+    }
+  }
+
+  /// This route's own cadence without the shared meter-observation term. The runtime reads
+  /// `pollingCadence` live on every visibility flip, while cadence publication compares this value:
+  /// a settled route must still notify when it becomes unsettled after a flip to hidden, otherwise
+  /// the stale published cadence hides the change and the timer stays on the idle interval.
+  private var stateCadence: PollingCadence {
     if retired { return .stopped }
     if cancelled && !retiring { return .stopped }
     let settled =
       !retiring && lastObservation?.phase == .firstApplied
       && lastObservation?.failure == nil && lastObservation?.cleanupFailure == nil
-    return (!settled || readMeterObservationActive()) ? .fast : .idle
+    return settled ? .idle : .fast
   }
 
   /// Called synchronously from the runtime's single main-queue timer; no per-tick actor hop.
@@ -211,7 +223,7 @@ final class NativePreparedAudioRoute: PreparedAudioRoute {
   }
 
   private func publishCadenceIfNeeded() {
-    let cadence = pollingCadence
+    let cadence = stateCadence
     guard cadence != lastPublishedCadence else { return }
     lastPublishedCadence = cadence
     onPollingCadenceChange?()
@@ -233,6 +245,10 @@ final class NativePreparedAudioRoute: PreparedAudioRoute {
         sequence: sequence)
       return .pending
     }
+    // A terminal failure is retained by Control for an explicit retry; automatic HAL retirement
+    // retries stop here. Clearing `retiring` stops this route's polling and, through the cadence
+    // publication below, lets the shared timer settle instead of repeating retirement every 20ms.
+    retiring = false
     let failure = nativeRouteFailure(result.failure)
     emit(
       nativeRetirementObservation(key: key, result: result),

@@ -1,6 +1,7 @@
 #include "../../Tests/NativeRuntimeTests/NativeTestReport.hpp"
 #include "AudioDSP/AudioDSP.hpp"
 #include "AudioDSP/Dynamics.hpp"
+#include "AudioDSP/Pipeline.hpp"
 #include "DSPTestUnits.hpp"
 #include "NativeAudioBiquad.h"
 
@@ -350,6 +351,41 @@ void dynamicsNumericalBoundaries() {
            "shared loudness gain preserves a short stereo sound from its first sample");
     expect(allocationCount == 0, "loudness processing does not allocate");
 }
+void routePipelineZeroRamp() {
+    constexpr std::uint32_t frames = 8;
+    std::array<float, frames * 2> input{};
+    std::array<float, frames * 2> output{};
+    input.fill(1.0F);
+    output.fill(42.0F);
+    const InputBuffer source{input.data(), frames, 2};
+    const OutputBuffer destination{output.data(), frames, 2};
+
+    RouteParameters parameters;
+    parameters.targetGain = 5.0e-8F;
+    parameters.rampCoefficient = 0.0F;
+    RoutePipeline held(0.0F);
+    expect(held.mapAndGain(source, destination, parameters) == Status::ok,
+           "zero-ramp route accepts a full block");
+    expect(std::all_of(output.begin(), output.end(), [](float sample) { return sample == 0.0F; }),
+           "zero ramp coefficient holds the initial gain instead of snapping to the target");
+    expect(held.currentGain() == 0.0F,
+           "zero ramp coefficient leaves the current gain at its initial value");
+
+    held.mapAndGain(source, destination, parameters);
+    expect(std::all_of(output.begin(), output.end(), [](float sample) { return sample == 0.0F; }),
+           "a repeated zero-ramp block stays at the held gain");
+    expect(held.currentGain() == 0.0F, "repeated zero-ramp processing never advances the gain");
+
+    // A positive coefficient still terminates the exponential tail at the target.
+    RoutePipeline snapping(0.0F);
+    parameters.rampCoefficient = 1.0F;
+    output.fill(42.0F);
+    expect(snapping.mapAndGain(source, destination, parameters) == Status::ok,
+           "positive-ramp route accepts the same block");
+    expect(snapping.currentGain() == parameters.targetGain,
+           "a positive ramp reaching the target ends the tail by snapping to it");
+    expect(output[0] == parameters.targetGain, "the snapped target gain reaches the output");
+}
 } // namespace
 
 int main(int argc, char **argv) {
@@ -377,6 +413,7 @@ int main(int argc, char **argv) {
          copiedConfigurationOwnsFreshHistory},
         {"Tools/DSPTests/main.cpp::planarChannelsAndInvalidViews", planarChannelsAndInvalidViews},
         {"Tools/DSPTests/main.cpp::dynamicsNumericalBoundaries", dynamicsNumericalBoundaries},
+        {"Tools/DSPTests/main.cpp::routePipelineZeroRamp", routePipelineZeroRamp},
     };
     std::vector<finetune::test::NativeTestResult> results;
     results.reserve(std::size(independent) + compatibility.size());

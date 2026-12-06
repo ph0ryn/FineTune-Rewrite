@@ -87,10 +87,16 @@ Status RoutePipeline::mapAndGain(InputBuffer input, OutputBuffer output,
     const auto left = std::min(p.preferredLeft, output.channels - 1);
     const auto right = std::min(p.preferredRight, output.channels - 1);
     const auto written = static_cast<std::size_t>(frames) * output.channels;
+    // A zero coefficient is already steady state: the ramp recurrence keeps `currentGain_` where it
+    // is, so the target is never reached and must not be snapped to. A positive coefficient ends
+    // the exponential tail by snapping once it is within one ulp-scale distance of the target.
+    const bool gainHeldByZeroRamp = p.rampCoefficient == 0.0F;
     if (input.channels == output.channels &&
-        std::abs(p.targetGain - currentGain_) < steadyGainEpsilon) {
+        (gainHeldByZeroRamp || std::abs(p.targetGain - currentGain_) < steadyGainEpsilon)) {
         // Steady-state fast path: one constant gain for the whole block, vectorized.
-        currentGain_ = p.targetGain;
+        if (!gainHeldByZeroRamp) {
+            currentGain_ = p.targetGain;
+        }
         const float gain = currentGain_ * p.crossfade * p.outputGate;
         if (gain == 1.0F) {
             if (input.data != output.data) {

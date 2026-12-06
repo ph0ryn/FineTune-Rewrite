@@ -372,4 +372,102 @@ struct PersistenceTests {
     let saved = try JSONDecoder().decode(SavedSettings.self, from: data)
     #expect(saved == SavedSettings())
   }
+
+  @Test("A stale debounced completion cannot resurrect an error after a newer flush succeeds")
+  func staleFailureAfterFlushIsIgnored() async throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let file = directory.appendingPathComponent("settings.json")
+    let clock = ManualTestClock()
+    let recorder = DebounceRequestRecorder()
+    let manager = debouncedManager(directory: directory, clock: clock, recorder: recorder)
+    var pendingSaveForCleanup: Task<Void, Never>?
+    try await withFailureCleanup(
+      operation: {
+        // A directory at the file path fails the debounced atomic write without a load-time backup.
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: true)
+        manager.setVolume(for: "app", to: 0.1)
+        let staleGeneration = manager.saveGeneration
+        let pendingSave = try #require(manager.saveTask)
+        pendingSaveForCleanup = pendingSave
+        try await clock.waitForSleepCount(1)
+        await clock.advance(by: .milliseconds(500))
+        try await withMainActorTimeout(
+          waitedFor: "the failing debounced settings write",
+          onTimeout: { await clock.cancelAllSleeps() },
+          operation: { await pendingSave.value })
+        // The debounced write itself reported its failure through the generation it was given.
+        let staleError = try #require(manager.lastSaveError)
+
+        // A newer explicit flush reports its own outcome for the whole manager.
+        try FileManager.default.removeItem(at: file)
+        manager.flushSync()
+        #expect(manager.lastSaveError == nil)
+
+        // The older completion returns to the MainActor after the flush and must be discarded.
+        manager.applySaveOutcome(staleError, generation: staleGeneration)
+        #expect(manager.lastSaveError == nil)
+      },
+      cleanup: {
+        await cleanUpDebouncedSave(
+          manager: manager, clock: clock,
+          additionalTasks: [pendingSaveForCleanup].compactMap { $0 })
+      })
+  }
+
+  @Test("A stale debounced success cannot mask a newer flush failure")
+  func staleSuccessAfterFlushFailureIsIgnored() async throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let file = directory.appendingPathComponent("settings.json")
+    let clock = ManualTestClock()
+    let recorder = DebounceRequestRecorder()
+    let manager = debouncedManager(directory: directory, clock: clock, recorder: recorder)
+    var pendingSaveForCleanup: Task<Void, Never>?
+    try await withFailureCleanup(
+      operation: {
+        manager.setVolume(for: "app", to: 0.1)
+        let staleGeneration = manager.saveGeneration
+        let pendingSave = try #require(manager.saveTask)
+        pendingSaveForCleanup = pendingSave
+        try await clock.waitForSleepCount(1)
+        await clock.advance(by: .milliseconds(500))
+        try await withMainActorTimeout(
+          waitedFor: "the successful debounced settings write",
+          onTimeout: { await clock.cancelAllSleeps() },
+          operation: { await pendingSave.value })
+        #expect(manager.lastSaveError == nil)
+
+        try FileManager.default.removeItem(at: file)
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: true)
+        manager.flushSync()
+        let flushError = try #require(manager.lastSaveError)
+
+        manager.applySaveOutcome(nil, generation: staleGeneration)
+        #expect(manager.lastSaveError == flushError)
+      },
+      cleanup: {
+        await cleanUpDebouncedSave(
+          manager: manager, clock: clock,
+          additionalTasks: [pendingSaveForCleanup].compactMap { $0 })
+      })
+  }
+
+  @Test("A parent directory removed after the first write is recreated for the next write")
+  func removedParentDirectoryIsRecreated() throws {
+    let parent = try temporaryDirectory()
+    let directory = parent.appendingPathComponent("settings", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: parent) }
+    let manager = SettingsManager(directory: directory, launchAtLoginService: LoginSpy())
+    manager.setVolume(for: "app", to: 0.25)
+    manager.flushSync()
+    #expect(manager.lastSaveError == nil)
+
+    try FileManager.default.removeItem(at: directory)
+    manager.setVolume(for: "app", to: 0.5)
+    manager.flushSync()
+    #expect(manager.lastSaveError == nil)
+    let loaded = SettingsManager(directory: directory, launchAtLoginService: LoginSpy())
+    #expect(loaded.getVolume(for: "app") == 0.5)
+  }
 }

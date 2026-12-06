@@ -86,7 +86,7 @@ public final class AudioController: AudioCommandHandling {
     let prior = routeObservationStorage[key]
     guard prior != observation else { return }
     routeObservationStorage[key] = observation
-    project(observation, previous: prior)
+    if project(observation, previous: prior) { routeDiagnosticRevision &+= 1 }
   }
 
   /// Wholesale replacement supports projections and tests; production routes mutate one key.
@@ -101,21 +101,21 @@ public final class AudioController: AudioCommandHandling {
       diagnosticsChanged = true
     }
     for (key, observation) in values where previous[key] != observation {
-      project(observation, previous: previous[key])
-      if !Self.sameRouteDiagnostics(previous[key], observation) { diagnosticsChanged = true }
+      diagnosticsChanged = project(observation, previous: previous[key]) || diagnosticsChanged
     }
     if diagnosticsChanged { routeDiagnosticRevision &+= 1 }
   }
 
+  /// Projects one observation and reports whether its lifecycle diagnostics changed. The caller
+  /// owns the revision bump, so a wholesale assignment invalidates observers once, not once per key.
+  @discardableResult
   private func project(
     _ observation: AudioRouteObservation, previous: AudioRouteObservation?
-  ) {
+  ) -> Bool {
     if routePeakLevels[observation.key] != observation.peakLevel {
       routePeakLevels[observation.key] = observation.peakLevel
     }
-    if !Self.sameRouteDiagnostics(previous, observation) {
-      routeDiagnosticRevision &+= 1
-    }
+    return !Self.sameRouteDiagnostics(previous, observation)
   }
 
   private static func sameRouteDiagnostics(

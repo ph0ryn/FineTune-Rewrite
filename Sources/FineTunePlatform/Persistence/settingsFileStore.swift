@@ -27,10 +27,38 @@ struct SettingsFileStore: Sendable {
     let data = try encoder.value.encode(settings)
     let directory = url.deletingLastPathComponent()
     if !directoryCreation.created {
-      try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-      directoryCreation.created = true
+      try createDirectory(directory)
     }
-    try data.write(to: url, options: .atomic)
+    do {
+      try data.write(to: url, options: .atomic)
+    } catch {
+      // The parent can disappear after the first successful write (temporary-directory cleanup, a
+      // removed volume). Recreate it and retry once; every other failure is reported unchanged.
+      guard Self.isMissingParent(error, directory: directory) else { throw error }
+      directoryCreation.created = false
+      try createDirectory(directory)
+      try data.write(to: url, options: .atomic)
+    }
+  }
+
+  private func createDirectory(_ directory: URL) throws {
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    directoryCreation.created = true
+  }
+
+  /// Only `ENOENT` while writing means a path component (the parent) vanished: Foundation reports it
+  /// as `NSCocoaErrorDomain`/`NSFileNoSuchFileError` or as the underlying POSIX error. A parent that
+  /// is already gone is the same condition reported by another code, so it is accepted too.
+  private static func isMissingParent(_ error: any Error, directory: URL) -> Bool {
+    let failure = error as NSError
+    if failure.domain == NSCocoaErrorDomain, failure.code == NSFileNoSuchFileError { return true }
+    if failure.domain == NSPOSIXErrorDomain, failure.code == ENOENT { return true }
+    if let underlying = failure.userInfo[NSUnderlyingErrorKey] as? NSError,
+      underlying.domain == NSPOSIXErrorDomain, underlying.code == ENOENT
+    {
+      return true
+    }
+    return !FileManager.default.fileExists(atPath: directory.path)
   }
 }
 

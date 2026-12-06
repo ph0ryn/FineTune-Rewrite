@@ -24,6 +24,10 @@ public final class SettingsManager {
   /// Internal test seam: the scheduled debounced write, readable but not replaceable outside this
   /// type so a test can await that exact task's completion instead of polling the file.
   @ObservationIgnored private(set) var saveTask: Task<Void, Never>?
+  /// Monotonic write sequence. A completed write hops back to this actor from the serial I/O queue,
+  /// so its completion can land after a newer `flushSync()` already reported a result. Only the
+  /// latest scheduled write owns `lastSaveError`.
+  @ObservationIgnored private(set) var saveGeneration: UInt64 = 0
   @ObservationIgnored private var writeBlockedAfterLoadFailure = false
 
   public private(set) var lastLoadError: String?
@@ -88,10 +92,14 @@ public final class SettingsManager {
   public func flushSync() {
     saveTask?.cancel()
     saveTask = nil
+    saveGeneration &+= 1
+    let generation = saveGeneration
     let snapshot = settings
     let blocked = writeBlockedAfterLoadFailure
     let store = fileStore
-    lastSaveError = ioQueue.sync { Self.persist(snapshot, store: store, blocked: blocked) }
+    applySaveOutcome(
+      ioQueue.sync { Self.persist(snapshot, store: store, blocked: blocked) },
+      generation: generation)
   }
 
   private func change(_ update: (inout Settings) -> Void) {
@@ -100,6 +108,8 @@ public final class SettingsManager {
     // Repeated identical writes (slider settling, reconcile re-publication) must not reach disk.
     guard settings != previous else { return }
     saveTask?.cancel()
+    saveGeneration &+= 1
+    let generation = saveGeneration
     let debounceSleep = debounceSleep
     saveTask = Task { @MainActor [weak self] in
       do {
@@ -109,12 +119,12 @@ public final class SettingsManager {
         return
       }
       guard !Task.isCancelled else { return }
-      await self?.writeAfterDebounce()
+      await self?.writeAfterDebounce(generation: generation)
     }
   }
 
   /// Waits for the background write so awaiting `saveTask` observes the settled `lastSaveError`.
-  private func writeAfterDebounce() async {
+  private func writeAfterDebounce(generation: UInt64) async {
     let snapshot = settings
     let blocked = writeBlockedAfterLoadFailure
     let store = fileStore
@@ -123,6 +133,15 @@ public final class SettingsManager {
         continuation.resume(returning: Self.persist(snapshot, store: store, blocked: blocked))
       }
     }
+    applySaveOutcome(error, generation: generation)
+  }
+
+  /// Applies one completed write unless a newer write superseded it. `flushSync()` bumps the
+  /// generation before it joins the queue, so an older debounced completion that returns to this
+  /// actor afterwards can neither resurrect a stale error nor mask a newer flush failure. Internal
+  /// so a regression test can order a stale completion after a newer `flushSync()`.
+  func applySaveOutcome(_ error: String?, generation: UInt64) {
+    guard generation == saveGeneration else { return }
     lastSaveError = error
   }
 
