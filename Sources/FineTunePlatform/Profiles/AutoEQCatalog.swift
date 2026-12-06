@@ -88,32 +88,20 @@ private struct EditDistanceScratch {
 public struct AutoEQSearchIndex {
   private let entries: [AutoEQCatalogEntry]
   /// Per-entry name forms and their lengths are computed once, never per keystroke.
+  /// Words are packed into flat storage so thousands of entries do not allocate per-entry arrays.
   private let normalizedNames: [String]
   private let loweredNames: [String]
-  private let loweredLengths: [Int]
-  private let normalizedLengths: [Int]
-  private let loweredWords: [[String]]
-  private let wordCounts: [[Int]]
+  private let loweredLengths: [UInt16]
+  private let normalizedLengths: [UInt16]
+  private let flatWords: [String]
+  private let flatWordCounts: [UInt16]
+  private let wordOffsets: [Int32]
 
   public init(entries: [AutoEQCatalogEntry]) {
     self.init(
-      sortedEntries: entries.sorted {
+      nameSortedEntries: entries.sorted {
         $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
       })
-  }
-
-  /// Already name-sorted input skips the localized comparison sort entirely.
-  private init(sortedEntries: [AutoEQCatalogEntry]) {
-    entries = sortedEntries
-    let lowered = sortedEntries.map { $0.name.lowercased() }
-    let normalized = sortedEntries.map { AutoEQSearchIndex.normalize($0.name) }
-    let words = lowered.map { AutoEQSearchIndex.words(in: $0) }
-    loweredNames = lowered
-    loweredLengths = lowered.map(\.count)
-    normalizedNames = normalized
-    normalizedLengths = normalized.map(\.count)
-    loweredWords = words
-    wordCounts = words.map { $0.map(\.count) }
   }
 
   /// The persisted catalog is name-sorted, so only the small imported set is merged by name.
@@ -151,13 +139,38 @@ public struct AutoEQSearchIndex {
   }
 
   init(nameSortedEntries: [AutoEQCatalogEntry]) {
-    let lowered = nameSortedEntries.map { $0.name.lowercased() }
-    let normalized = nameSortedEntries.map { AutoEQSearchIndex.normalize($0.name) }
-    let words = lowered.map { AutoEQSearchIndex.words(in: $0) }
+    var normalized: [String] = []
+    var lowered: [String] = []
+    var loweredLengths: [UInt16] = []
+    var normalizedLengths: [UInt16] = []
+    var flatWords: [String] = []
+    var flatWordCounts: [UInt16] = []
+    var wordOffsets: [Int32] = []
+    normalized.reserveCapacity(nameSortedEntries.count)
+    lowered.reserveCapacity(nameSortedEntries.count)
+    loweredLengths.reserveCapacity(nameSortedEntries.count)
+    normalizedLengths.reserveCapacity(nameSortedEntries.count)
+    flatWords.reserveCapacity(nameSortedEntries.count * 3)
+    flatWordCounts.reserveCapacity(nameSortedEntries.count * 3)
+    wordOffsets.reserveCapacity(nameSortedEntries.count + 1)
+    wordOffsets.append(0)
+    for entry in nameSortedEntries {
+      let loweredName = entry.name.lowercased()
+      let normalizedName = AutoEQSearchIndex.normalize(entry.name)
+      lowered.append(loweredName)
+      loweredLengths.append(UInt16(clamping: loweredName.count))
+      normalized.append(normalizedName)
+      normalizedLengths.append(UInt16(clamping: normalizedName.count))
+      for word in AutoEQSearchIndex.words(in: loweredName) {
+        flatWords.append(word)
+        flatWordCounts.append(UInt16(clamping: word.count))
+      }
+      wordOffsets.append(Int32(flatWords.count))
+    }
     self.init(
       sortedEntries: nameSortedEntries, normalizedNames: normalized, loweredNames: lowered,
-      loweredLengths: lowered.map(\.count), normalizedLengths: normalized.map(\.count),
-      loweredWords: words, wordCounts: words.map { $0.map(\.count) })
+      loweredLengths: loweredLengths, normalizedLengths: normalizedLengths, flatWords: flatWords,
+      flatWordCounts: flatWordCounts, wordOffsets: wordOffsets)
   }
 
   public func filteredEntries(eligibleIDs: Set<String>? = nil) -> [AutoEQCatalogEntry] {
@@ -180,22 +193,30 @@ public struct AutoEQSearchIndex {
     var nextLowered = loweredNames
     var nextLoweredLengths = loweredLengths
     var nextNormalizedLengths = normalizedLengths
-    var nextWords = loweredWords
-    var nextWordCounts = wordCounts
+    var nextFlatWords = flatWords
+    var nextFlatWordCounts = flatWordCounts
+    var nextWordOffsets = wordOffsets
     nextEntries.insert(entry, at: position)
     let normalized = AutoEQSearchIndex.normalize(name)
     nextNormalized.insert(normalized, at: position)
-    nextNormalizedLengths.insert(normalized.count, at: position)
+    nextNormalizedLengths.insert(UInt16(clamping: normalized.count), at: position)
     let lowered = name.lowercased()
     nextLowered.insert(lowered, at: position)
-    nextLoweredLengths.insert(lowered.count, at: position)
+    nextLoweredLengths.insert(UInt16(clamping: lowered.count), at: position)
     let words = AutoEQSearchIndex.words(in: lowered)
-    nextWords.insert(words, at: position)
-    nextWordCounts.insert(words.map(\.count), at: position)
+    let insertWordOffset = Int(nextWordOffsets[position])
+    nextFlatWords.insert(contentsOf: words, at: insertWordOffset)
+    nextFlatWordCounts.insert(
+      contentsOf: words.map { UInt16(clamping: $0.count) }, at: insertWordOffset)
+    nextWordOffsets.insert(Int32(insertWordOffset), at: position)
+    let delta = Int32(words.count)
+    for index in (position + 1)..<nextWordOffsets.count {
+      nextWordOffsets[index] += delta
+    }
     return AutoEQSearchIndex(
       sortedEntries: nextEntries, normalizedNames: nextNormalized, loweredNames: nextLowered,
       loweredLengths: nextLoweredLengths, normalizedLengths: nextNormalizedLengths,
-      loweredWords: nextWords, wordCounts: nextWordCounts)
+      flatWords: nextFlatWords, flatWordCounts: nextFlatWordCounts, wordOffsets: nextWordOffsets)
   }
 
   func removing(id: String) -> AutoEQSearchIndex {
@@ -205,33 +226,42 @@ public struct AutoEQSearchIndex {
     var nextLowered = loweredNames
     var nextLoweredLengths = loweredLengths
     var nextNormalizedLengths = normalizedLengths
-    var nextWords = loweredWords
-    var nextWordCounts = wordCounts
+    var nextFlatWords = flatWords
+    var nextFlatWordCounts = flatWordCounts
+    var nextWordOffsets = wordOffsets
     nextEntries.remove(at: position)
     nextNormalized.remove(at: position)
     nextLowered.remove(at: position)
     nextNormalizedLengths.remove(at: position)
     nextLoweredLengths.remove(at: position)
-    nextWords.remove(at: position)
-    nextWordCounts.remove(at: position)
+    let start = Int(nextWordOffsets[position])
+    let end = Int(nextWordOffsets[position + 1])
+    nextFlatWords.removeSubrange(start..<end)
+    nextFlatWordCounts.removeSubrange(start..<end)
+    nextWordOffsets.remove(at: position)
+    let delta = Int32(end - start)
+    for index in position..<nextWordOffsets.count {
+      nextWordOffsets[index] -= delta
+    }
     return AutoEQSearchIndex(
       sortedEntries: nextEntries, normalizedNames: nextNormalized, loweredNames: nextLowered,
       loweredLengths: nextLoweredLengths, normalizedLengths: nextNormalizedLengths,
-      loweredWords: nextWords, wordCounts: nextWordCounts)
+      flatWords: nextFlatWords, flatWordCounts: nextFlatWordCounts, wordOffsets: nextWordOffsets)
   }
 
   private init(
     sortedEntries: [AutoEQCatalogEntry], normalizedNames: [String], loweredNames: [String],
-    loweredLengths: [Int], normalizedLengths: [Int], loweredWords: [[String]],
-    wordCounts: [[Int]]
+    loweredLengths: [UInt16], normalizedLengths: [UInt16], flatWords: [String],
+    flatWordCounts: [UInt16], wordOffsets: [Int32]
   ) {
     entries = sortedEntries
     self.normalizedNames = normalizedNames
     self.loweredNames = loweredNames
     self.loweredLengths = loweredLengths
     self.normalizedLengths = normalizedLengths
-    self.loweredWords = loweredWords
-    self.wordCounts = wordCounts
+    self.flatWords = flatWords
+    self.flatWordCounts = flatWordCounts
+    self.wordOffsets = wordOffsets
   }
 
   public func search(
@@ -251,11 +281,13 @@ public struct AutoEQSearchIndex {
     var scratch = EditDistanceScratch()
     for index in entries.indices {
       if let eligibleIDs, !eligibleIDs.contains(entries[index].id) { continue }
+      let wordRange = Int(wordOffsets[index])..<Int(wordOffsets[index + 1])
       let score = Self.score(
         query: lowered, normalizedQuery: normalized, tokens: tokens,
-        name: loweredNames[index], nameCount: loweredLengths[index],
-        normalizedName: normalizedNames[index], normalizedNameCount: normalizedLengths[index],
-        words: loweredWords[index], wordCounts: wordCounts[index], scratch: &scratch)
+        name: loweredNames[index], nameCount: Int(loweredLengths[index]),
+        normalizedName: normalizedNames[index],
+        normalizedNameCount: Int(normalizedLengths[index]),
+        words: flatWords[wordRange], wordCounts: flatWordCounts[wordRange], scratch: &scratch)
       if score > 0 { scores.append((index, score)) }
     }
     scores.sort {
@@ -268,8 +300,8 @@ public struct AutoEQSearchIndex {
 
   private static func score(
     query: String, normalizedQuery: String, tokens: [(text: String, count: Int)], name: String,
-    nameCount: Int, normalizedName: String, normalizedNameCount: Int, words: [String],
-    wordCounts: [Int], scratch: inout EditDistanceScratch
+    nameCount: Int, normalizedName: String, normalizedNameCount: Int, words: ArraySlice<String>,
+    wordCounts: ArraySlice<UInt16>, scratch: inout EditDistanceScratch
   ) -> Int {
     if name.contains(query) {
       return 100 + (name.hasPrefix(query) ? 50 : 0) + (name == query ? 100 : 0)
@@ -292,14 +324,14 @@ public struct AutoEQSearchIndex {
   }
 
   private static func bestTokenMatch(
-    _ token: String, count: Int, name: String, words: [String], wordCounts: [Int],
-    scratch: inout EditDistanceScratch
+    _ token: String, count: Int, name: String, words: ArraySlice<String>,
+    wordCounts: ArraySlice<UInt16>, scratch: inout EditDistanceScratch
   ) -> Int {
     if name.contains(token) { return 40 }
     let allowed = count <= 4 ? 1 : 2
     var best = 0
     // A length difference beyond the allowance cannot match; skip the DP for most words.
-    for (word, wordCount) in zip(words, wordCounts) where abs(count - wordCount) <= allowed {
+    for (word, wordCount) in zip(words, wordCounts) where abs(count - Int(wordCount)) <= allowed {
       let distance = editDistance(token, word, scratch: &scratch)
       if distance <= allowed { best = max(best, max(1, 30 - distance * 10)) }
     }

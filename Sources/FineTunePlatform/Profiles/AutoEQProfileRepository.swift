@@ -50,10 +50,12 @@ public final class AutoEQProfileRepository {
   private var importedEntries: [AutoEQCatalogEntry] = []
   /// Built on first search/entries read: startup and import stay independent of catalog size.
   @ObservationIgnored private var cachedSearchIndex: AutoEQSearchIndex?
-  /// O(1) ID lookups against the thousands of fetched catalog entries.
-  @ObservationIgnored private var catalogByID: [String: AutoEQCatalogEntry] = [:]
+  /// O(1) ID lookups against the thousands of fetched catalog entries without duplicating structs.
+  @ObservationIgnored private var catalogByID: [String: Int] = [:]
   // Observation marker for the externally owned cache, not a duplicate collection of profiles.
   private var cacheRevision = 0
+
+  internal var hasCachedSearchIndex: Bool { cachedSearchIndex != nil }
   /// Catalog parse/decode/encode and disk work are CPU and I/O, never UI work.
   private static let catalogQueue = DispatchQueue(
     label: "com.finetune-rewrite.autoeq-catalog", qos: .utility)
@@ -130,7 +132,7 @@ public final class AutoEQProfileRepository {
       for id in selectedProfileIDs.sorted() {
         try ProfileFileStore.validateIdentifier(id)
         if cache.profile(for: id) != nil { continue }
-        guard let entry = catalogByID[id],
+        guard let entry = catalogByID[id].map({ catalog[$0] }),
           let text = try files.readFetchedText(id: id)
         else { continue }
         publish(try parseFetched(text, entry: entry))
@@ -192,6 +194,21 @@ public final class AutoEQProfileRepository {
     }
   }
 
+  public func catalogEntry(for id: String) -> AutoEQCatalogEntry? {
+    if let imported = importedEntries.first(where: { $0.id == id }) {
+      return imported
+    }
+    guard let index = catalogByID[id] else {
+      _ = catalog
+      return nil
+    }
+    return catalog[index]
+  }
+
+  public func releaseSearchIndex() {
+    cachedSearchIndex = nil
+  }
+
   public func search(
     query: String, limit: Int = 50, eligibleIDs: Set<String>? = nil
   ) -> AutoEQSearchResult {
@@ -200,13 +217,24 @@ public final class AutoEQProfileRepository {
 
   /// Name-sorted metadata for the empty-query favorites view, without applying search's result cap.
   public func entries(eligibleIDs: Set<String>? = nil) -> [AutoEQCatalogEntry] {
-    currentSearchIndex().filteredEntries(eligibleIDs: eligibleIDs)
+    if let eligibleIDs, cachedSearchIndex == nil {
+      _ = catalog
+      _ = importedEntries
+      if eligibleIDs.isEmpty { return [] }
+      var matched = catalog.filter { eligibleIDs.contains($0.id) }
+      matched.append(contentsOf: importedEntries.filter { eligibleIDs.contains($0.id) })
+      matched.sort {
+        $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+      }
+      return matched
+    }
+    return currentSearchIndex().filteredEntries(eligibleIDs: eligibleIDs)
   }
 
   public func resolveProfile(for id: String) async throws -> AutoEQProfile {
     try ProfileFileStore.validateIdentifier(id)
     if let loaded = cache.profile(for: id) { return loaded }
-    guard let entry = catalogByID[id] else {
+    guard let entry = catalogByID[id].map({ catalog[$0] }) else {
       throw ProfileRepositoryError.unknownProfile(id)
     }
     if let text = try files.readFetchedText(id: id) {
@@ -347,10 +375,28 @@ public final class AutoEQProfileRepository {
   }
 
   private func applyCatalog(_ entries: [AutoEQCatalogEntry]) {
-    catalog = entries
-    var byID: [String: AutoEQCatalogEntry] = [:]
-    byID.reserveCapacity(entries.count)
-    for entry in entries where byID[entry.id] == nil { byID[entry.id] = entry }
+    var internedSources: [String: String] = [:]
+    var interned: [AutoEQCatalogEntry] = []
+    interned.reserveCapacity(entries.count)
+    var byID: [String: Int] = Dictionary(minimumCapacity: entries.count)
+    for entry in entries {
+      let measuredBy: String
+      if let existing = internedSources[entry.measuredBy] {
+        measuredBy = existing
+      } else {
+        internedSources[entry.measuredBy] = entry.measuredBy
+        measuredBy = entry.measuredBy
+      }
+      let index = interned.count
+      interned.append(
+        AutoEQCatalogEntry(
+          id: entry.id, name: entry.name, measuredBy: measuredBy,
+          relativePath: entry.relativePath))
+      if byID[entry.id] == nil {
+        byID[entry.id] = index
+      }
+    }
+    catalog = interned
     catalogByID = byID
   }
 
@@ -359,6 +405,8 @@ public final class AutoEQProfileRepository {
   }
 
   private func currentSearchIndex() -> AutoEQSearchIndex {
+    _ = catalog
+    _ = importedEntries
     if let cachedSearchIndex { return cachedSearchIndex }
     let index = AutoEQSearchIndex.nameOrderedIndex(
       catalog: catalog, imported: importedEntries)

@@ -1,8 +1,9 @@
 import FineTuneDomain
-import FineTunePlatform
 import Foundation
 import Observation
 import Testing
+
+@testable import FineTunePlatform
 
 // Independently authored unit coverage for the new profile format/storage boundary (MIT).
 @Suite("AutoEQ profile format contracts")
@@ -613,6 +614,95 @@ struct ProfileRepositoryTests {
       try repo.loadLocalProfiles()
     }
     #expect(repo.profile(for: "local") == nil)
+  }
+
+  @Test(
+    "catalogEntry(for:) resolves catalog and imported entries without building the search index")
+  func catalogEntryLookupAvoidsBuildingSearchIndex() async throws {
+    let other = AutoEQCatalogEntry(
+      id: "other-phone", name: "Other Phone", measuredBy: "crinacle",
+      relativePath: "crinacle/in-ear/Other Phone")
+    let files = files(entries: [entry, other])
+    let repo = repository(files: files)
+    try await repo.loadCatalog()
+    let url = URL(fileURLWithPath: "/explicitly-selected-unit-input.txt")
+    let imported = try repo.importProfile(from: url, name: "Imported Unit")
+
+    #expect(!repo.hasCachedSearchIndex)
+    #expect(repo.catalogEntry(for: entry.id) == entry)
+    #expect(repo.catalogEntry(for: other.id) == other)
+    #expect(
+      repo.catalogEntry(for: imported.id)
+        == AutoEQCatalogEntry(
+          id: imported.id, name: "Imported Unit", measuredBy: "Imported", relativePath: ""))
+    #expect(repo.catalogEntry(for: "unknown-id") == nil)
+    #expect(!repo.hasCachedSearchIndex)
+  }
+
+  @Test(
+    "releaseSearchIndex() clears the cached index and subsequent search rebuilds it identically")
+  func releaseSearchIndexClearsAndRebuildsIdentically() async throws {
+    let entries = [
+      entry,
+      AutoEQCatalogEntry(
+        id: "second-phone", name: "Second Phone", measuredBy: "crinacle",
+        relativePath: "crinacle/in-ear/Second Phone"),
+    ]
+    let repo = repository(files: files(entries: entries))
+    try await repo.loadCatalog()
+    #expect(!repo.hasCachedSearchIndex)
+
+    let before = repo.search(query: "Phone")
+    #expect(repo.hasCachedSearchIndex)
+    #expect(before.totalCount == 2)
+
+    repo.releaseSearchIndex()
+    #expect(!repo.hasCachedSearchIndex)
+
+    let after = repo.search(query: "Phone")
+    #expect(repo.hasCachedSearchIndex)
+    #expect(after.totalCount == before.totalCount)
+    #expect(after.entries == before.entries)
+  }
+
+  @Test("measuredBy interning preserves exact AutoEQCatalogEntry equality")
+  func measuredByInterningPreservesEquality() async throws {
+    let longSourceA = String("Reference Audio Analyzer")
+    let longSourceB = String("Reference Audio Analyzer".map { $0 })
+    let first = AutoEQCatalogEntry(
+      id: "first-phone", name: "First Phone", measuredBy: longSourceA,
+      relativePath: "Reference Audio Analyzer/over-ear/First Phone")
+    let second = AutoEQCatalogEntry(
+      id: "second-phone", name: "Second Phone", measuredBy: longSourceB,
+      relativePath: "Reference Audio Analyzer/over-ear/Second Phone")
+    let repo = repository(files: files(entries: [first, second]))
+    try await repo.loadCatalog()
+    #expect(repo.catalog == [first, second])
+    #expect(repo.catalogEntry(for: first.id) == first)
+    #expect(repo.catalogEntry(for: second.id) == second)
+  }
+
+  @Test("Flat search index preserves fuzzy matching across incremental insert and remove")
+  func flatSearchIndexInsertRemoveAndFuzzySearch() {
+    let alpha = AutoEQCatalogEntry(
+      id: "alpha", name: "Sennheiser HD 650", measuredBy: "oratory1990",
+      relativePath: "oratory1990/over-ear/Sennheiser HD 650")
+    let beta = AutoEQCatalogEntry(
+      id: "beta", name: "Sony WH-1000XM5", measuredBy: "crinacle",
+      relativePath: "crinacle/over-ear/Sony WH-1000XM5")
+    let gamma = AutoEQCatalogEntry(
+      id: "gamma", name: "Apple AirPods Max", measuredBy: "Rtings",
+      relativePath: "Rtings/over-ear/Apple AirPods Max")
+    let base = AutoEQSearchIndex(entries: [alpha, beta])
+    let inserted = base.inserting(gamma)
+    // Typo query exercises flat word slices and edit distance matching.
+    #expect(inserted.search(query: "AirPodz").entries.map(\.id) == ["gamma"])
+    #expect(inserted.search(query: "Sennhiser").entries.map(\.id) == ["alpha"])
+    #expect(inserted.search(query: "1000XM4").entries.map(\.id) == ["beta"])
+    let removed = inserted.removing(id: "gamma")
+    #expect(removed.search(query: "AirPodz").entries.isEmpty)
+    #expect(removed.search(query: "Sennhiser").entries.map(\.id) == ["alpha"])
+    #expect(removed.search(query: "1000XM4").entries.map(\.id) == ["beta"])
   }
 }
 

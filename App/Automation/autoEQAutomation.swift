@@ -95,6 +95,11 @@ final class AutoEQAutomation {
     resolutionTasks = [:]
     requestTokens = [:]
     pendingProfiles = [:]
+    repository.releaseSearchIndex()
+  }
+
+  func releaseSearchIndex() {
+    repository.releaseSearchIndex()
   }
 
   func devicesDidChange() {
@@ -109,7 +114,7 @@ final class AutoEQAutomation {
       guard repository.profile(for: selection.profileID) == nil else { continue }
       // A failed/not-yet-loaded catalog is not evidence that an unknown saved identity is invalid.
       if repository.catalogState != .ready
-        && !repository.catalog.contains(where: { $0.id == selection.profileID })
+        && repository.catalogEntry(for: selection.profileID) == nil
       {
         continue
       }
@@ -200,9 +205,7 @@ final class AutoEQAutomation {
   func presentation(for uid: String) -> MixerProfilePresentation {
     let selection = preferences.getAutoEQSelection(for: uid)
     let profile = selection.flatMap { repository.profile(for: $0.profileID) }
-    let entry = selection.flatMap { saved in
-      repository.entries().first(where: { $0.id == saved.profileID })
-    }
+    let entry = selection.flatMap { repository.catalogEntry(for: $0.profileID) }
     let name = profile?.name ?? entry?.name
     let detail: String?
     if let profile {

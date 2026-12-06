@@ -1,10 +1,10 @@
 import FineTuneControl
 import FineTuneDomain
-import FineTunePlatform
 import Foundation
 import Testing
 
 @testable import FineTune
+@testable import FineTunePlatform
 
 @MainActor
 private final class URLCommandSinkSpy: AudioCommandHandling {
@@ -438,5 +438,36 @@ struct AutoEQAutomationTests {
     #expect(fixture.repository.catalogState == .ready)
     #expect(fixture.repository.catalogError == nil)
     #expect(fixture.automation.presentation(for: "origin").catalogState == .ready)
+  }
+
+  @Test("presentation(for:) resolves catalog metadata without building the search index")
+  func presentationAvoidsBuildingSearchIndex() async throws {
+    let fixture = try await fixture()
+    defer { fixture.cleanUp() }
+    fixture.preferences.selections["origin"] = AutoEQSelection(profileID: "A", isEnabled: false)
+    #expect(!fixture.repository.hasCachedSearchIndex)
+
+    let presentation = fixture.automation.presentation(for: "origin")
+    #expect(presentation.profileName == "Profile A")
+    #expect(presentation.profileDetail == "source")
+    #expect(!fixture.repository.hasCachedSearchIndex)
+  }
+
+  @Test("releaseSearchIndex() clears the cached search index and subsequent search still works")
+  func releaseSearchIndexThroughAutomation() async throws {
+    let fixture = try await fixture()
+    defer { fixture.cleanUp() }
+
+    let before = fixture.automation.search(query: "Profile", favoritesOnly: false)
+    #expect(fixture.repository.hasCachedSearchIndex)
+    #expect(before.totalCount == 2)
+
+    fixture.automation.releaseSearchIndex()
+    #expect(!fixture.repository.hasCachedSearchIndex)
+
+    let after = fixture.automation.search(query: "Profile", favoritesOnly: false)
+    #expect(fixture.repository.hasCachedSearchIndex)
+    #expect(after.totalCount == before.totalCount)
+    #expect(after.entries == before.entries)
   }
 }

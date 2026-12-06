@@ -289,7 +289,9 @@ final class ProductionRoot {
       read: { [weak popupVisibility] in _ = popupVisibility?.isVisible },
       onChange: { [weak self] in
         guard let self else { return }
-        self.native.isMeterObservationActive = self.popupVisibility.isVisible
+        let isVisible = self.popupVisibility.isVisible
+        self.native.isMeterObservationActive = isVisible
+        if !isVisible { self.graph.autoEQAutomation.releaseSearchIndex() }
       })
     native.isMeterObservationActive = popupVisibility.isVisible
     lifecycle.observeWhileStarted(
