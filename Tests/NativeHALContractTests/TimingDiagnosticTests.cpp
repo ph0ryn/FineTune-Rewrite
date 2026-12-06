@@ -18,6 +18,36 @@ void timingDisabledByDefault() {
     CHECK(sameTiming(before, timingSnapshot(p)));
 }
 
+void halObservationOnlyWhileOwnedAndEnabled() {
+    resetFixture();
+    auto api = hal.api();
+    api.observe = [](AudioObjectID aggregate, AudioObjectID tap, const auto &physical, const auto &,
+                     FTNativeHALObservation &out) {
+        out = {};
+        out.aggregate_id = aggregate;
+        out.tap_id = tap;
+        out.physical_id = physical.id;
+    };
+    const auto initial = state();
+    const auto r = request(initial);
+    FTNativeRoute *raw = nullptr;
+    FTNativeError error{};
+    REQUIRE(finetune::runtime::prepareWithHal(&r, &raw, &error, api) == FT_NATIVE_OK);
+    Route route(raw);
+    FTNativeHALObservation observation{};
+    CHECK(ft_native_route_observe_hal(raw, &observation) == FT_NATIVE_FAILED);
+    enableTiming(route);
+    commit(route, initial);
+    CHECK(ft_native_route_observe_hal(raw, &observation) == FT_NATIVE_OK);
+    CHECK(observation.aggregate_id != 0 && observation.tap_id != 0 && observation.physical_id != 0);
+    CHECK(snapshot(route).phase == FT_NATIVE_COMMITTED);
+
+    ft_native_route_cancel(raw);
+    CHECK(ft_native_route_observe_hal(raw, &observation) == FT_NATIVE_OK);
+    CHECK(ft_native_route_retire(raw, &error) == FT_NATIVE_OK);
+    CHECK(ft_native_route_observe_hal(raw, &observation) == FT_NATIVE_FAILED);
+}
+
 void timingEnableLifecycleAndNullSafety() {
     inputs = 4;
     FTNativeError error{};
@@ -364,8 +394,10 @@ void timingDetectsCallbackBoundaryDiscontinuity() {
     CHECK(after.output_discontinuities >= baseline.output_discontinuities + 2);
 }
 
-constexpr std::array<CaseUnit, 12> cases{{
+constexpr std::array<CaseUnit, 13> cases{{
     {"Tests/NativeHALContractTests/main.cpp::timingDisabledByDefault", timingDisabledByDefault},
+    {"Tests/NativeHALContractTests/main.cpp::halObservationOnlyWhileOwnedAndEnabled",
+     halObservationOnlyWhileOwnedAndEnabled},
     {"Tests/NativeHALContractTests/main.cpp::timingEnableLifecycleAndNullSafety",
      timingEnableLifecycleAndNullSafety},
     {"Tests/NativeHALContractTests/main.cpp::timingNormalTimestamps", timingNormalTimestamps},

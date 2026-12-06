@@ -247,6 +247,17 @@ FTNativeResult ft_native_route_enable_timing(FTNativeRoute *route, FTNativeError
 // Passive diagnostic read, including archived counters after reader-zero retirement.
 FTNativeResult ft_native_route_timing_snapshot(const FTNativeRoute *route,
                                                FTNativeTimingSnapshot *snapshot);
+typedef struct FTNativeHALObservation {
+    uint32_t aggregate_id, tap_id, sub_tap_id, physical_id;
+    int32_t tap_status, aggregate_status, active_output_status;
+    bool configured_clock_matches, effective_clock_matches, active_output_matches;
+    uint32_t drift_compensation, drift_quality, buffer_capacity;
+    double tap_rate, input_rate, output_rate;
+} FTNativeHALObservation;
+// Opt-in readback on the serialized owner lane while the aggregate is still owned.
+// No stream usage writes, admission changes or callback work. Check each status before its fields.
+FTNativeResult ft_native_route_observe_hal(const FTNativeRoute *route,
+                                           FTNativeHALObservation *observation);
 // Passive NRT read on the serialized owner lane. Always-on only at callback invalidation;
 // no enable/reset API. NONE before publication (including a claim still being written).
 // Once published, immutable through reader-zero retirement until release; not total causality.

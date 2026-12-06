@@ -317,9 +317,8 @@ OSStatus streamUsage(AudioObjectID device, AudioDeviceIOProcID io, AudioObjectPr
 OSStatus activeSubDevices(void *, AudioObjectID aggregate, std::vector<AudioObjectID> &members) {
     return array(aggregate, kAudioAggregateDevicePropertyActiveSubDeviceList, members);
 }
-OSStatus certify(void *, AudioObjectID aggregate, AudioDeviceIOProcID io,
-                 const OutputDevice &physical, const TapDescription &tap,
-                 FormatCertificate &output) {
+OSStatus readAggregateFormat(AudioObjectID aggregate, const OutputDevice &physical,
+                             const TapDescription &tap, FormatCertificate &output) {
     CFArrayRef devices = nullptr, taps = nullptr;
     CFStringRef master = nullptr;
     auto status = scalar(aggregate, kAudioAggregateDevicePropertyFullSubDeviceList, devices,
@@ -414,6 +413,14 @@ OSStatus certify(void *, AudioObjectID aggregate, AudioDeviceIOProcID io,
             return kAudioHardwareUnsupportedOperationError;
         output.maximumFrames = largest;
     }
+    return noErr;
+}
+OSStatus certify(void *, AudioObjectID aggregate, AudioDeviceIOProcID io,
+                 const OutputDevice &physical, const TapDescription &tap,
+                 FormatCertificate &output) {
+    auto status = readAggregateFormat(aggregate, physical, tap, output);
+    if (status != noErr)
+        return status;
     status = streamUsage(aggregate, io, kAudioObjectPropertyScopeInput, output.inputStreams.size());
     if (status != noErr)
         return status;
@@ -432,6 +439,30 @@ OSStatus objectPresent(void *, AudioObjectID object, bool &present) {
     if (status == noErr)
         present = true;
     return status;
+}
+void observeSystemHAL(AudioObjectID aggregate, AudioObjectID tap, const OutputDevice &physical,
+                      const TapDescription &preparedTap, FTNativeHALObservation &out) {
+    out = {};
+    out.aggregate_id = aggregate;
+    out.tap_id = tap;
+    out.physical_id = physical.id;
+    TapDescription liveTap;
+    out.tap_status = inspectTap(nullptr, tap, liveTap);
+    out.tap_rate = liveTap.format.mSampleRate;
+    FormatCertificate format;
+    // Identify the owned member even if its live tap object can no longer be inspected.
+    out.aggregate_status = readAggregateFormat(aggregate, physical, preparedTap, format);
+    out.sub_tap_id = format.subTap;
+    out.configured_clock_matches = format.clockDeviceUID == physical.uid;
+    out.effective_clock_matches = format.clockSourceUID == physical.uid;
+    out.drift_compensation = format.subTapDriftCompensation;
+    out.drift_quality = format.subTapDriftQuality;
+    out.buffer_capacity = format.maximumFrames;
+    out.input_rate = format.input.sampleRate;
+    out.output_rate = format.output.sampleRate;
+    std::vector<AudioObjectID> active;
+    out.active_output_status = activeSubDevices(nullptr, aggregate, active);
+    out.active_output_matches = active.size() == 1 && active.front() == physical.id;
 }
 } // namespace
 
@@ -471,7 +502,8 @@ const HalAPI &systemHalAPI() noexcept {
         [](void *, AudioObjectID object, AudioObjectPropertyAddress property,
            AudioObjectPropertyListenerProc callback, void *data) {
             return AudioObjectRemovePropertyListener(object, &property, callback, data);
-        }};
+        },
+        observeSystemHAL};
     return api;
 }
 } // namespace finetune::runtime

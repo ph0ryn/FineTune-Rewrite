@@ -103,6 +103,8 @@ struct HalAPI {
                             AudioObjectPropertyListenerProc, void *) = nullptr;
     OSStatus (*removeListener)(void *, AudioObjectID, AudioObjectPropertyAddress,
                                AudioObjectPropertyListenerProc, void *) = nullptr;
+    void (*observe)(AudioObjectID, AudioObjectID, const OutputDevice &, const TapDescription &,
+                    FTNativeHALObservation &) = nullptr;
 };
 
 const HalAPI &systemHalAPI() noexcept;

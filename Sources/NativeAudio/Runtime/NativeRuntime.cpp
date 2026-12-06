@@ -985,6 +985,16 @@ extern "C" FTNativeResult ft_native_route_timing_snapshot(const FTNativeRoute *r
     *snapshot = route->render ? route->render->realtime.timing.snapshot() : route->timingArchive;
     return FT_NATIVE_OK;
 }
+extern "C" FTNativeResult ft_native_route_observe_hal(const FTNativeRoute *route,
+                                                      FTNativeHALObservation *observation) {
+    if (!route || !observation || !route->api.observe || !route->aggregate ||
+        route->aggregateDestroyRequested || !route->tap || !route->render ||
+        !route->render->realtime.timing.isEnabled())
+        return FT_NATIVE_FAILED;
+    route->api.observe(route->aggregate, route->tap, route->physical, route->tapDescription,
+                       *observation);
+    return FT_NATIVE_OK;
+}
 extern "C" FTNativeResult ft_native_route_invalidation(const FTNativeRoute *route,
                                                        FTNativeInvalidationSnapshot *snapshot) {
     if (!route || !snapshot)

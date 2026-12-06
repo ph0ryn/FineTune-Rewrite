@@ -52,6 +52,8 @@ When launched with `FINETUNE_AUDIO_DIAGNOSTICS=1`, route state, callback counts,
 
 Statistics accumulate per route generation and persist after reclamation. Snapshots are approximate reads of independent atomics and may mix values from adjacent callbacks. While timestamps are missing, sample values and offsets retain their last observed values and should be read alongside `validMask`. Phase transitions are logged immediately; ongoing statistics are logged roughly once per second. Never use these diagnostics to infer permissions, audio correctness, or recovery success, or to trigger automatic route changes.
 
+`hal` entries compare live Core Audio state after commit and immediately before explicit retirement. Match entries using `app`, `output`, and `generation`. They record tap, aggregate, and physical device IDs; whether the active member and clocks match; sub-tap drift settings; frame capacity; and sample rates. Check `tapStatus`, `aggregateStatus`, and `activeOutputStatus` before interpreting the corresponding fields (`0` means the read succeeded). These reads run outside the audio callback and do not reconfigure IO or certify audible quality.
+
 ```bash
 open -n --env FINETUNE_AUDIO_DIAGNOSTICS=1 DerivedData/Build/Products/Debug/FineTuneRewrite.app
 log show --last 5m --style compact --predicate 'subsystem == "com.finetune-rewrite" AND category == "AudioRoute"'

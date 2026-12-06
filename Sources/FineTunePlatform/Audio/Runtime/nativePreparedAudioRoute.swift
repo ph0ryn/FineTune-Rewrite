@@ -31,7 +31,7 @@ final class NativePreparedAudioRoute: PreparedAudioRoute {
   private static let idlePollInterval: TimeInterval = 0.250
   /// Absorbs timer leeway without polling twice in one scheduled period.
   private static let pollSlop: TimeInterval = 0.004
-  private static let diagnosticLogger = Logger(
+  nonisolated private static let diagnosticLogger = Logger(
     subsystem: "com.finetune-rewrite", category: "AudioRoute")
   /// One environment read per process instead of one per route per tick.
   private static let diagnosticsEnabled =
@@ -95,8 +95,10 @@ final class NativePreparedAudioRoute: PreparedAudioRoute {
     publishCadenceIfNeeded()
     let operationSequence = nextSequence()
     let diagnostics = Self.diagnosticsEnabled
+    let routeKey = key
     let result = await owner.perform { pointer in
       var error = FTNativeError()
+      if diagnostics { Self.traceHAL(pointer, key: routeKey, operation: "before-retire") }
       let result = ft_native_route_retire(pointer, &error)
       var snapshot = FTNativeRouteSnapshot()
       _ = ft_native_route_snapshot(pointer, &snapshot)
@@ -129,13 +131,16 @@ final class NativePreparedAudioRoute: PreparedAudioRoute {
         effectiveLoudnessVolume: state.processing.loudnessVolume))
     let operationSequence = nextSequence()
     let diagnostics = Self.diagnosticsEnabled
+    let routeKey = key
     let result = await owner.perform { pointer in
       withNativeRuntimeState(state) { native in
         var error = FTNativeError()
         let result: FTNativeResult
         switch action {
         case .startMuted: result = ft_native_route_start_muted(pointer, native, &error)
-        case .commit: result = ft_native_route_commit(pointer, native, &error)
+        case .commit:
+          result = ft_native_route_commit(pointer, native, &error)
+          if diagnostics { Self.traceHAL(pointer, key: routeKey, operation: "after-commit") }
         case .update: result = ft_native_route_update(pointer, native, &error)
         }
         var snapshot = FTNativeRouteSnapshot()
@@ -167,6 +172,16 @@ final class NativePreparedAudioRoute: PreparedAudioRoute {
       key: key, snapshot: result.snapshot, phase: action == .update ? .accepted : nil)
     emit(observation, sequence: operationSequence)
     return observation
+  }
+
+  nonisolated private static func traceHAL(
+    _ pointer: OpaquePointer, key: AudioRouteKey, operation: String
+  ) {
+    var hal = FTNativeHALObservation()
+    guard ft_native_route_observe_hal(pointer, &hal) == FT_NATIVE_OK else { return }
+    diagnosticLogger.notice(
+      "hal app=\(key.appIdentifier, privacy: .public) output=\(key.deviceUID, privacy: .public) generation=\(key.generation) operation=\(operation, privacy: .public) aggregate=\(hal.aggregate_id) tap=\(hal.tap_id) subTap=\(hal.sub_tap_id) physical=\(hal.physical_id) tapStatus=\(hal.tap_status) aggregateStatus=\(hal.aggregate_status) activeOutputStatus=\(hal.active_output_status) configuredClockMatches=\(hal.configured_clock_matches) effectiveClockMatches=\(hal.effective_clock_matches) activeOutputMatches=\(hal.active_output_matches) drift=\(hal.drift_compensation) driftQuality=\(hal.drift_quality) bufferCapacity=\(hal.buffer_capacity) tapRate=\(hal.tap_rate) inputRate=\(hal.input_rate) outputRate=\(hal.output_rate)"
+    )
   }
 
   /// Current polling need, derived from state so the runtime can coalesce all routes on one timer.
