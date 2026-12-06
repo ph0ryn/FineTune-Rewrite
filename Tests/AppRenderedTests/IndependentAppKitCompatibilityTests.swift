@@ -15,17 +15,20 @@ private final class IndependentLaunchAtLoginService: LaunchAtLoginService {
 @MainActor
 private final class IndependentHUDDeadlineClock {
   private var waiters: [CheckedContinuation<Void, any Error>] = []
+  private var cancelled = false
   var sleepCount = 0
+  var sleepDurations: [Duration] = []
 
   var backendClock: DeviceBackendClock {
-    DeviceBackendClock { [weak self] _ in
+    DeviceBackendClock { [weak self] duration in
       try await withCheckedThrowingContinuation { continuation in
         Task { @MainActor in
-          guard let self else {
+          guard let self, !self.cancelled else {
             continuation.resume(throwing: CancellationError())
             return
           }
           self.sleepCount += 1
+          self.sleepDurations.append(duration)
           self.waiters.append(continuation)
         }
       }
@@ -47,6 +50,12 @@ private final class IndependentHUDDeadlineClock {
     }
   }
 
+  func waitUntilPanelReleased(_ hud: HUDWindowController) async {
+    for _ in 0..<50 where hud.hasPanel {
+      await Task.yield()
+    }
+  }
+
   func fireNext() {
     guard !waiters.isEmpty else { return }
     let next = waiters.removeFirst()
@@ -54,6 +63,7 @@ private final class IndependentHUDDeadlineClock {
   }
 
   func cancelAll() {
+    cancelled = true
     let pending = waiters
     waiters.removeAll()
     for waiter in pending {
@@ -170,6 +180,57 @@ struct IndependentAppKitCompatibilityTests {
     #expect(willShowCount == 1)
     presentation.shutdown()
     #expect(!visibility.isVisible)
+    #expect(!presentation.hasActivePopover)
+  }
+
+  @Test(
+    "MenuBarPresentation creates a fresh NSPopover on open, releases it on close, and reopens cleanly"
+  )
+  func menuBarPopoverReleaseAndReopenLifecycle() {
+    _ = NSApplication.shared
+    let visibility = PopupVisibilityService()
+    var willShowCount = 0
+    var contentBuildCount = 0
+    let presentation = MenuBarPresentation(
+      visibility: visibility,
+      willShow: { willShowCount += 1 },
+      content: {
+        contentBuildCount += 1
+        return Text("Lifecycle").frame(width: 140, height: 80)
+      }
+    )
+    defer { presentation.shutdown() }
+
+    #expect(!presentation.hasActivePopover)
+    #expect(!visibility.isVisible)
+    #expect(contentBuildCount == 0)
+
+    // Allow NSStatusBar to attach the status item button's window before presenting the popover.
+    RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+    // First open creates a popover and mounts content.
+    presentation.popupController.toggle()
+    #expect(willShowCount == 1)
+    #expect(contentBuildCount == 1)
+    #expect(visibility.isVisible)
+    #expect(presentation.hasActivePopover)
+
+    // Synchronous close via toggle releases the popover.
+    presentation.popupController.toggle()
+    #expect(!visibility.isVisible)
+    #expect(!presentation.hasActivePopover)
+
+    // Reopen creates a fresh NSPopover and mounts content again.
+    presentation.popupController.toggle()
+    #expect(willShowCount == 2)
+    #expect(contentBuildCount == 2)
+    #expect(visibility.isVisible)
+    #expect(presentation.hasActivePopover)
+
+    // Delegate close path also releases the popover.
+    presentation.popoverDidClose(Notification(name: NSPopover.didCloseNotification))
+    #expect(!visibility.isVisible)
+    #expect(!presentation.hasActivePopover)
   }
 
   @Test(
@@ -207,5 +268,92 @@ struct IndependentAppKitCompatibilityTests {
     clock.fireNext()
     await clock.waitUntilHidden(hud)
     #expect(!hud.isVisible)
+  }
+
+  @Test(
+    "HUDWindowController reuses panel and hosted view across rapid ticks and grace period, releases after idle timeout, and recreates cleanly"
+  )
+  func hudIdlePanelReleaseAndRecreation() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let settings = SettingsManager(
+      directory: dir, launchAtLoginService: IndependentLaunchAtLoginService())
+    let clock = IndependentHUDDeadlineClock()
+    let hud = HUDWindowController(
+      settingsManager: settings,
+      mediaKeyStatus: MediaKeyStatus(),
+      popupVisibility: PopupVisibilityService(),
+      clock: clock.backendClock
+    )
+    hud.fullscreenProvider = { false }
+    defer {
+      clock.cancelAll()
+      hud.shutdown()
+    }
+
+    #expect(!hud.hasPanel)
+    #expect(!hud.hasHostedContent)
+
+    // Rapid ticks reuse the same panel and hosted content view.
+    hud.show(sliderFraction: 0.25, mute: false, deviceName: "Desk")
+    await clock.waitForSleepCount(1)
+    #expect(hud.isVisible)
+    #expect(hud.hasPanel)
+    #expect(hud.hasHostedContent)
+    let firstHost = try #require(hud.hostedContentView)
+
+    hud.show(sliderFraction: 0.50, mute: false, deviceName: "Desk")
+    await clock.waitForSleepCount(2)
+    #expect(hud.isVisible)
+    #expect(hud.hostedContentView === firstHost)
+
+    // Fire the cancelled first hide timer and the active second hide timer.
+    clock.fireNext()
+    clock.fireNext()
+    await clock.waitUntilHidden(hud)
+    await clock.waitForSleepCount(3)
+    #expect(!hud.isVisible)
+    #expect(hud.hasPanel, "panel stays allocated during the idle grace period")
+    #expect(hud.hasHostedContent)
+    #expect(clock.sleepDurations.last == hud.idleReleaseDelay)
+
+    // Showing again before the idle grace period expires cancels release and reuses the panel.
+    hud.show(sliderFraction: 0.75, mute: false, deviceName: "Desk")
+    await clock.waitForSleepCount(4)
+    #expect(hud.isVisible)
+    #expect(hud.hostedContentView === firstHost)
+
+    // Firing the cancelled idle release timer must not release the active panel.
+    clock.fireNext()
+    await Task.yield()
+    #expect(hud.isVisible)
+    #expect(hud.hostedContentView === firstHost)
+
+    // Fire the hide timer, then let the idle grace timer expire to release panel and hosted view.
+    clock.fireNext()
+    await clock.waitUntilHidden(hud)
+    await clock.waitForSleepCount(5)
+    #expect(!hud.isVisible)
+    #expect(hud.hasPanel)
+
+    clock.fireNext()
+    await clock.waitUntilPanelReleased(hud)
+    #expect(!hud.isVisible)
+    #expect(!hud.hasPanel)
+    #expect(!hud.hasHostedContent)
+    #expect(hud.hostedContentView == nil)
+
+    // Next show recreates a fresh panel and hosted view cleanly.
+    hud.show(sliderFraction: 0.90, mute: false, deviceName: "Desk")
+    await clock.waitForSleepCount(6)
+    #expect(hud.isVisible)
+    #expect(hud.hasPanel)
+    #expect(hud.hasHostedContent)
+    #expect(hud.hostedContentView !== firstHost)
+
+    // Shutdown releases the panel and hosted view immediately.
+    hud.shutdown()
+    #expect(!hud.isVisible)
+    #expect(!hud.hasPanel)
+    #expect(!hud.hasHostedContent)
   }
 }

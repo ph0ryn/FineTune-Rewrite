@@ -114,10 +114,12 @@ final class MenuBarPopupContentController: NSViewController {
 final class MenuBarPresentation: NSObject, NSPopoverDelegate {
   let statusItem: NSStatusItem
   let popupController: MenuBarPopupController
-  private let popover: NSPopover
+  private var popover: NSPopover?
   private let visibility: PopupVisibilityService
   private let willShow: () -> Void
   private let makeContent: () -> AnyView
+
+  var hasActivePopover: Bool { popover != nil }
 
   init<Content: View>(
     visibility: PopupVisibilityService, willShow: @escaping () -> Void,
@@ -126,10 +128,6 @@ final class MenuBarPresentation: NSObject, NSPopoverDelegate {
     self.visibility = visibility
     self.willShow = willShow
     self.makeContent = { AnyView(content()) }
-    popover = NSPopover()
-    // Animated resize applies a queued size against the previous target while shown, leaving the
-    // window shorter than its content after Edit/Done and clipping the header.
-    popover.animates = false
     statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     popupController = MenuBarPopupController()
     super.init()
@@ -138,8 +136,6 @@ final class MenuBarPresentation: NSObject, NSPopoverDelegate {
       systemSymbolName: "slider.horizontal.3", accessibilityDescription: "FineTune-Rewrite")
     statusItem.button?.target = self
     statusItem.button?.action = #selector(toggle)
-    popover.behavior = .transient
-    popover.delegate = self
     popupController.attach(statusItem: statusItem) { [weak self] in self?.toggle() }
   }
 
@@ -158,37 +154,56 @@ final class MenuBarPresentation: NSObject, NSPopoverDelegate {
     return popover
   }
 
-  private func mountContent() {
-    let controller = MenuBarPopupContentController(content: makeContent()) { [weak popover] size in
-      popover?.contentSize = size
-    }
-    popover.contentViewController = controller
-    // NSPopover does not load an arbitrary child controller or infer its later preferred size.
-    controller.loadViewIfNeeded()
-    popover.contentSize = controller.preferredContentSize
+  private func makeMountedPopover() -> NSPopover {
+    let popover = Self.makePopover(content: makeContent())
+    popover.behavior = .transient
+    popover.delegate = self
+    return popover
+  }
+
+  private func releasePopover(_ target: NSPopover) {
+    target.delegate = nil
+    target.contentViewController = nil
+    if popover === target { popover = nil }
   }
 
   @objc func toggle() {
-    if popover.isShown {
+    if let popover, popover.isShown {
       popover.performClose(nil)
-      if !popover.isShown { popover.contentViewController = nil }
+      if !popover.isShown { releasePopover(popover) }
     } else if let button = statusItem.button {
-      // Mount SwiftUI content only while shown so closed popovers do not observe or render in background.
-      mountContent()
+      // Create a fresh NSPopover on open and release it on close so its internal popover window
+      // does not retain RenderBox/IOSurface backing while hidden.
+      let popover = makeMountedPopover()
+      self.popover = popover
       willShow()
       popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+      if !popover.isShown { releasePopover(popover) }
     }
-    visibility.isVisible = popover.isShown
+    visibility.isVisible = popover?.isShown ?? false
   }
 
   func popoverDidClose(_ notification: Notification) {
+    if let closed = notification.object as? NSPopover {
+      guard popover === closed else {
+        closed.delegate = nil
+        closed.contentViewController = nil
+        return
+      }
+      releasePopover(closed)
+    } else if let popover {
+      releasePopover(popover)
+    }
     visibility.isVisible = false
-    popover.contentViewController = nil
   }
 
   func shutdown() {
-    popover.close()
-    popover.contentViewController = nil
+    if let popover {
+      popover.delegate = nil
+      popover.close()
+      popover.contentViewController = nil
+      self.popover = nil
+    }
     visibility.isVisible = false
     NSStatusBar.system.removeStatusItem(statusItem)
   }

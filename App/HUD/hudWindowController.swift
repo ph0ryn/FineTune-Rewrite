@@ -14,6 +14,7 @@ final class HUDWindowController {
   private let clock: DeviceBackendClock
   private var panel: NSPanel?
   private(set) var hideTask: Task<Void, Never>?
+  private(set) var idleReleaseTask: Task<Void, Never>?
   private var lastStyle: HUDStyle = .tahoe
   private var soundSettingsObserver: NSObjectProtocol?
   private var activationObserver: NSObjectProtocol?
@@ -28,6 +29,7 @@ final class HUDWindowController {
 
   var volumeWriter: ((Double) -> Void)?
   var hideDelayOverride: Duration?
+  var idleReleaseDelayOverride: Duration?
   var frameProvider: () -> NSRect? = {
     NSScreen.main?.visibleFrame ?? NSScreen.screens.first?.visibleFrame
   }
@@ -35,6 +37,7 @@ final class HUDWindowController {
   private(set) var showCallCount = 0
   private(set) var showDidUpdatePanel = false
   var isVisible: Bool { panel?.isVisible ?? false }
+  var hasPanel: Bool { panel != nil }
   /// Render seam: the hosted content must be installed once and only its state may change.
   private(set) var hostedContentView: NSView?
   var hasHostedContent: Bool { hostedContentView is NSHostingView<HUDHostView> }
@@ -63,6 +66,7 @@ final class HUDWindowController {
 
   isolated deinit {
     hideTask?.cancel()
+    idleReleaseTask?.cancel()
     if let soundSettingsObserver {
       DistributedNotificationCenter.default().removeObserver(soundSettingsObserver)
     }
@@ -70,9 +74,12 @@ final class HUDWindowController {
       NSWorkspace.shared.notificationCenter.removeObserver(activationObserver)
     }
     panel?.orderOut(nil)
+    panel?.contentView = nil
+    panel?.close()
   }
 
   func hideDelay(for style: HUDStyle) -> Duration { hideDelayOverride ?? .milliseconds(1100) }
+  var idleReleaseDelay: Duration { idleReleaseDelayOverride ?? .seconds(10) }
 
   func show(sliderFraction: Double, mute: Bool, deviceName: String) {
     showCallCount += 1
@@ -137,6 +144,8 @@ final class HUDWindowController {
   }
 
   private func present(style: HUDStyle, interactive: Bool) {
+    idleReleaseTask?.cancel()
+    idleReleaseTask = nil
     let panel = ensurePanel()
     let appearance = settingsManager.appSettings.appearance
     if lastAppliedAppearance != appearance {
@@ -184,9 +193,16 @@ final class HUDWindowController {
     hideTask = nil
     panel?.orderOut(nil)
     cachedFullscreen = nil
+    if panel != nil {
+      scheduleIdleRelease()
+    }
   }
 
-  func shutdown() { hide() }
+  func shutdown() {
+    hideTask?.cancel()
+    hideTask = nil
+    releasePanel()
+  }
   func swallowObserved() { swallowedAt = ContinuousClock.now }
 
   private func soundSettingsChanged() {
@@ -200,10 +216,39 @@ final class HUDWindowController {
     let delay = hideDelay(for: lastStyle)
     let clock = clock
     hideTask = Task { @MainActor [weak self] in
+      guard !Task.isCancelled else { return }
       do { try await clock.sleep(delay) } catch { return }
       guard !Task.isCancelled else { return }
       self?.hide()
     }
+  }
+
+  private func scheduleIdleRelease() {
+    idleReleaseTask?.cancel()
+    let delay = idleReleaseDelay
+    let clock = clock
+    idleReleaseTask = Task { @MainActor [weak self] in
+      guard !Task.isCancelled else { return }
+      do { try await clock.sleep(delay) } catch { return }
+      guard !Task.isCancelled else { return }
+      self?.releasePanel()
+    }
+  }
+
+  private func releasePanel() {
+    idleReleaseTask?.cancel()
+    idleReleaseTask = nil
+    guard let panel else { return }
+    panel.orderOut(nil)
+    panel.contentView = nil
+    panel.close()
+    self.panel = nil
+    hostedContentView = nil
+    displayState = nil
+    lastAppliedSize = nil
+    lastAppliedOrigin = nil
+    lastAppliedAppearance = nil
+    cachedFullscreen = nil
   }
 
   private func hoverChanged(_ hovering: Bool) {
