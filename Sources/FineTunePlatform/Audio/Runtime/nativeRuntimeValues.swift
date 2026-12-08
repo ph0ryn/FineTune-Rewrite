@@ -134,6 +134,10 @@ func nativeRouteFailure(_ error: FTNativeError) -> AudioRouteFailure {
     error.code == FT_NATIVE_ACTIVE_OUTPUT_MISMATCH
   {
     message = "The selected output is no longer the active device for this audio route."
+  } else if error.operation == FT_NATIVE_CREATE_TAP,
+    error.code == FT_NATIVE_TAP_NOT_FOUND
+  {
+    message = "CoreAudio did not expose the process tap in time. Prepare a new audio route."
   } else if let rejected = resolveOutputMessage(error) {
     message = rejected
   } else {

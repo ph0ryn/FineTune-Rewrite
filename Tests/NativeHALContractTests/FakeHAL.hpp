@@ -51,7 +51,8 @@ struct Aggregate {
 struct FakeHAL {
     bool usage = true, selfPID = false, microphone = false, unsupportedOutput = false;
     bool mismatchedOutputUID = false, aggregateOutput = false;
-    bool wrongTapFormat = false, wrongRate = false, wrongCertificate = false, planar = false;
+    bool wrongTapFormat = false, zeroTapOnNoErr = false, wrongRate = false,
+         wrongCertificate = false, planar = false;
     bool wrongPhysicalOutput = false, bluetooth = false, wrongDrift = false, wrongClock = false,
          wrongClockSource = false;
     UInt32 requestedDrift = 99; // Sentinel: createAggregate observed a physical device policy.
@@ -151,6 +152,10 @@ struct FakeHAL {
                          AudioObjectID &id) -> OSStatus {
             auto &f = at(c);
             ++f.creates;
+            if (f.zeroTapOnNoErr) {
+                id = 0;
+                return noErr;
+            }
             if (f.fault == Fault::tap && !f.partial)
                 return acquisitionError;
             id = f.nextID++;

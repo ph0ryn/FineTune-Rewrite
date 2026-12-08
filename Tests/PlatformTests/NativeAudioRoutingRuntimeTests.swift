@@ -1,13 +1,19 @@
+import AppKit
 import FineTuneControl
 import FineTuneDomain
-import FineTunePlatform
+import Foundation
+import NativeAudio
 import Testing
+
+@testable import FineTunePlatform
 
 @Suite("Native audio factory boundary")
 struct NativeAudioRoutingRuntimeTests {
-  private func request(_ intent: AudioCaptureIntent) -> AudioRouteRequest {
+  private func request(_ intent: AudioCaptureIntent, app: String = "fixture.app")
+    -> AudioRouteRequest
+  {
     AudioRouteRequest(
-      key: AudioRouteKey(appIdentifier: "fixture.app", deviceUID: "fixture-output", generation: 1),
+      key: AudioRouteKey(appIdentifier: app, deviceUID: "fixture-output", generation: 1),
       processRevision: 17,
       initialState: AudioOutputState(
         revision: 1, effectiveGain: 0.25, isMuted: false, processing: TapInitialState()),
@@ -56,6 +62,73 @@ struct NativeAudioRoutingRuntimeTests {
   }
 
   @Test @MainActor
+  func concurrentPreparationsAreSerializedAndCancelledWaitersSkipNative() async {
+    let probe = SerialPrepareProbe()
+    let runtime = NativeAudioRoutingRuntime(
+      resolveApp: { identifier, _ in
+        AudioApp(
+          id: 101, processObjectIDs: [501], name: identifier, icon: NSImage(),
+          bundleID: identifier)
+      },
+      retirementPool: .shared,
+      cleanupOwnerID: UUID(),
+      executePrepare: { request, _, _, _, _ in
+        await probe.run(app: request.key.appIdentifier)
+      }
+    )
+
+    let first = Task {
+      do {
+        _ = try await runtime.prepare(request(.userInitiated(sessionID: 7), app: "app.one"))
+        return AudioRouteFailureKind?.none
+      } catch let failure as AudioRouteFailure {
+        return failure.kind
+      } catch {
+        return AudioRouteFailureKind?.none
+      }
+    }
+    await probe.waitUntilStarted("app.one")
+
+    let cancelled = Task {
+      do {
+        _ = try await runtime.prepare(request(.userInitiated(sessionID: 7), app: "app.two"))
+        return AudioRouteFailureKind?.none
+      } catch let failure as AudioRouteFailure {
+        return failure.kind
+      } catch {
+        return AudioRouteFailureKind?.none
+      }
+    }
+    let third = Task {
+      do {
+        _ = try await runtime.prepare(request(.userInitiated(sessionID: 7), app: "app.three"))
+        return AudioRouteFailureKind?.none
+      } catch let failure as AudioRouteFailure {
+        return failure.kind
+      } catch {
+        return AudioRouteFailureKind?.none
+      }
+    }
+    // Yield so both queued tasks enter the preparation waiter queue while app.one holds the slot.
+    await Task.yield()
+    await Task.yield()
+    #expect(await probe.startedApps == ["app.one"])
+
+    cancelled.cancel()
+    let cancelledResult = await cancelled.value
+    #expect(cancelledResult == .cancelled)
+
+    await probe.release("app.one")
+    await probe.waitUntilStarted("app.three")
+    await probe.release("app.three")
+
+    #expect(await first.value == .bindingChanged)
+    #expect(await third.value == .bindingChanged)
+    #expect(await probe.startedApps == ["app.one", "app.three"])
+    #expect(await probe.maxConcurrent == 1)
+  }
+
+  @Test @MainActor
   func staleBindingStopsBeforeTheNativeBoundary() async {
     let runtime = NativeAudioRoutingRuntime(resolveApp: { identifier, _ in
       throw AudioAppObservationResolutionError.bindingChanged(identifier)
@@ -67,6 +140,51 @@ struct NativeAudioRoutingRuntimeTests {
       #expect(error.kind == .bindingChanged)
     } catch {
       Issue.record("Unexpected error: \(error)")
+    }
+  }
+}
+
+private actor SerialPrepareProbe {
+  private var inFlight = 0
+  private(set) var maxConcurrent = 0
+  private(set) var startedApps: [String] = []
+  private var startWaiters: [String: CheckedContinuation<Void, Never>] = [:]
+  private var gates: [String: CheckedContinuation<Void, Never>] = [:]
+  private var preReleased: Set<String> = []
+
+  func run(app: String) async -> NativePreparationPacket {
+    inFlight += 1
+    if inFlight > maxConcurrent { maxConcurrent = inFlight }
+    startedApps.append(app)
+    startWaiters.removeValue(forKey: app)?.resume()
+    if preReleased.remove(app) == nil {
+      await withCheckedContinuation { continuation in
+        gates[app] = continuation
+      }
+    }
+    inFlight -= 1
+    return NativePreparationPacket(
+      result: FT_NATIVE_FAILED,
+      pointer: nil,
+      snapshot: FTNativeRouteSnapshot(),
+      failure: FTNativeError(
+        kind: FT_NATIVE_BINDING_CHANGED, operation: FT_NATIVE_CREATE_TAP,
+        code: Int32(FT_NATIVE_TAP_NOT_FOUND)),
+      invalidation: nil)
+  }
+
+  func waitUntilStarted(_ app: String) async {
+    if startedApps.contains(app) { return }
+    await withCheckedContinuation { continuation in
+      startWaiters[app] = continuation
+    }
+  }
+
+  func release(_ app: String) {
+    if let gate = gates.removeValue(forKey: app) {
+      gate.resume()
+    } else {
+      preReleased.insert(app)
     }
   }
 }

@@ -172,6 +172,18 @@ struct NativeRouteObservationMappingTests {
   private let key = AudioRouteKey(
     appIdentifier: "fixture.app", deviceUID: "fixture-output", generation: 1)
 
+  @Test("Tap-object timeout during createTap reports bindingChanged with a specific message")
+  func createTapTimeoutMessageIsSpecific() {
+    let failure = nativeRouteFailure(
+      FTNativeError(
+        kind: FT_NATIVE_BINDING_CHANGED, operation: FT_NATIVE_CREATE_TAP,
+        code: Int32(FT_NATIVE_TAP_NOT_FOUND)))
+    #expect(failure.kind == .bindingChanged)
+    #expect(failure.stage == "createTap")
+    #expect(failure.code == Int32(FT_NATIVE_TAP_NOT_FOUND))
+    #expect(failure.message.contains("process tap"))
+  }
+
   @Test("An unknown native phase fails closed with zero revisions reported as absent")
   func unknownPhaseAndZeroRevisions() {
     var snapshot = FTNativeRouteSnapshot()

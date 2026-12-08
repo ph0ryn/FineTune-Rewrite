@@ -55,6 +55,10 @@ typedef enum FTNativeOperation {
 // are not exactly the requested physical device. This is a local code, not an OSStatus.
 enum { FT_NATIVE_ACTIVE_OUTPUT_MISMATCH = -5103 };
 
+// FT_NATIVE_BINDING_CHANGED at FT_NATIVE_CREATE_TAP: AudioHardwareCreateProcessTap returned
+// noErr with tap ID 0 (CoreAudio HAL client timed out waiting for the tap object during churn).
+enum { FT_NATIVE_TAP_NOT_FOUND = -5104 };
+
 // Operation-local codes for an FT_NATIVE_RESOLVE_OUTPUT rejection, which always reports
 // FT_NATIVE_UNSUPPORTED. Each names the observed condition that failed so a failure stays
 // attributable after the device state changed; none of them is an OSStatus or a HAL selector.

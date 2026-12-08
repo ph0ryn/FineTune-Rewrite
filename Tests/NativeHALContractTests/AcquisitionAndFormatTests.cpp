@@ -534,7 +534,33 @@ void interleavedSkipsInputScratchAllocation() {
     }
 }
 
-constexpr std::array<CaseUnit, 12> cases{{
+void createTapZeroIDReportsBindingChanged() {
+    inputs = 2;
+    resetFixture();
+    hal.zeroTapOnNoErr = true;
+    FTNativeRoute *p = nullptr;
+    FTNativeError error{};
+    const auto r = request(state());
+    CHECK(ft_native_route_prepare(&r, &p, &error) == FT_NATIVE_FAILED);
+    CHECK(p == nullptr && hal.starts == 0 && hal.resources() == 0);
+    CHECK(error.kind == FT_NATIVE_BINDING_CHANGED);
+    CHECK(error.operation == FT_NATIVE_CREATE_TAP);
+    CHECK(error.code == FT_NATIVE_TAP_NOT_FOUND);
+
+    // Non-zero OSStatus from createTap remains a native failure carrying the exact OS status.
+    resetFixture();
+    hal.fault = Fault::tap;
+    hal.partial = false;
+    p = nullptr;
+    error = {};
+    CHECK(ft_native_route_prepare(&r, &p, &error) == FT_NATIVE_FAILED);
+    CHECK(p == nullptr && hal.starts == 0 && hal.resources() == 0);
+    CHECK(error.kind == FT_NATIVE_FAILURE);
+    CHECK(error.operation == FT_NATIVE_CREATE_TAP);
+    CHECK(error.code == acquisitionError);
+}
+
+constexpr std::array<CaseUnit, 13> cases{{
     {"Tests/NativeHALContractTests/main.cpp::activeMemberMismatchRejected",
      activeMemberMismatchRejected},
     {"Tests/NativeHALContractTests/main.cpp::activeMemberChangeBlocksHandoff",
@@ -553,6 +579,8 @@ constexpr std::array<CaseUnit, 12> cases{{
     {"Tests/NativeHALContractTests/main.cpp::bluetoothTapPolicy", bluetoothTapPolicy},
     {"Tests/NativeHALContractTests/main.cpp::interleavedSkipsInputScratchAllocation",
      interleavedSkipsInputScratchAllocation},
+    {"Tests/NativeHALContractTests/main.cpp::createTapZeroIDReportsBindingChanged",
+     createTapZeroIDReportsBindingChanged},
 }};
 
 } // namespace

@@ -131,6 +131,61 @@ struct AudioControllerLifecycleTests {
     await controller.shutdown()
   }
 
+  @Test("A late createTap timeout on a superseded output does not latch or block the replacement")
+  func lateCreateTapTimeoutDoesNotLatchReplacement() async throws {
+    let tapTimeout = AudioRouteFailure(
+      kind: .bindingChanged, stage: "createTap", code: -5104,
+      message: "CoreAudio did not expose the process tap in time. Prepare a new audio route.")
+    let settings = InMemoryControlSettingsStore(explicitUserCaptureEnabled: true)
+    let runtime = ControlledRoutingRuntime()
+    runtime.holdPreparation = ["A"]
+    runtime.onPrepareRequest = { request, _ in request.key.deviceUID == "A" ? tapTimeout : nil }
+    defer { runtime.releaseAllHeldGates() }
+    let controller = makeController(settings: settings, runtime: runtime)
+    let replacement = AudioOutputDescriptor(
+      uid: "B", bindingRevision: 1, supportsAutoEQ: true, processingGain: 0.5, volume: 0.6,
+      isMuted: false)
+    controller.observeApplications([application])
+    controller.observeOutputs([a], defaultUID: "A")
+    try await waitForPreparationStarted(count: 1, runtime: runtime, controller: controller)
+    controller.observeOutputs([replacement], defaultUID: "B")
+    runtime.releasePreparation("A")
+    await controller.waitForCurrentWork()
+    #expect(runtime.requests.map(\.key.deviceUID) == ["A", "B"])
+    #expect(controller.activeDeviceUIDs(for: application.identifier) == ["B"])
+    #expect(controller.captureRetryFailure == nil)
+    #expect(controller.routeFailure == nil)
+    await controller.shutdown()
+  }
+
+  @Test("An exhausted createTap timeout on one output recovers automatically on a new output")
+  func exhaustedCreateTapTimeoutRecoversOnOutputSwitch() async throws {
+    let tapTimeout = AudioRouteFailure(
+      kind: .bindingChanged, stage: "createTap", code: -5104,
+      message: "CoreAudio did not expose the process tap in time. Prepare a new audio route.")
+    let settings = InMemoryControlSettingsStore(explicitUserCaptureEnabled: true)
+    let runtime = ControlledRoutingRuntime()
+    runtime.onPrepareRequest = { request, _ in request.key.deviceUID == "A" ? tapTimeout : nil }
+    let controller = makeController(settings: settings, runtime: runtime)
+    let replacement = AudioOutputDescriptor(
+      uid: "B", bindingRevision: 1, supportsAutoEQ: true, processingGain: 0.5, volume: 0.6,
+      isMuted: false)
+    controller.observeApplications([application])
+    controller.observeOutputs([a], defaultUID: "A")
+    await controller.waitForCurrentWork()
+    // Retried once on A, then stopped without latching captureRetryFailures.
+    #expect(runtime.requests.map(\.key.deviceUID) == ["A", "A"])
+    #expect(controller.routeFailure == tapTimeout)
+    #expect(controller.captureRetryFailure == nil)
+
+    controller.observeOutputs([replacement], defaultUID: "B")
+    await controller.waitForCurrentWork()
+    #expect(runtime.requests.map(\.key.deviceUID) == ["A", "A", "B"])
+    #expect(controller.activeDeviceUIDs(for: application.identifier) == ["B"])
+    #expect(controller.routeFailure == nil)
+    await controller.shutdown()
+  }
+
   @Test("Passive binding churn cannot stack acquisitions or erase the pending native failure")
   func pendingPassiveChurnDoesNotAccumulateAcquisitions() async throws {
     let failure = AudioRouteFailure(

@@ -790,8 +790,11 @@ FTNativeResult prepareWithHal(const FTNativeRouteRequest *request, FTNativeRoute
     };
     auto status = api.createTap(api.context, route->processes.data(),
                                 static_cast<UInt32>(route->processes.size()), route->tap);
-    if (status != noErr || route->tap == 0)
+    if (status != noErr)
         return abort(failure(FT_NATIVE_FAILURE, FT_NATIVE_CREATE_TAP, status));
+    if (route->tap == 0)
+        return abort(
+            failure(FT_NATIVE_BINDING_CHANGED, FT_NATIVE_CREATE_TAP, FT_NATIVE_TAP_NOT_FOUND));
     status = api.inspectTap(api.context, route->tap, route->tapDescription);
     if (status != noErr)
         return abort(failure(FT_NATIVE_FAILURE, FT_NATIVE_READ_TAP, status));
