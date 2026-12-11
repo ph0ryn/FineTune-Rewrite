@@ -87,6 +87,13 @@ Status RoutePipeline::mapAndGain(InputBuffer input, OutputBuffer output,
     const auto left = std::min(p.preferredLeft, output.channels - 1);
     const auto right = std::min(p.preferredRight, output.channels - 1);
     const auto written = static_cast<std::size_t>(frames) * output.channels;
+    // Factor gain += (target - gain) * coefficient into one multiply-add per frame.
+    const double retained = 1.0 - p.rampCoefficient;
+    const double targetContribution = static_cast<double>(p.targetGain) * p.rampCoefficient;
+    const auto advanceGain = [&]() noexcept {
+        currentGain_ = currentGain_ * retained + targetContribution;
+        return currentGain() * p.crossfade * p.outputGate;
+    };
     // A zero coefficient is already steady state: the ramp recurrence keeps `currentGain_` where it
     // is, so the target is never reached and must not be snapped to. A positive coefficient ends
     // the exponential tail by snapping once it is within one ulp-scale distance of the target.
@@ -97,7 +104,7 @@ Status RoutePipeline::mapAndGain(InputBuffer input, OutputBuffer output,
         if (!gainHeldByZeroRamp) {
             currentGain_ = p.targetGain;
         }
-        const float gain = currentGain_ * p.crossfade * p.outputGate;
+        const float gain = currentGain() * p.crossfade * p.outputGate;
         if (gain == 1.0F) {
             if (input.data != output.data) {
                 std::copy_n(input.data, written, output.data);
@@ -109,8 +116,7 @@ Status RoutePipeline::mapAndGain(InputBuffer input, OutputBuffer output,
         for (std::size_t frame = 0; frame < frames; ++frame) {
             // An exponential, per-frame ramp. Initial gain is supplied before activation;
             // there is no implicit gain=1 first buffer or extra startup gate here.
-            currentGain_ += (p.targetGain - currentGain_) * p.rampCoefficient;
-            const float gain = currentGain_ * p.crossfade * p.outputGate;
+            const float gain = advanceGain();
             const float *source = input.data + frame * input.channels;
             float *destination = output.data + frame * output.channels;
             for (std::size_t channel = 0; channel < output.channels; ++channel) {
@@ -120,8 +126,7 @@ Status RoutePipeline::mapAndGain(InputBuffer input, OutputBuffer output,
     } else if ((input.channels == 2 && output.channels > 2) || input.channels == 1) {
         // Channel-layout branching is hoisted out of the frame loop for the upmix paths too.
         for (std::size_t frame = 0; frame < frames; ++frame) {
-            currentGain_ += (p.targetGain - currentGain_) * p.rampCoefficient;
-            const float gain = currentGain_ * p.crossfade * p.outputGate;
+            const float gain = advanceGain();
             const float *source = input.data + frame * input.channels;
             float *destination = output.data + frame * output.channels;
             const float first = source[0] * gain;
@@ -133,8 +138,7 @@ Status RoutePipeline::mapAndGain(InputBuffer input, OutputBuffer output,
     } else {
         const auto copied = std::min(input.channels, output.channels);
         for (std::size_t frame = 0; frame < frames; ++frame) {
-            currentGain_ += (p.targetGain - currentGain_) * p.rampCoefficient;
-            const float gain = currentGain_ * p.crossfade * p.outputGate;
+            const float gain = advanceGain();
             const float *source = input.data + frame * input.channels;
             float *destination = output.data + frame * output.channels;
             for (std::size_t channel = 0; channel < copied; ++channel) {

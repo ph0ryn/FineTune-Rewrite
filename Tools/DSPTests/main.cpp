@@ -351,6 +351,33 @@ void dynamicsNumericalBoundaries() {
            "shared loudness gain preserves a short stereo sound from its first sample");
     expect(allocationCount == 0, "loudness processing does not allocate");
 }
+void routePipelineVolumeSettles() {
+    // Match the native route's 30 ms time constant at 48 kHz, in 10 ms stereo blocks.
+    constexpr std::uint32_t frames = 480;
+    std::array<float, frames * 2> input{}, output{};
+    input.fill(1.0F);
+    RouteParameters parameters;
+    parameters.rampCoefficient = timeConstantCoefficient(30, 1000.0F / 48000);
+    RoutePipeline route(1.0F);
+    for (float target : {0.5F, 1.0F}) {
+        const float start = route.currentGain();
+        parameters.targetGain = target;
+        for (int block = 1; block <= 100; ++block) {
+            expect(route.mapAndGain({input.data(), frames, 2}, {output.data(), frames, 2},
+                                    parameters) == Status::ok,
+                   "volume ramp accepts a stereo block");
+            if (block == 30) {
+                const double expected = target + (start - target) * std::exp(-10.0);
+                expect(std::abs(output.back() - expected) < 1.0e-7,
+                       "volume follows the exponential tail after ten time constants");
+            }
+        }
+        expect(route.currentGain() == target, "volume settles exactly at the requested gain");
+        expect(std::all_of(output.begin(), output.end(),
+                           [target](float sample) { return sample == target; }),
+               "both channels render the settled gain throughout the block");
+    }
+}
 void routePipelineZeroRamp() {
     constexpr std::uint32_t frames = 8;
     std::array<float, frames * 2> input{};
@@ -413,6 +440,7 @@ int main(int argc, char **argv) {
          copiedConfigurationOwnsFreshHistory},
         {"Tools/DSPTests/main.cpp::planarChannelsAndInvalidViews", planarChannelsAndInvalidViews},
         {"Tools/DSPTests/main.cpp::dynamicsNumericalBoundaries", dynamicsNumericalBoundaries},
+        {"Tools/DSPTests/main.cpp::routePipelineVolumeSettles", routePipelineVolumeSettles},
         {"Tools/DSPTests/main.cpp::routePipelineZeroRamp", routePipelineZeroRamp},
     };
     std::vector<finetune::test::NativeTestResult> results;

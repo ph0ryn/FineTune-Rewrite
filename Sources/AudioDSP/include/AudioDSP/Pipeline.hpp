@@ -31,11 +31,12 @@ class RoutePipeline {
     explicit RoutePipeline(float initialGain) noexcept : currentGain_(initialGain) {}
     RoutePipeline(const RoutePipeline &) = delete;
     RoutePipeline &operator=(const RoutePipeline &) = delete;
-    float currentGain() const noexcept { return currentGain_; }
+    float currentGain() const noexcept { return static_cast<float>(currentGain_); }
     Status mapAndGain(InputBuffer input, OutputBuffer output, RouteParameters parameters) noexcept;
 
   private:
-    float currentGain_;
+    // At audio sample rates, ramp steps fall below float precision before the gain settles.
+    double currentGain_;
 };
 
 // Compatibility layout policy, evaluated while preparing a route rather than in a HAL callback.
