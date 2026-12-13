@@ -26,6 +26,44 @@ extension AudioController {
     }
   }
 
+  // One timer per failed app. A passive inventory refresh must neither trigger a retry
+  // nor restart the backoff. Leave the failure visible to diagnostics until commit.
+  private func scheduleRecovery(_ identifier: String) {
+    guard recoveryTasks[identifier] == nil, canRecover(identifier) else { return }
+    recoveryTasks[identifier] = Task { [weak self] in
+      var seconds = 1
+      while !Task.isCancelled {
+        do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
+        guard let self, !Task.isCancelled else { return }
+        guard self.canRecover(identifier) else {
+          self.recoveryTasks[identifier] = nil
+          return
+        }
+        if self.routingTasks[identifier] == nil, self.applicationObservationFailure == nil,
+          self.outputObservationFailure == nil
+        {
+          self.captureRetryFailures[identifier] = nil
+          self.exhaustedBindingPlans[identifier] = nil
+          self.retryFailedRetirements(for: identifier)
+          self.reconcile(identifier, retryOnBindingChange: false)
+        }
+        seconds = min(seconds * 2, 60)
+      }
+    }
+  }
+
+  private func canRecover(_ identifier: String) -> Bool {
+    guard captureIntent != .none, !knownPermissionDenied, app(identifier) != nil,
+      !settingsStore.isIgnored(identifier),
+      let failure = captureRetryFailures[identifier]?.failure ?? routeFailures[identifier]
+    else { return false }
+    switch failure.kind {
+    case .unavailable: return failure.stage != "capture-metadata"
+    case .nativeFailure, .bindingChanged: return true
+    case .permissionDenied, .captureNotRequested, .unsupported, .cancelled: return false
+    }
+  }
+
   func reconcileAll(force: Bool = false, explicitRetry: Bool = false) {
     for application in applications {
       reconcile(application.identifier, force: force, explicitRetry: explicitRetry)
@@ -64,6 +102,7 @@ extension AudioController {
       chosen = [fallback]
     }
     if let failure = captureRetryFailures[identifier], chosen.isEmpty || failure.blocks(chosen) {
+      scheduleRecovery(identifier)
       return
     }
     guard !chosen.isEmpty else {
@@ -136,6 +175,9 @@ extension AudioController {
         plan, identifier: identifier, generation: generation, runtime: runtime, force: force,
         retryRevision: retryRevision)
       self.finishRoutingWork(workID)
+      defer {
+        if self.plans[identifier] != nil { self.scheduleRecovery(identifier) }
+      }
       guard let bindingFailure, self.generations[identifier] == generation else { return }
       if retryOnBindingChange {
         // The native binding may stabilize without another inventory notification.
@@ -304,6 +346,7 @@ extension AudioController {
       // Reused owners can fail while a new output commits; partial success is not recovery.
       if usableActiveRoutes(identifier, plan: plan).count == plan.outputs.count {
         routeFailures[identifier] = nil
+        recoveryTasks.removeValue(forKey: identifier)?.cancel()
       }
     } catch {
       let isCurrent = generations[identifier] == generation && captureIntent != .none
@@ -463,7 +506,7 @@ extension AudioController {
         if self.owned[record.key] != nil && !(error is CancellationError)
           && !(record.isClosing && reason.kind == .cancelled)
         {
-          self.routeFailures[record.key.appIdentifier] = reason
+          self.receive(AudioRouteObservation(key: record.key, phase: .failed, failure: reason))
         }
       }
     }
@@ -489,7 +532,11 @@ extension AudioController {
     } else {
       phase = incoming.phase
     }
-    let failure = incoming.failure ?? prior?.failure
+    let missingFailure =
+      incoming.phase == .failed && incoming.failure == nil && prior?.failure == nil
+        && incoming.cleanupFailure == nil && prior?.cleanupFailure == nil
+      ? AudioRouteFailure(stage: "route", message: "Audio processing stopped.") : nil
+    let failure = incoming.failure ?? prior?.failure ?? missingFailure
     let cleanupFailure = incoming.cleanupFailure ?? prior?.cleanupFailure
     let hasPeak =
       (phase == .committed || phase == .firstApplied) && failure == nil && cleanupFailure == nil
@@ -522,11 +569,12 @@ extension AudioController {
         retirementWaiters.removeValue(forKey: incoming.key)?.resume()
       }
     }
-    if let error = routeFailureForDisplay(incoming, record: record) {
+    if let error = routeFailureForDisplay(incoming, record: record) ?? missingFailure {
       let isActive = active[incoming.key.appIdentifier]?[incoming.key.deviceUID] == incoming.key
       let relevant = generations[incoming.key.appIdentifier] == incoming.key.generation || isActive
       if relevant {
         routeFailures[incoming.key.appIdentifier] = error
+        if isActive && !record.isClosing { scheduleRecovery(incoming.key.appIdentifier) }
         if error.kind == .permissionDenied,
           captureIntent == .userInitiated(sessionID: record.sessionID)
         {
@@ -611,10 +659,11 @@ extension AudioController {
     try await retirement(record).value
   }
 
-  /// Only an explicit capture retry can replace a terminal failed task. In-flight/PENDING work
+  /// Recovery replaces only completed failed tasks. In-flight/PENDING work
   /// is still joined, and unresolved warnings stay until the owner's actual retirement ACK.
-  func retryFailedRetirements() {
+  func retryFailedRetirements(for identifier: String? = nil) {
     for record in owned.values {
+      if let identifier, record.key.appIdentifier != identifier { continue }
       guard let attempt = record.retirementAttempt, attempt.isFinished, attempt.failure != nil
       else { continue }
       retirementTasks[record.key] = nil
@@ -694,6 +743,7 @@ extension AudioController {
       cancelPreparation(for: identifier)
     }
     pendingReconciliations[identifier] = nil
+    recoveryTasks.removeValue(forKey: identifier)?.cancel()
     plans[identifier] = nil
     exhaustedBindingPlans[identifier] = nil
     for record in owned.values where record.key.appIdentifier == identifier {

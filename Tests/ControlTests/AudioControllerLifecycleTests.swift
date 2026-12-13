@@ -131,6 +131,52 @@ struct AudioControllerLifecycleTests {
     await controller.shutdown()
   }
 
+  @Test("Transient failures recover without touching another app or waiting for an observation")
+  func automaticRecoveryIsAppScoped() async throws {
+    let runtime = ControlledRoutingRuntime()
+    var failures = 0
+    runtime.onPrepareRequest = { request, _ in
+      guard request.key.appIdentifier == "unit.player", failures < 2 else { return nil }
+      failures += 1
+      return AudioRouteFailure(stage: "createTap", message: "Temporary failure")
+    }
+    let controller = makeController(
+      settings: InMemoryControlSettingsStore(explicitUserCaptureEnabled: true), runtime: runtime)
+    defer { controller.suspend() }
+    let other = AudioApplicationDescriptor(
+      identifier: "unit.other", processID: 102, processRevision: 1,
+      displayName: "Other", bundleID: "unit.other")
+    controller.observeApplications([application, other])
+    controller.observeOutputs([a], defaultUID: "A")
+    await controller.waitForCurrentWork()
+    #expect(controller.captureRetryFailure != nil)
+    try await runtime.waitForPreparationStarted(count: 4)
+    await controller.waitForCurrentWork()
+    #expect(runtime.requests.filter { $0.key.appIdentifier == other.identifier }.count == 1)
+    #expect(controller.activeDeviceUIDs(for: application.identifier) == ["A"])
+    #expect(controller.routeFailure == nil && controller.captureRetryFailure == nil)
+    await controller.shutdown()
+  }
+
+  @Test("An active route that stops without error details is replaced automatically")
+  func failedActiveRouteRecovers() async throws {
+    let runtime = ControlledRoutingRuntime()
+    let controller = makeController(
+      settings: InMemoryControlSettingsStore(explicitUserCaptureEnabled: true), runtime: runtime)
+    defer { controller.suspend() }
+    controller.observeApplications([application])
+    controller.observeOutputs([a], defaultUID: "A")
+    await controller.waitForCurrentWork()
+    let first = try #require(runtime.handle("A"))
+    first.onObservation?(AudioRouteObservation(key: first.key, phase: .failed))
+    try await runtime.waitForPreparationStarted(count: 2)
+    await controller.waitForCurrentWork()
+    #expect(first.retired)
+    #expect(runtime.handle("A")?.rendering == true)
+    #expect(controller.routeFailure == nil)
+    await controller.shutdown()
+  }
+
   @Test("A missing process group stops retrying until a fresh process binding arrives")
   func missingGroupRecoversOnProcessChange() async {
     let missing = AudioRouteFailure(

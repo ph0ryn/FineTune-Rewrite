@@ -50,6 +50,7 @@ public final class AudioController: AudioCommandHandling {
   var owned: [AudioRouteKey: ManagedAudioRoute] = [:]
   var active: [String: [String: AudioRouteKey]] = [:]
   var captureRetryFailures: [String: AudioCaptureRetryFailure] = [:]
+  @ObservationIgnored var recoveryTasks: [String: Task<Void, Never>] = [:]
   @ObservationIgnored var exhaustedBindingPlans: [String: AudioRoutePlan] = [:]
   var captureRetryRevision: UInt64 = 0
   var routeRetryRevisions: [String: UInt64] = [:]

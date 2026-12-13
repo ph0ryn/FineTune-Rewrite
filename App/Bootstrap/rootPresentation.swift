@@ -202,15 +202,6 @@ final class RootPresentation {
     {
       messages.append(cleanupWarning)
     }
-    let generation = routes.map(\.key.generation).max()
-    if isRouteRequested(for: identifier, routeQuery: routeQuery), messages.isEmpty,
-      routes.contains(where: {
-        $0.key.generation == generation && $0.phase == .failed
-          && $0.failure == nil && $0.cleanupFailure == nil
-      })
-    {
-      messages.append(routeWarning)
-    }
     var included: Set<String> = []
     return messages.filter { included.insert($0).inserted }
   }
@@ -228,14 +219,16 @@ final class RootPresentation {
       }
       || (!observations.contains { $0.failure == failure }
         && observations.contains { $0.cleanupFailure == failure })
-    if cleanupOnly { return cleanupWarning }
+    // Only outstanding owners above can report cleanup. Retired observations are history.
+    if cleanupOnly { return nil }
     switch failure.kind {
     case .captureNotRequested: return nil
     case .permissionDenied:
       return "Allow audio recording for FineTune-Rewrite in System Settings."
     case .unsupported where failure.scope == .outputBinding:
       return "This output doesn’t support app audio processing. Choose another output."
-    default: return routeWarning
+    case .unsupported: return "FineTune can’t process audio from this app."
+    default: return nil
     }
   }
 
@@ -271,12 +264,8 @@ final class RootPresentation {
     return visible.isEmpty ? nil : visible.joined(separator: "\n")
   }
 
-  private var routeWarning: String {
-    "FineTune couldn’t apply this app’s audio settings. Use Retry Audio in the mixer."
-  }
-
   private var cleanupWarning: String {
-    "An app’s audio controls couldn’t be reset. Use Retry Audio in the mixer."
+    "FineTune couldn’t release an audio device."
   }
 
   private var captureNotice: MixerCaptureNotice? {
@@ -292,8 +281,6 @@ final class RootPresentation {
           "Audio capture permission was denied. Review FineTune-Rewrite’s access in System Settings.",
         action: .openSettings)
     }
-    // Per-app acquisition failures use the same row/global ownership as other route faults.
-    // Retry is always available in the header; a second acquisition banner adds no recovery action.
     let controller = graph.controller
     let sharedFailure =
       controller.commandFailure ?? controller.applicationObservationFailure

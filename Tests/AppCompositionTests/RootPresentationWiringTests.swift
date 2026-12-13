@@ -319,7 +319,7 @@ struct RootPresentationWiringTests {
   }
 
   @Test(
-    "Route warnings give a recovery action without exposing native diagnostics",
+    "Transient failures do not prompt users to retry or expose native diagnostics",
     arguments: [Int32?(560_947_818), nil],
     [AudioRouteFailureKind.nativeFailure, .bindingChanged])
   func routeStatusFormatting(code: Int32?, kind: AudioRouteFailureKind) async throws {
@@ -345,9 +345,7 @@ struct RootPresentationWiringTests {
     route.onObservation?(
       AudioRouteObservation(
         key: route.key, phase: .failed, failure: failure, cleanupFailure: failure))
-    let expected =
-      "FineTune couldn’t apply this app’s audio settings. Use Retry Audio in the mixer.\n"
-      + "An app’s audio controls couldn’t be reset. Use Retry Audio in the mixer."
+    let expected = "FineTune couldn’t release an audio device."
 
     let presentation = fixture.presentation()
     let snapshot = presentation.mixerSnapshot()
@@ -357,7 +355,7 @@ struct RootPresentationWiringTests {
     await controller.shutdown()
   }
 
-  @Test("Failed route without details shows fallback warning; stopped retired fault is hidden")
+  @Test("A failed route without details recovers silently and stays hidden after stop")
   func fallbackAndStoppedRouteProjection() async throws {
     let runtime = RoutingProbeRuntime()
     let fixture = try RootPresentationFixture(runtime: runtime)
@@ -377,9 +375,8 @@ struct RootPresentationWiringTests {
     route.onObservation?(AudioRouteObservation(key: route.key, phase: .failed))
 
     let presentation = fixture.presentation()
-    #expect(
-      presentation.mixerSnapshot().apps.first?.routeStatus
-        == "FineTune couldn’t apply this app’s audio settings. Use Retry Audio in the mixer.")
+    #expect(presentation.mixerSnapshot().apps.first?.routeStatus == nil)
+    #expect(presentation.settingsSnapshot().error == nil)
 
     controller.perform(.stopCapture)
     await controller.shutdown()
@@ -416,12 +413,15 @@ struct RootPresentationWiringTests {
     await controller.waitForCurrentWork()
     let live = try #require(runtime.handle("speaker"))
 
-    // Every row owns a failed route, so only request identity can hide its fault message.
+    let unsupported = AudioRouteFailure(
+      kind: .unsupported, stage: "resolveOutput", message: "Unsupported", scope: .outputBinding)
     for identifier in ["unit.idle", "unit.ignored"] {
       let key = AudioRouteKey(appIdentifier: identifier, deviceUID: "speaker", generation: 1)
-      controller.routeObservations[key] = AudioRouteObservation(key: key, phase: .failed)
+      controller.routeFailures[identifier] = unsupported
+      controller.routeObservations[key] = AudioRouteObservation(
+        key: key, phase: .failed, failure: unsupported)
     }
-    live.onObservation?(AudioRouteObservation(key: live.key, phase: .failed))
+    live.onObservation?(AudioRouteObservation(key: live.key, phase: .failed, failure: unsupported))
     let snapshot = fixture.presentation().mixerSnapshot()
     #expect(snapshot.apps.first { $0.id == "unit.live" }?.routeStatus != nil)
     #expect(snapshot.apps.first { $0.id == "unit.idle" }?.routeStatus == nil)
@@ -444,7 +444,7 @@ struct RootPresentationWiringTests {
 
     let presentation = fixture.presentation()
     let snapshot = presentation.mixerSnapshot()
-    let warning = "An app’s audio controls couldn’t be reset. Use Retry Audio in the mixer."
+    let warning = "FineTune couldn’t release an audio device."
     #expect(snapshot.error == warning)
     #expect(presentation.settingsSnapshot().error == snapshot.error)
 
