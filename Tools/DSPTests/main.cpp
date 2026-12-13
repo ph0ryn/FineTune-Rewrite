@@ -378,6 +378,23 @@ void routePipelineVolumeSettles() {
                "both channels render the settled gain throughout the block");
     }
 }
+void routePipelineSilence() {
+    constexpr std::uint32_t frames = 480;
+    std::array<float, frames> input{};
+    std::array<float, frames * 2> output{};
+    input.fill(1.0F);
+    RoutePipeline route(1.0F);
+    RouteParameters parameters;
+    parameters.targetGain = 0;
+    parameters.rampCoefficient = timeConstantCoefficient(30, 1000.0F / 48000);
+    for (int block = 0; block < 100; ++block) {
+        expect(route.mapAndGain({input.data(), frames, 1}, {output.data(), frames, 2},
+                                parameters) == Status::ok,
+               "mono to stereo volume ramp succeeds");
+    }
+    expect(std::all_of(output.begin(), output.end(), [](float sample) { return sample == 0; }),
+           "mono to stereo ramp settles at digital silence");
+}
 void routePipelineZeroRamp() {
     constexpr std::uint32_t frames = 8;
     std::array<float, frames * 2> input{};
@@ -441,6 +458,7 @@ int main(int argc, char **argv) {
         {"Tools/DSPTests/main.cpp::planarChannelsAndInvalidViews", planarChannelsAndInvalidViews},
         {"Tools/DSPTests/main.cpp::dynamicsNumericalBoundaries", dynamicsNumericalBoundaries},
         {"Tools/DSPTests/main.cpp::routePipelineVolumeSettles", routePipelineVolumeSettles},
+        {"Tools/DSPTests/main.cpp::routePipelineSilence", routePipelineSilence},
         {"Tools/DSPTests/main.cpp::routePipelineZeroRamp", routePipelineZeroRamp},
     };
     std::vector<finetune::test::NativeTestResult> results;

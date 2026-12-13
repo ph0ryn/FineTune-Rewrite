@@ -87,30 +87,31 @@ Status RoutePipeline::mapAndGain(InputBuffer input, OutputBuffer output,
     const auto left = std::min(p.preferredLeft, output.channels - 1);
     const auto right = std::min(p.preferredRight, output.channels - 1);
     const auto written = static_cast<std::size_t>(frames) * output.channels;
+    // A zero coefficient holds the current gain, even within snapping distance.
+    const bool held = p.rampCoefficient == 0.0F;
+    const bool steady = held || std::abs(p.targetGain - currentGain_) < steadyGainEpsilon;
+    if (steady && !held) {
+        currentGain_ = p.targetGain;
+    }
+    const float blockGain = currentGain() * p.crossfade * p.outputGate;
     // Factor gain += (target - gain) * coefficient into one multiply-add per frame.
     const double retained = 1.0 - p.rampCoefficient;
     const double targetContribution = static_cast<double>(p.targetGain) * p.rampCoefficient;
     const auto advanceGain = [&]() noexcept {
+        if (steady) {
+            return blockGain;
+        }
         currentGain_ = currentGain_ * retained + targetContribution;
         return currentGain() * p.crossfade * p.outputGate;
     };
-    // A zero coefficient is already steady state: the ramp recurrence keeps `currentGain_` where it
-    // is, so the target is never reached and must not be snapped to. A positive coefficient ends
-    // the exponential tail by snapping once it is within one ulp-scale distance of the target.
-    const bool gainHeldByZeroRamp = p.rampCoefficient == 0.0F;
-    if (input.channels == output.channels &&
-        (gainHeldByZeroRamp || std::abs(p.targetGain - currentGain_) < steadyGainEpsilon)) {
+    if (input.channels == output.channels && steady) {
         // Steady-state fast path: one constant gain for the whole block, vectorized.
-        if (!gainHeldByZeroRamp) {
-            currentGain_ = p.targetGain;
-        }
-        const float gain = currentGain() * p.crossfade * p.outputGate;
-        if (gain == 1.0F) {
+        if (blockGain == 1.0F) {
             if (input.data != output.data) {
                 std::copy_n(input.data, written, output.data);
             }
         } else {
-            multiplyBlock(input.data, output.data, written, gain);
+            multiplyBlock(input.data, output.data, written, blockGain);
         }
     } else if (input.channels == output.channels) {
         for (std::size_t frame = 0; frame < frames; ++frame) {
