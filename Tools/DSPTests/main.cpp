@@ -395,6 +395,23 @@ void routePipelineSilence() {
     expect(std::all_of(output.begin(), output.end(), [](float sample) { return sample == 0; }),
            "mono to stereo ramp settles at digital silence");
 }
+void crossfadeEndpoint() {
+    constexpr std::uint32_t frames = 480;
+    std::array<float, frames> input{}, output{};
+    input.fill(1.0F);
+    RouteParameters parameters;
+    CrossfadeState fade;
+    fade.totalSamples = frames;
+    fade.beginCrossfading();
+    expect(fade.advance(frames) == Status::ok, "crossfade reaches its endpoint");
+    parameters.crossfade = fade.primaryMultiplier();
+    RoutePipeline primary(1.0F);
+    expect(primary.mapAndGain({input.data(), frames, 1}, {output.data(), frames, 1}, parameters) ==
+               Status::ok,
+           "pipeline accepts the final primary crossfade multiplier");
+    expect(std::all_of(output.begin(), output.end(), [](float sample) { return sample == 0; }),
+           "primary ends at digital silence");
+}
 void routePipelineZeroRamp() {
     constexpr std::uint32_t frames = 8;
     std::array<float, frames * 2> input{};
@@ -459,6 +476,7 @@ int main(int argc, char **argv) {
         {"Tools/DSPTests/main.cpp::dynamicsNumericalBoundaries", dynamicsNumericalBoundaries},
         {"Tools/DSPTests/main.cpp::routePipelineVolumeSettles", routePipelineVolumeSettles},
         {"Tools/DSPTests/main.cpp::routePipelineSilence", routePipelineSilence},
+        {"Tools/DSPTests/main.cpp::crossfadeEndpoint", crossfadeEndpoint},
         {"Tools/DSPTests/main.cpp::routePipelineZeroRamp", routePipelineZeroRamp},
     };
     std::vector<finetune::test::NativeTestResult> results;

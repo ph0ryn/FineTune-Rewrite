@@ -195,7 +195,7 @@ float CrossfadeState::primaryMultiplier() const noexcept {
     case CrossfadePhase::warmingUp:
         return 1;
     case CrossfadePhase::crossfading:
-        return std::cos(progress * std::numbers::pi_v<float> / 2);
+        return progress == 1 ? 0.0F : std::cos(progress * std::numbers::pi_v<float> / 2);
     }
     return std::numeric_limits<float>::quiet_NaN();
 }
