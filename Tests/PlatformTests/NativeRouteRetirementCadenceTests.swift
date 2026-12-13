@@ -7,6 +7,26 @@ import Testing
 /// One route driven by a scripted owner: no Core Audio object is created, retired, or released.
 @Suite("Native route retirement and polling cadence", .timeLimit(.minutes(1)))
 struct NativeRouteRetirementCadenceTests {
+  @Test("Capture diagnostics sample sustained silence once per last audible callback")
+  func captureDiagnostics() {
+    var gate = CaptureSilenceDiagnostics()
+    var timing = FTNativeTimingSnapshot()
+    func sample() -> Bool { gate.shouldObserve(timing) }
+    timing.enabled = true
+    timing.sample_rate = 44100
+    timing.zero_input_frames = 44099
+    #expect(!sample())
+    timing.zero_input_frames = 44100
+    #expect(sample())
+    timing.zero_input_frames *= 2
+    #expect(!sample())
+    timing.last_nonzero_host_ticks = 50
+    #expect(sample())
+    timing.enabled = false
+    timing.last_nonzero_host_ticks = 60
+    #expect(!sample())
+  }
+
   private let key = AudioRouteKey(
     appIdentifier: "fixture.app", deviceUID: "fixture-output", generation: 3)
 

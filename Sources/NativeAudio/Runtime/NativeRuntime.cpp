@@ -996,7 +996,7 @@ extern "C" FTNativeResult ft_native_route_observe_hal(const FTNativeRoute *route
         !route->render->realtime.timing.isEnabled())
         return FT_NATIVE_FAILED;
     route->api.observe(route->aggregate, route->tap, route->physical, route->tapDescription,
-                       *observation);
+                       route->processes, route->pids, *observation);
     return FT_NATIVE_OK;
 }
 extern "C" FTNativeResult ft_native_route_invalidation(const FTNativeRoute *route,

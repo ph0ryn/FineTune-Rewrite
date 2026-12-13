@@ -440,8 +440,52 @@ OSStatus objectPresent(void *, AudioObjectID object, bool &present) {
         present = true;
     return status;
 }
+// Read back the tap selection independently of the process objects retained at prepare.
+void traceCapture(AudioObjectID tap, const std::vector<AudioObjectID> &objects,
+                  const std::vector<std::int32_t> &pids) {
+    static os_log_t log = os_log_create("com.finetune-rewrite", "AudioRoute");
+    @autoreleasepool {
+        CFTypeRef value = nullptr;
+        auto status = scalar(tap, kAudioTapPropertyDescription, value);
+        CFGuard guard(value);
+        if (status == noErr && !value)
+            status = kAudioHardwareBadObjectError;
+        CATapDescription *description = status == noErr ? (__bridge CATapDescription *)value : nil;
+        NSArray<NSNumber *> *members = description.processes;
+        os_log(log,
+               "capture tap=%{public}u descriptionStatus=%{public}d members=%{public}lu "
+               "exclusive=%{public}d muteBehavior=%{public}ld",
+               tap, status, (unsigned long)members.count, description.isExclusive,
+               (long)description.muteBehavior);
+        for (size_t i = 0; i < objects.size(); ++i) {
+            const auto object = objects[i];
+            std::int32_t pid = 0;
+            UInt32 running = 0;
+            std::vector<AudioObjectID> devices;
+            const auto pidStatus = processPID(nullptr, object, pid);
+            const auto runningStatus =
+                scalar(object, kAudioProcessPropertyIsRunningOutput, running);
+            const auto devicesStatus = array(object, kAudioProcessPropertyDevices, devices,
+                                             kAudioObjectPropertyScopeOutput);
+            os_log(log,
+                   "captureProcess tap=%{public}u object=%{public}u preparedPID=%{public}d "
+                   "pidStatus=%{public}d pid=%{public}d listed=%{public}d "
+                   "runningStatus=%{public}d runningOutput=%{public}u "
+                   "devicesStatus=%{public}d outputs=%{public}zu",
+                   tap, object, pids[i], pidStatus, pid, [members containsObject:@(object)],
+                   runningStatus, running, devicesStatus, devices.size());
+            if (devicesStatus == noErr)
+                for (auto device : devices)
+                    os_log(log, "captureOutput tap=%{public}u object=%{public}u device=%{public}u",
+                           tap, object, device);
+        }
+    }
+}
+
 void observeSystemHAL(AudioObjectID aggregate, AudioObjectID tap, const OutputDevice &physical,
-                      const TapDescription &preparedTap, FTNativeHALObservation &out) {
+                      const TapDescription &preparedTap, const std::vector<AudioObjectID> &objects,
+                      const std::vector<std::int32_t> &pids, FTNativeHALObservation &out) {
+    traceCapture(tap, objects, pids);
     out = {};
     out.aggregate_id = aggregate;
     out.tap_id = tap;

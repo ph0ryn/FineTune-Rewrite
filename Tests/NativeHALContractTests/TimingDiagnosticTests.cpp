@@ -22,7 +22,9 @@ void halObservationOnlyWhileOwnedAndEnabled() {
     resetFixture();
     auto api = hal.api();
     api.observe = [](AudioObjectID aggregate, AudioObjectID tap, const auto &physical, const auto &,
-                     FTNativeHALObservation &out) {
+                     const auto &objects, const auto &pids, FTNativeHALObservation &out) {
+        CHECK(objects.size() == 1 && objects.front() == 71);
+        CHECK(pids.size() == 1 && pids.front() == getpid() + 1);
         out = {};
         out.aggregate_id = aggregate;
         out.tap_id = tap;
@@ -368,8 +370,19 @@ void timingIgnoresMutedWaveform() {
     silent.render(io);
     const auto timing = timingSnapshot(p);
     CHECK(timing.zero_input_callbacks == 1 && timing.idle_callbacks == 0);
+    CHECK(timing.zero_input_frames == 16 && timing.last_nonzero_host_ticks > 0);
+    silent.render(io);
+    CHECK(timingSnapshot(p).zero_input_frames == 32);
+    CHECK(timingSnapshot(p).last_nonzero_host_ticks == timing.last_nonzero_host_ticks);
     spike.render(io);
-    CHECK(timingSnapshot(p).zero_input_callbacks == 1);
+    CHECK(timingSnapshot(p).zero_input_callbacks == 2);
+    CHECK(timingSnapshot(p).zero_input_frames == 0);
+    CHECK(timingSnapshot(p).last_nonzero_host_ticks > timing.last_nonzero_host_ticks);
+    silent.render(io);
+    Signal idle;
+    idle.in.mBuffers[0].mData = nullptr;
+    idle.render(io);
+    CHECK(timingSnapshot(p).zero_input_frames == 0);
 }
 
 void timingDetectsCallbackBoundaryDiscontinuity() {

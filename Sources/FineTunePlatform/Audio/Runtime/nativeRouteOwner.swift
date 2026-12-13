@@ -16,11 +16,28 @@ protocol NativeRouteOwning: AnyObject, Sendable {
   )
 }
 
+/// Sample once after a second of zero input. A nonzero callback between polls rearms
+/// diagnostics even when neither poll observed a nonzero peak. Never used for routing.
+struct CaptureSilenceDiagnostics {
+  private var sampledAfter: UInt64?
+
+  mutating func shouldObserve(_ timing: FTNativeTimingSnapshot) -> Bool {
+    guard timing.enabled, timing.sample_rate > 0,
+      Double(timing.zero_input_frames) >= timing.sample_rate,
+      sampledAfter != timing.last_nonzero_host_ticks
+    else { return false }
+    sampledAfter = timing.last_nonzero_host_ticks
+    return true
+  }
+}
+
 /// Immutable pointer ownership is shareable; all blocking operations still use this route's lane.
 /// Release happens only after the final Swift borrower disappears and native retirement succeeds.
 final class NativeRouteOwner: NativeRouteOwning, @unchecked Sendable {
   let pointer: NativeRoutePointer
   let lane: DispatchQueue
+  private let traceSilence: @Sendable (OpaquePointer) -> Void
+  private var silence = CaptureSilenceDiagnostics()  // Accessed only on lane.
   let reportCleanup: @Sendable (FTNativeError) -> Void
   let reportRetired: @Sendable () -> Void
   let cleanupOwnerID: UUID
@@ -29,9 +46,11 @@ final class NativeRouteOwner: NativeRouteOwning, @unchecked Sendable {
   init(
     pointer: NativeRoutePointer, lane: DispatchQueue, cleanupOwnerID: UUID,
     retirementPool: NativeRetirementPool,
+    traceSilence: @escaping @Sendable (OpaquePointer) -> Void,
     reportCleanup: @escaping @Sendable (FTNativeError) -> Void,
     reportRetired: @escaping @Sendable () -> Void
   ) {
+    self.traceSilence = traceSilence
     self.pointer = pointer
     self.lane = lane
     self.cleanupOwnerID = cleanupOwnerID
@@ -70,6 +89,11 @@ final class NativeRouteOwner: NativeRouteOwning, @unchecked Sendable {
         invalidation: nativeInvalidationSnapshot(
           pointer.value,
           enabled: retire || snapshot.phase == FT_NATIVE_ROUTE_FAILED || diagnostics))
+      if !retire, snapshotResult == FT_NATIVE_OK, snapshot.phase == FT_NATIVE_FIRST_APPLIED,
+        let timing = value.timing, silence.shouldObserve(timing)
+      {
+        traceSilence(pointer.value)
+      }
       DispatchQueue.main.async { completion(value) }
     }
   }

@@ -104,6 +104,7 @@ struct HalAPI {
     OSStatus (*removeListener)(void *, AudioObjectID, AudioObjectPropertyAddress,
                                AudioObjectPropertyListenerProc, void *) = nullptr;
     void (*observe)(AudioObjectID, AudioObjectID, const OutputDevice &, const TapDescription &,
+                    const std::vector<AudioObjectID> &, const std::vector<std::int32_t> &,
                     FTNativeHALObservation &) = nullptr;
 };
 

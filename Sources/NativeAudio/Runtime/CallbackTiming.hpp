@@ -46,6 +46,7 @@ class CallbackTiming {
     std::atomic<std::uint64_t> callbacks{0}, idle{0}, zeroInput{0}, missingHost{0},
         nonincreasingHost{0}, largeHostGaps{0}, overBudget{0}, maxEntryGap{0}, maxDuration{0},
         maxHostGap{0}, latestOffset{0}, maxOffsetChange{0}, discontinuities{0};
+    std::atomic<std::uint64_t> zeroFrames{0}, lastNonzeroEntry{0};
     std::atomic<std::uint32_t> validMask{0}, maxSampleDelta{0}, maxInputSampleDelta{0};
     std::atomic<std::uint64_t> inputDiscontinuities{0}, inputOutputMismatches{0};
     float previousFrame[2]{}, previousInputFrame[2]{};
@@ -111,8 +112,10 @@ class CallbackTiming {
         haveEntry = true;
         previousEntry = entry;
         callbacks.fetch_add(1, std::memory_order_relaxed);
-        if (isIdle)
+        if (isIdle) {
             idle.fetch_add(1, std::memory_order_relaxed);
+            zeroFrames.store(0, std::memory_order_relaxed);
+        }
         std::uint32_t valid = 0;
         if (now && (now->mFlags & kAudioTimeStampHostTimeValid)) {
             valid |= 1;
@@ -156,9 +159,15 @@ class CallbackTiming {
     }
     // The IOProc calls this only for present, nonempty input, before processing or muting it.
     void observeInput(const float *samples, std::uint32_t count) noexcept {
-        if (enabled &&
-            std::all_of(samples, samples + count, [](float sample) { return sample == 0; }))
+        if (!enabled)
+            return;
+        if (std::all_of(samples, samples + count, [](float sample) { return sample == 0; })) {
             zeroInput.fetch_add(1, std::memory_order_relaxed);
+            zeroFrames.fetch_add(count / 2, std::memory_order_relaxed);
+        } else {
+            zeroFrames.store(0, std::memory_order_relaxed);
+            lastNonzeroEntry.store(previousEntry, std::memory_order_relaxed);
+        }
     }
     // Rendered-output waveform check. Counts adjacent same-channel jumps above a fixed threshold,
     // including the step from the previous callback's last frame into this buffer's first frame.
@@ -241,6 +250,8 @@ class CallbackTiming {
         value.observed_callbacks = callbacks.load(std::memory_order_relaxed);
         value.idle_callbacks = idle.load(std::memory_order_relaxed);
         value.zero_input_callbacks = zeroInput.load(std::memory_order_relaxed);
+        value.zero_input_frames = zeroFrames.load(std::memory_order_relaxed);
+        value.last_nonzero_host_ticks = lastNonzeroEntry.load(std::memory_order_relaxed);
         value.missing_now_host = missingHost.load(std::memory_order_relaxed);
         value.missing_input_sample = input.missing.load(std::memory_order_relaxed);
         value.missing_output_sample = output.missing.load(std::memory_order_relaxed);

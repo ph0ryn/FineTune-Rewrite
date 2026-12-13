@@ -150,6 +150,9 @@ public final class NativeAudioRoutingRuntime: AudioRoutingRuntime {
     }
     let owner = NativeRouteOwner(
       pointer: pointer, lane: lane, cleanupOwnerID: cleanupOwnerID, retirementPool: retirementPool,
+      traceSilence: { [key = request.key] in
+        NativePreparedAudioRoute.traceHAL($0, key: key, operation: "zero-input")
+      },
       reportCleanup: reportCleanup, reportRetired: reportRetired)
     let route = NativePreparedAudioRoute(
       key: request.key, owner: owner, initialRevision: request.initialState.revision,

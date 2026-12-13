@@ -206,7 +206,9 @@ typedef struct FTNativeTimingSnapshot {
     // differs from the tap input by more than the applied gain would explain.
     uint64_t input_discontinuities;
     uint64_t input_output_mismatches;
-    double max_input_sample_delta; // Largest adjacent-sample step in permitted tap input.
+    double max_input_sample_delta;    // Largest adjacent-sample step in permitted tap input.
+    uint64_t zero_input_frames;       // Current run of present, silent stereo frames.
+    uint64_t last_nonzero_host_ticks; // mach_absolute_time at callback entry, zero until signal.
 } FTNativeTimingSnapshot;
 
 typedef struct FTNativeOutputDescription {

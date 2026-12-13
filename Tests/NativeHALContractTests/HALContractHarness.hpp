@@ -220,6 +220,8 @@ inline bool sameTiming(const FTNativeTimingSnapshot &a, const FTNativeTimingSnap
            a.sample_rate == b.sample_rate && a.observed_callbacks == b.observed_callbacks &&
            a.idle_callbacks == b.idle_callbacks &&
            a.zero_input_callbacks == b.zero_input_callbacks &&
+           a.zero_input_frames == b.zero_input_frames &&
+           a.last_nonzero_host_ticks == b.last_nonzero_host_ticks &&
            a.missing_now_host == b.missing_now_host &&
            a.missing_input_sample == b.missing_input_sample &&
            a.missing_output_sample == b.missing_output_sample &&

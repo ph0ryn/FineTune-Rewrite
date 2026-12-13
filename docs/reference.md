@@ -38,13 +38,15 @@ Upstream copyright notices and the GPL license text are consolidated in the bund
 
 ## Audio Route Diagnostic Fields
 
-When launched with `FINETUNE_AUDIO_DIAGNOSTICS=1`, route state, callback counts, applied revision, and output peaks from the existing native snapshot are emitted to the `AudioRoute` log (disabled by default). Audio samples, buffer pointers, and property arrays are never logged, and neither logging nor HAL calls run inside HAL callbacks. Timebase conversion setup and log emission occur on the non-real-time side. Output UIDs and app identifiers are logged to the OS log for diagnostic purposes.
+When launched with `FINETUNE_AUDIO_DIAGNOSTICS=1`, route state, callback counts, applied revision, and output peaks from the existing native snapshot are emitted to the `AudioRoute` log (disabled by default). Audio samples, buffer pointers, and property arrays are never logged, and neither logging nor HAL calls run inside HAL callbacks. Timebase conversion setup and log emission occur on the non-real-time side. Output UIDs, app identifiers, process IDs, and audio object IDs are logged to the OS log for diagnostic purposes.
 
 | Field | Meaning |
 | --- | --- |
 | `inputJumps` / `outputJumps` | Number of times sample time differed from the expected value (based on previous frame count) by more than 1 frame; does not confirm audible artifacts or dropouts |
 | `hostGapsOver2Periods` | Number of times the HAL host-time interval exceeded 2 nominal periods of the previous output buffer; not a direct underrun detector |
 | `zeroInput` | Number of present, nonempty tap buffers containing only zeros, before DSP and gain/mute. Separate from `idle` (no input data or zero frames); does not distinguish intentional source silence from a stale capture. |
+| `zeroFrames` | Current run of all-zero input frames before processing. Idle or nonzero input resets this count. |
+| `lastNonzeroTicks` | Callback entry time in raw `mach_absolute_time` ticks for the most recent nonzero input. Zero means no signal observed yet. |
 | `maxEntryGapNs` / `maxProcessingNs` | Cumulative maximums (in ns) of entry-to-entry gap and processing duration, measured from after callback intake/format validation until right before return (not total HAL callback time) |
 | `validMask` | Most recent valid timestamps (`1` = HAL host, `2` = input sample, `4` = output sample). Missing or non-finite values reset the comparison baseline so recovery does not fabricate jumps |
 | `lastIOOffsetFrames` | Output sample time minus input sample time. Because origins may differ, do not interpret this as physical audible latency |
@@ -53,7 +55,15 @@ When launched with `FINETUNE_AUDIO_DIAGNOSTICS=1`, route state, callback counts,
 
 Statistics accumulate per route generation and persist after reclamation. Snapshots are approximate reads of independent atomics and may mix values from adjacent callbacks. While timestamps are missing, sample values and offsets retain their last observed values and should be read alongside `validMask`. Phase transitions are logged immediately; ongoing statistics are logged roughly once per second. Never use these diagnostics to infer permissions, audio correctness, or recovery success, or to trigger automatic route changes.
 
-`hal` entries compare live Core Audio state after commit and immediately before explicit retirement. Match entries using `app`, `output`, and `generation`. They record tap, aggregate, and physical device IDs; whether the active member and clocks match; sub-tap drift settings; frame capacity; and sample rates. Check `tapStatus`, `aggregateStatus`, and `activeOutputStatus` before interpreting the corresponding fields (`0` means the read succeeded). These reads run outside the audio callback and do not reconfigure IO or certify audible quality.
+`hal` entries compare live Core Audio state after commit, during sustained zero input, and immediately before explicit retirement. Match entries using `app`, `output`, and `generation`. They record tap, aggregate, and physical device IDs; whether the active member and clocks match; sub-tap drift settings; frame capacity; and sample rates. Check `tapStatus`, `aggregateStatus`, and `activeOutputStatus` before interpreting the corresponding fields (`0` means the read succeeded). These reads run outside the audio callback and do not reconfigure IO or certify audible quality.
+
+The first poll after one second of consecutive zero input on a first-applied route records `operation=zero-input`. A nonzero callback rearms this diagnostic even if it falls between polls. Initial silence can trigger a sample. Pauses and muted sources can produce the same observations as a stalled tap.
+
+Match nearby records by `tap` and timestamp. A zero status indicates a successful read.
+
+- `capture` reports the tap description's member count, exclusion mode and mute behavior. Check `descriptionStatus` before interpreting these fields or `listed`.
+- `captureProcess` compares each prepared process object's `preparedPID` with its current `pid` and reports whether the tap lists it. Check `pidStatus`, `runningStatus` and `devicesStatus` before using the PID, output activity and device count.
+- `captureOutput` identifies each output device reported for that process object. Device IDs describe the process's outputs, which may differ from the route's physical destination.
 
 ```bash
 open -n --env FINETUNE_AUDIO_DIAGNOSTICS=1 DerivedData/Build/Products/Debug/FineTuneRewrite.app
