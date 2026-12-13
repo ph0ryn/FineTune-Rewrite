@@ -131,6 +131,35 @@ struct AudioControllerLifecycleTests {
     await controller.shutdown()
   }
 
+  @Test("A missing process group stops retrying until a fresh process binding arrives")
+  func missingGroupRecoversOnProcessChange() async {
+    let missing = AudioRouteFailure(
+      kind: .bindingChanged, stage: "resolveProcess", message: "Process disappeared")
+    let runtime = ControlledRoutingRuntime()
+    runtime.onPrepareRequest = { request, _ in request.processRevision == 1 ? missing : nil }
+    let controller = makeController(
+      settings: InMemoryControlSettingsStore(explicitUserCaptureEnabled: true), runtime: runtime)
+    controller.observeApplications([application])
+    controller.observeOutputs([a], defaultUID: "A")
+    await controller.waitForCurrentWork()
+    #expect(controller.routeFailure == missing)
+    #expect(controller.captureRetryFailure == nil)
+    controller.observeApplications([application])
+    await controller.waitForCurrentWork()
+    #expect(runtime.requests.map(\.processRevision) == [1, 1])
+
+    controller.observeApplications([
+      AudioApplicationDescriptor(
+        identifier: application.identifier, processID: 102, processRevision: 2,
+        displayName: "Player", bundleID: "unit.player")
+    ])
+    await controller.waitForCurrentWork()
+    #expect(runtime.requests.map(\.processRevision) == [1, 1, 2])
+    #expect(controller.activeDeviceUIDs(for: application.identifier) == ["A"])
+    #expect(controller.routeFailure == nil)
+    await controller.shutdown()
+  }
+
   @Test("A late createTap timeout on a superseded output does not latch or block the replacement")
   func lateCreateTapTimeoutDoesNotLatchReplacement() async throws {
     let tapTimeout = AudioRouteFailure(

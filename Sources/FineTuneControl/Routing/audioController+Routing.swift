@@ -315,6 +315,11 @@ extension AudioController {
         // An observation can cancel admission before the operation returns its receipt.
         reason = invalidation
       }
+      if routeRebuildDiagnosticsEnabled, reason.kind != .cancelled {
+        routeRebuildLogger.notice(
+          "route failed app=\(identifier, privacy: .public) generation=\(generation) processRevision=\(plan.processRevision) current=\(isCurrent) stage=\(reason.stage, privacy: .public) kind=\(String(describing: reason.kind), privacy: .public) code=\(reason.code.map(String.init) ?? "none", privacy: .public)"
+        )
+      }
       let sameRetry =
         captureIntent == .userInitiated(sessionID: plan.sessionID)
         && captureRetryRevision == retryRevision.capture

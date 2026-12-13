@@ -77,12 +77,14 @@ public final class NativeAudioRoutingRuntime: AudioRoutingRuntime {
     await cleanupRetry?.value
     try await acquirePreparationSlot()
     defer { releasePreparationSlot() }
+    // The observed process group can disappear while waiting for the preparation slot.
+    // No capture was attempted, so a new binding can safely replace this one.
     let app: AudioApp
     do {
       app = try resolveApp(request.key.appIdentifier, request.processRevision)
     } catch AudioAppObservationResolutionError.unavailable {
       throw AudioRouteFailure(
-        kind: .unavailable, stage: "resolveProcess", message: "The selected app is unavailable.")
+        kind: .bindingChanged, stage: "resolveProcess", message: "The selected app is unavailable.")
     } catch AudioAppObservationResolutionError.bindingChanged {
       throw AudioRouteFailure(
         kind: .bindingChanged, stage: "resolveProcess",
@@ -96,7 +98,7 @@ public final class NativeAudioRoutingRuntime: AudioRoutingRuntime {
     let objects = app.processObjectIDs  // Copy values only; no AudioApp/NSImage crosses the lane.
     guard !objects.isEmpty else {
       throw AudioRouteFailure(
-        kind: .unavailable, stage: "resolveProcess",
+        kind: .bindingChanged, stage: "resolveProcess",
         message: "The selected app has no current audio process.")
     }
     guard !Task.isCancelled else { throw cancelledPreparation() }

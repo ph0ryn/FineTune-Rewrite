@@ -54,11 +54,29 @@ struct NativeAudioRoutingRuntimeTests {
       _ = try await runtime.prepare(request(.userInitiated(sessionID: 7)))
       Issue.record("An unavailable app group was accepted")
     } catch let error as AudioRouteFailure {
-      #expect(error.kind == .unavailable)
+      #expect(error.kind == .bindingChanged)
+      #expect(error.stage == "resolveProcess")
     } catch {
       Issue.record("Unexpected error: \(error)")
     }
     #expect(resolutions == 1)
+  }
+
+  @Test @MainActor
+  func emptyProcessGroupInvalidatesTheBindingBeforeNativePreparation() async {
+    let runtime = NativeAudioRoutingRuntime(resolveApp: { identifier, _ in
+      AudioApp(
+        id: 101, processObjectIDs: [], name: identifier, icon: NSImage(), bundleID: identifier)
+    })
+    do {
+      _ = try await runtime.prepare(request(.userInitiated(sessionID: 7)))
+      Issue.record("An empty process group was accepted")
+    } catch let error as AudioRouteFailure {
+      #expect(error.kind == .bindingChanged)
+      #expect(error.stage == "resolveProcess")
+    } catch {
+      Issue.record("Unexpected error: \(error)")
+    }
   }
 
   @Test @MainActor
