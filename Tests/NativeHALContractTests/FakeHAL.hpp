@@ -72,7 +72,7 @@ struct FakeHAL {
     bool rejectBufferRangeListener = false, rejectBufferSizeListener = false;
     UInt32 driftCompensation = 1, driftQuality = kAudioAggregateDriftCompensationHighQuality;
     UInt32 maximumFrames = 64, subTapOffset = 4000, inputFirstChannel = 1;
-    double nominalRate = 48000;
+    double nominalRate = 48000, outputRate = 48000;
     std::uint32_t creates = 0, starts = 0, stops = 0, nextID = 1000, listenerAttempts = 0;
     // Empty activeMembers with activeMembersSet=false models the healthy single-member state.
     bool activeMembersSet = false;
@@ -143,6 +143,7 @@ struct FakeHAL {
             out.transportType =
                 f.bluetooth ? kAudioDeviceTransportTypeBluetooth : kAudioDeviceTransportTypeBuiltIn;
             out.output = stereo(f.planar);
+            out.output.sampleRate = f.outputRate;
             out.output.nativePackedFloat32 = !f.unsupportedOutput;
             out.stereoOrderKnown = f.preferredStereo;
             out.outputStreams = {out.id + 100};

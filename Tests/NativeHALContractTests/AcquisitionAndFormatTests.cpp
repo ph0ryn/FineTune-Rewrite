@@ -166,7 +166,7 @@ void capabilityAndCertificate() {
 }
 
 void resolveOutputRejections() {
-    inputs = 6;
+    inputs = 7;
     // Each condition reports its own local code: a field failure that only exists while the
     // device settles must stay attributable after the state has changed.
     const std::int32_t expected[] = {
@@ -200,6 +200,17 @@ void resolveOutputRejections() {
         CHECK(error.operation == FT_NATIVE_RESOLVE_OUTPUT);
         CHECK(error.code == expected[mode]);
     }
+    // A Bluetooth profile change can leave a 48 kHz tap on a 24 kHz output.
+    resetFixture();
+    hal.bluetooth = true;
+    hal.nominalRate = hal.outputRate = 24000;
+    FTNativeRoute *route = nullptr;
+    FTNativeError error{};
+    const auto attempt = request(state());
+    CHECK(ft_native_route_prepare(&attempt, &route, &error) == FT_NATIVE_FAILED);
+    CHECK(error.kind == FT_NATIVE_UNSUPPORTED && error.operation == FT_NATIVE_CERTIFY_FORMAT);
+    CHECK(route == nullptr && hal.creates == 1 && hal.resources() == 0);
+
     // A device that passes every condition still prepares.
     resetFixture();
     auto r = prepare(request(state()));

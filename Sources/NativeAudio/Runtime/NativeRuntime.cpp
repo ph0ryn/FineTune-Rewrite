@@ -799,9 +799,11 @@ FTNativeResult prepareWithHal(const FTNativeRouteRequest *request, FTNativeRoute
     if (status != noErr)
         return abort(failure(FT_NATIVE_FAILURE, FT_NATIVE_READ_TAP, status));
     if (route->tapDescription.uid.empty() || !nativeFloat32Format(route->tapDescription.format) ||
-        route->tapDescription.format.mChannelsPerFrame != 2 ||
-        route->tapDescription.format.mSampleRate != route->physical.output.sampleRate)
+        route->tapDescription.format.mChannelsPerFrame != 2)
         return abort(failure(FT_NATIVE_UNSUPPORTED, FT_NATIVE_READ_TAP, invalidFormat));
+    // Rate compatibility depends on the output binding, which can change with Bluetooth profiles.
+    if (route->tapDescription.format.mSampleRate != route->physical.output.sampleRate)
+        return abort(failure(FT_NATIVE_UNSUPPORTED, FT_NATIVE_CERTIFY_FORMAT, invalidFormat));
     status = api.createAggregate(api.context, route->physical, route->tapDescription.uid.c_str(),
                                  route->aggregate);
     if (status != noErr || route->aggregate == 0)
