@@ -157,6 +157,30 @@ struct AudioObservationTests {
     #expect(formatted.formatRevision != rebound.formatRevision)
   }
 
+  @Test("Stable device subscriptions need only one inventory read per refresh")
+  func stableRefresh() {
+    let source = DeviceObservationFixture()
+    source.monitor.start()
+    let reads = source.reader.reads
+    source.monitor.refresh()
+    #expect(source.reader.reads == reads + 1)
+  }
+
+  @Test("A burst of device notifications reads the latest inventory once")
+  func deviceNotificationBurst() async throws {
+    let source = DeviceObservationFixture()
+    source.monitor.start()
+    let reads = source.reader.reads
+    let notify = try #require(source.observer.callbacks.first)
+    for _ in 0..<100 { notify() }
+    source.reader.inventory = observationDevices([observationDevice(name: "Latest")])
+    await withCheckedContinuation { continuation in
+      DispatchQueue.main.async { continuation.resume() }
+    }
+    #expect(source.reader.reads == reads + 1)
+    #expect(source.monitor.outputDevices.first?.name == "Latest")
+  }
+
   @Test("Publication uses the snapshot read after listener registration")
   func publishesPostRegistrationSnapshot() {
     let source = DeviceObservationFixture()
@@ -339,15 +363,19 @@ struct AudioObservationTests {
   }
 
   @Test("Stopping cancels owned listeners and queued callbacks cannot read or publish again")
-  func stoppedCallbacks() {
+  func stoppedCallbacks() async {
     let source = DeviceObservationFixture()
     source.monitor.start()
     let callbacks = source.observer.callbacks
     #expect(!callbacks.isEmpty)
+    for callback in callbacks { callback() }
     source.monitor.stop()
     let reads = source.reader.reads
     let revision = source.monitor.observation.revision
     for callback in callbacks { callback() }
+    await withCheckedContinuation { continuation in
+      DispatchQueue.main.async { continuation.resume() }
+    }
     #expect(source.reader.reads == reads)
     #expect(source.monitor.observation.revision == revision)
     #expect(source.observer.cancelled == source.observer.registrations.count)

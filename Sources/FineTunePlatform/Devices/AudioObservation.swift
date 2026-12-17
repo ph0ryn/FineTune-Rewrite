@@ -21,6 +21,7 @@ public final class AudioDeviceMonitor: AudioDeviceObservationProviding {
   private let subscriptions: AudioObservationSubscriptions
   private var projection = DeviceObservationProjection()
   private var rates: [String: Double] = [:]
+  private var refreshPending = false
   private var running = false
   private var generation: UInt64 = 0
 
@@ -48,6 +49,7 @@ public final class AudioDeviceMonitor: AudioDeviceObservationProviding {
 
   public func stop() {
     running = false
+    refreshPending = false
     generation += 1
     subscriptions.cancel()
     guard observation.health != .notStarted else { return }
@@ -57,24 +59,29 @@ public final class AudioDeviceMonitor: AudioDeviceObservationProviding {
     onObservationChanged?()
   }
 
+  private func scheduleRefresh() {
+    guard !refreshPending else { return }
+    refreshPending = true
+    DispatchQueue.main.async { [weak self, generation] in
+      guard let self, self.generation == generation else { return }
+      self.refreshPending = false
+      self.refresh()
+    }
+  }
+
   public func refresh() {
     let currentGeneration = generation
     do {
       var raw = try inventory.readDevices()
-      if running {
+      while running {
+        let addedTargets = !raw.observationTargets.isSubset(of: subscriptions.registeredTargets)
         try subscriptions.sync(raw.observationTargets) { [weak self] in
           guard let self, self.running, self.generation == currentGeneration else { return }
-          self.refresh()
+          self.scheduleRefresh()
         }
-        // Listeners registered for newly discovered objects can fire before their first read.
-        // Publish the state observed after registration instead of the pre-registration snapshot.
+        guard addedTargets else { break }
+        // A device can change between discovery and listener registration.
         raw = try inventory.readDevices()
-        if !raw.observationTargets.subtracting(subscriptions.registeredTargets).isEmpty {
-          try subscriptions.sync(raw.observationTargets) { [weak self] in
-            guard let self, self.running, self.generation == currentGeneration else { return }
-            self.refresh()
-          }
-        }
       }
       var nextProjection = projection
       let devices = try nextProjection.project(raw.devices)
