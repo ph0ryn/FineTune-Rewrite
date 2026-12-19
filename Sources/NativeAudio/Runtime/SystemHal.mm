@@ -163,15 +163,21 @@ bool hasUsage(void *) {
 OSStatus processPID(void *, AudioObjectID object, std::int32_t &pid) {
     return scalar(object, kAudioProcessPropertyPID, pid);
 }
+OSStatus translateDevice(CFStringRef uid, AudioObjectID &device) {
+    auto property = address(kAudioHardwarePropertyTranslateUIDToDevice);
+    UInt32 bytes = sizeof(device);
+    auto status = AudioObjectGetPropertyData(kAudioObjectSystemObject, &property, sizeof(uid), &uid,
+                                             &bytes, &device);
+    if (status != noErr)
+        return status;
+    return bytes == sizeof(device) ? OSStatus{0} : OSStatus{kAudioHardwareBadPropertySizeError};
+}
 FTNativeError inspectOutput(void *, const char *uid, OutputDevice &output) {
     const auto text = CFStringCreateWithCString(nullptr, uid, kCFStringEncodingUTF8);
     CFGuard guard(text);
     if (!text)
         return failure(FT_NATIVE_UNSUPPORTED, FT_NATIVE_RESOLVE_OUTPUT);
-    auto property = address(kAudioHardwarePropertyTranslateUIDToDevice);
-    UInt32 bytes = sizeof(output.id);
-    auto status = AudioObjectGetPropertyData(kAudioObjectSystemObject, &property, sizeof(text),
-                                             &text, &bytes, &output.id);
+    auto status = translateDevice(text, output.id);
     if (status != noErr || output.id == kAudioObjectUnknown)
         return failure(FT_NATIVE_UNAVAILABLE, FT_NATIVE_RESOLVE_OUTPUT, status);
     status = stringProperty(output.id, kAudioDevicePropertyDeviceUID, output.uid);
@@ -201,7 +207,7 @@ FTNativeError inspectOutput(void *, const char *uid, OutputDevice &output) {
     UInt32 stereo[2]{};
     auto stereoProperty =
         address(kAudioDevicePropertyPreferredChannelsForStereo, kAudioObjectPropertyScopeOutput);
-    bytes = sizeof(stereo);
+    UInt32 bytes = sizeof(stereo);
     status = AudioObjectGetPropertyData(output.id, &stereoProperty, 0, nullptr, &bytes, stereo);
     output.stereoOrderKnown =
         status == noErr && bytes == sizeof(stereo) && stereo[0] == 1 && stereo[1] == 2;
@@ -231,7 +237,7 @@ OSStatus inspectTap(void *, AudioObjectID tap, TapDescription &output) {
     return status == noErr ? scalar(tap, kAudioTapPropertyFormat, output.format) : status;
 }
 OSStatus createAggregate(void *, const OutputDevice &physical, const char *tapUID,
-                         AudioObjectID &aggregate) {
+                         AudioObjectID &aggregate, std::string &uid) {
     auto subDevice = CFDictionaryCreateMutable(nullptr, 0, &kCFTypeDictionaryKeyCallBacks,
                                                &kCFTypeDictionaryValueCallBacks);
     auto tap = CFDictionaryCreateMutable(nullptr, 0, &kCFTypeDictionaryKeyCallBacks,
@@ -276,7 +282,53 @@ OSStatus createAggregate(void *, const OutputDevice &physical, const char *tapUI
     CFDictionarySetValue(composition, CFSTR(kAudioAggregateDeviceIsPrivateKey), on);
     CFDictionarySetValue(composition, CFSTR(kAudioAggregateDeviceIsStackedKey), off);
     CFDictionarySetValue(composition, CFSTR(kAudioAggregateDeviceTapAutoStartKey), off);
+    const auto status = copyString(identifier, uid);
+    if (status != noErr)
+        return status;
     return AudioHardwareCreateAggregateDevice(composition, &aggregate);
+}
+
+// The create call can fail in the client after the server installed the private device.
+// Verify the exact UID and class even when translation returns an ID.
+OSStatus findAggregate(void *, const std::string &uid, AudioObjectID &result) {
+    const auto text = CFStringCreateWithCString(nullptr, uid.c_str(), kCFStringEncodingUTF8);
+    CFGuard guard(text);
+    if (!text)
+        return kAudioHardwareUnspecifiedError;
+    AudioObjectID translated = kAudioObjectUnknown;
+    auto status = translateDevice(text, translated);
+    if (status != noErr)
+        return status;
+    std::vector<AudioObjectID> devices;
+    if (translated) {
+        devices.push_back(translated);
+    } else {
+        // A client-side UID lookup miss is the very failure we are recovering from.
+        status = array(kAudioObjectSystemObject, kAudioHardwarePropertyDevices, devices);
+        if (status != noErr)
+            return status;
+    }
+    for (auto device : devices) {
+        AudioClassID type = 0;
+        status = scalar(device, kAudioObjectPropertyClass, type);
+        if (status != noErr)
+            return status;
+        if (type != kAudioAggregateDeviceClassID)
+            continue;
+        std::string actual;
+        status = stringProperty(device, kAudioDevicePropertyDeviceUID, actual);
+        if (status != noErr)
+            return status;
+        if (actual == uid) {
+            result = device;
+            break;
+        }
+    }
+    if (translated && !result)
+        return kAudioHardwareIllegalOperationError;
+    os_log(OS_LOG_DEFAULT, "FineTune aggregate recovery uid=%{public}s device=%{public}u",
+           uid.c_str(), result);
+    return noErr;
 }
 bool oneString(CFArrayRef list, const std::string &expected) {
     if (!list || CFGetTypeID(list) != CFArrayGetTypeID() || CFArrayGetCount(list) != 1)
@@ -520,6 +572,7 @@ const HalAPI &systemHalAPI() noexcept {
         inspectTap,
         [](void *, AudioObjectID tap) { return AudioHardwareDestroyProcessTap(tap); },
         createAggregate,
+        findAggregate,
         [](void *, AudioObjectID aggregate) {
             return AudioHardwareDestroyAggregateDevice(aggregate);
         },

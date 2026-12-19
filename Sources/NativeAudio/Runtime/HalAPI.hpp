@@ -86,8 +86,9 @@ struct HalAPI {
     OSStatus (*createTap)(void *, const AudioObjectID *, std::uint32_t, AudioObjectID &) = nullptr;
     OSStatus (*inspectTap)(void *, AudioObjectID, TapDescription &) = nullptr;
     OSStatus (*destroyTap)(void *, AudioObjectID) = nullptr;
-    OSStatus (*createAggregate)(void *, const OutputDevice &, const char *,
-                                AudioObjectID &) = nullptr;
+    OSStatus (*createAggregate)(void *, const OutputDevice &, const char *, AudioObjectID &,
+                                std::string &) = nullptr;
+    OSStatus (*findAggregate)(void *, const std::string &, AudioObjectID &) = nullptr;
     OSStatus (*destroyAggregate)(void *, AudioObjectID) = nullptr;
     // noErr/present=false only after an actual bad-object observation, not a guessed delay.
     OSStatus (*objectPresent)(void *, AudioObjectID, bool &) = nullptr;

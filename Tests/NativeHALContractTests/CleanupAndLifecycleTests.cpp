@@ -4,6 +4,47 @@
 namespace native_hal_contract {
 namespace {
 
+void missingAggregateID() {
+    inputs = 3;
+    for (auto status : {OSStatus(noErr), OSStatus(kAudioHardwareBadObjectError)}) {
+        resetFixture();
+        hal.loseAggregateID = true;
+        hal.hideAggregate = true;
+        hal.lookupStatus = status;
+        auto r = request(state());
+        FTNativeRoute *failed = nullptr;
+        FTNativeError error{};
+        CHECK(ft_native_route_prepare(&r, &failed, &error) == FT_NATIVE_FAILED);
+        CHECK(error.operation == FT_NATIVE_CREATE_AGGREGATE);
+        REQUIRE(failed);
+        CHECK(hal.aggregates.size() == 1 && hal.taps.size() == 1);
+        hal.hideAggregate = false;
+        hal.lookupStatus = noErr;
+        hal.holdAggregate = true;
+        CHECK(ft_native_route_retire(failed, &error) == FT_NATIVE_PENDING);
+        CHECK(hal.taps.size() == 1);
+        hal.holdAggregate = false;
+        CHECK(ft_native_route_retire(failed, &error) == FT_NATIVE_OK);
+        CHECK(ft_native_route_release(failed) == FT_NATIVE_OK);
+        CHECK(hal.resources() == 0);
+    }
+    resetFixture();
+    {
+        auto other = prepare(request(state()));
+        REQUIRE(other && hal.aggregates.size() == 1);
+        const auto existing = hal.aggregates.front().id;
+        hal.loseAggregateID = true;
+        auto r = request(state());
+        FTNativeRoute *failed = nullptr;
+        FTNativeError error{};
+        CHECK(ft_native_route_prepare(&r, &failed, &error) == FT_NATIVE_FAILED);
+        CHECK(error.operation == FT_NATIVE_CREATE_AGGREGATE &&
+              error.code == kAudioHardwareIllegalOperationError);
+        CHECK(!failed && hal.aggregates.size() == 1 && hal.aggregateExists(existing));
+    }
+    CHECK(hal.resources() == 0);
+}
+
 void partialAcquisition() {
     inputs = 9;
     const std::array faults{Fault::tap, Fault::aggregate, Fault::io, Fault::certify,
@@ -20,7 +61,15 @@ void partialAcquisition() {
             FTNativeError error{};
             CHECK(ft_native_route_prepare(&r, &p, &error) == FT_NATIVE_FAILED);
             CHECK(error.code == acquisitionError && error.kind == FT_NATIVE_FAILURE);
-            CHECK(p == nullptr && hal.resources() == 0 && hal.starts == 0);
+            if (fault == Fault::aggregate && !partial) {
+                // Creation failed with no device. Confirm absence outside the create call.
+                REQUIRE(p);
+                CHECK(ft_native_route_retire(p, &error) == FT_NATIVE_OK);
+                CHECK(ft_native_route_release(p) == FT_NATIVE_OK);
+            } else {
+                CHECK(p == nullptr);
+            }
+            CHECK(hal.resources() == 0 && hal.starts == 0);
         }
     resetFixture();
     auto p = prepare(request(state()));
@@ -550,7 +599,8 @@ void callbackSilenceAndInput() {
     }
 }
 
-constexpr std::array<CaseUnit, 12> cases{{
+constexpr std::array<CaseUnit, 13> cases{{
+    {"Tests/NativeHALContractTests/main.cpp::missingAggregateID", missingAggregateID},
     {"Tests/NativeHALContractTests/main.cpp::partialAcquisition", partialAcquisition},
     {"Tests/NativeHALContractTests/main.cpp::privateSubTapUsesAggregatePolicy",
      privateSubTapUsesAggregatePolicy},

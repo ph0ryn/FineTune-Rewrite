@@ -467,6 +467,7 @@ struct FTNativeRoute {
     finetune::runtime::CallbackCookie cookie;
     finetune::runtime::OwnedProcessing desired;
     AudioObjectID tap = kAudioObjectUnknown, aggregate = kAudioObjectUnknown;
+    std::string unresolvedAggregateUID;
     AudioDeviceIOProcID io = nullptr;
     FTNativePhase phase = FT_NATIVE_PREPARED;
     FTNativeError primary{}, cleanup{};
@@ -805,7 +806,9 @@ FTNativeResult prepareWithHal(const FTNativeRouteRequest *request, FTNativeRoute
     if (route->tapDescription.format.mSampleRate != route->physical.output.sampleRate)
         return abort(failure(FT_NATIVE_UNSUPPORTED, FT_NATIVE_CERTIFY_FORMAT, invalidFormat));
     status = api.createAggregate(api.context, route->physical, route->tapDescription.uid.c_str(),
-                                 route->aggregate);
+                                 route->aggregate, route->unresolvedAggregateUID);
+    if (route->aggregate)
+        route->unresolvedAggregateUID.clear();
     if (status != noErr || route->aggregate == 0)
         return abort(failure(FT_NATIVE_FAILURE, FT_NATIVE_CREATE_AGGREGATE, status));
     route->render.reset(new (std::nothrow) RenderState(levelsOf(request->initial_state)));
@@ -1015,6 +1018,7 @@ extern "C" FTNativeResult ft_native_route_retire(FTNativeRoute *route, FTNativeE
         *error = {};
     if (route->phase == FT_NATIVE_RETIRED)
         return FT_NATIVE_OK;
+    const bool abortingPrepare = route->phase == FT_NATIVE_ROUTE_FAILED;
     ft_native_route_cancel(route);
     route->phase = FT_NATIVE_RETIRING;
     if (route->render) {
@@ -1090,6 +1094,22 @@ extern "C" FTNativeResult ft_native_route_retire(FTNativeRoute *route, FTNativeE
         if (result != FT_NATIVE_OK)
             return result;
         route->listeners.pop_back();
+    }
+    if (!route->unresolvedAggregateUID.empty()) {
+        AudioObjectID recovered = kAudioObjectUnknown;
+        const auto status =
+            route->api.findAggregate(route->api.context, route->unresolvedAggregateUID, recovered);
+        if (status != noErr) {
+            // A bad object during enumeration may be an unrelated disappearing device.
+            route->cleanup = failure(FT_NATIVE_FAILURE, FT_NATIVE_AWAIT_AGGREGATE_REMOVAL, status);
+            return fail(route->cleanup, error);
+        }
+        // The client may still have the inventory that caused create to fail. Require a
+        // fresh observation on the retirement lane before accepting an empty result.
+        if (!recovered && abortingPrepare)
+            return FT_NATIVE_PENDING;
+        route->aggregate = recovered;
+        route->unresolvedAggregateUID.clear();
     }
     if (route->aggregate) {
         if (!route->aggregateDestroyRequested) {

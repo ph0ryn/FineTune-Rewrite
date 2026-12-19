@@ -47,6 +47,7 @@ struct Aggregate {
     std::string tapUID;
     std::string clockUID;
     bool destroyRequested = false;
+    std::string uid;
 };
 struct FakeHAL {
     bool usage = true, selfPID = false, microphone = false, unsupportedOutput = false;
@@ -56,6 +57,8 @@ struct FakeHAL {
     bool wrongPhysicalOutput = false, bluetooth = false, wrongDrift = false, wrongClock = false,
          wrongClockSource = false;
     UInt32 requestedDrift = 99; // Sentinel: createAggregate observed a physical device policy.
+    OSStatus lookupStatus = noErr;
+    bool loseAggregateID = false, hideAggregate = false;
     bool partial = true, holdAggregate = false;
     Fault fault = Fault::none, cleanupFault = Fault::none;
     OSStatus stopStatus = noErr, destroyIOStatus = noErr, destroyAggregateStatus = noErr;
@@ -187,15 +190,29 @@ struct FakeHAL {
             return noErr;
         };
         a.createAggregate = [](void *c, const OutputDevice &physical, const char *tap,
-                               AudioObjectID &id) -> OSStatus {
+                               AudioObjectID &id, std::string &uid) -> OSStatus {
             auto &f = at(c);
             ++f.creates;
+            uid = "aggregate-" + std::to_string(f.creates);
             if (f.fault == Fault::aggregate && !f.partial)
                 return acquisitionError;
             id = f.nextID++;
             f.requestedDrift = expectedDriftCompensation(physical);
-            f.aggregates.push_back({id, physical.uid, tap, physical.uid, false});
+            f.aggregates.push_back({id, physical.uid, tap, physical.uid, false, uid});
+            if (f.loseAggregateID) {
+                id = kAudioObjectUnknown;
+                return kAudioHardwareIllegalOperationError;
+            }
             return f.fault == Fault::aggregate ? acquisitionError : noErr;
+        };
+        a.findAggregate = [](void *c, const std::string &uid, AudioObjectID &id) -> OSStatus {
+            auto &f = at(c);
+            if (f.lookupStatus != noErr)
+                return f.lookupStatus;
+            for (const auto &a : f.aggregates)
+                if (!f.hideAggregate && a.uid == uid)
+                    id = a.id;
+            return noErr;
         };
         a.destroyAggregate = [](void *c, AudioObjectID id) -> OSStatus {
             auto &f = at(c);
