@@ -8,6 +8,14 @@ import Testing
 @Suite("Healthy audio observation")
 @MainActor
 struct AudioObservationTests {
+  @Test("Listener removal accepts a vanished object but reports other HAL failures")
+  func listenerRemovalStatus() {
+    #expect(!CoreAudioDevicePropertyObserver.listenerRemovalFailed(noErr))
+    #expect(!CoreAudioDevicePropertyObserver.listenerRemovalFailed(kAudioHardwareBadObjectError))
+    #expect(
+      CoreAudioDevicePropertyObserver.listenerRemovalFailed(kAudioHardwareIllegalOperationError))
+  }
+
   @Test("Cold observers are explicitly not started, not healthy empty discovery")
   func coldObserversAreUnobserved() {
     let devices = AudioDeviceMonitor()

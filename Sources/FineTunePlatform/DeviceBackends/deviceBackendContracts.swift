@@ -69,6 +69,11 @@ public protocol AudioDevicePropertyObserving {
 public struct CoreAudioDevicePropertyObserver: AudioDevicePropertyObserving {
   public init() {}
 
+  static func listenerRemovalFailed(_ status: OSStatus) -> Bool {
+    // A short-lived audio process can disappear before its subscription is cancelled.
+    status != noErr && status != kAudioHardwareBadObjectError
+  }
+
   public func observe(
     _ object: AudioObjectID, selector: AudioObjectPropertySelector,
     scope: AudioObjectPropertyScope, onChange: @escaping @MainActor @Sendable () -> Void
@@ -83,7 +88,7 @@ public struct CoreAudioDevicePropertyObserver: AudioDevicePropertyObserving {
     return DevicePropertyObservation {
       var address = storedAddress
       let status = AudioObjectRemovePropertyListenerBlock(object, &address, .main, block)
-      if status != noErr {
+      if Self.listenerRemovalFailed(status) {
         Logger(subsystem: "com.finetune-rewrite", category: "DeviceObservation")
           .error("Unable to remove device listener: \(status)")
       }
