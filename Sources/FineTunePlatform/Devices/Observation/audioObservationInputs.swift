@@ -54,6 +54,7 @@ struct ProcessApplicationMetadata {
 
 @MainActor protocol AudioProcessInventoryReading {
   func readProcesses() throws -> [AudioProcessRecord]
+  func readProcesses(ids: Set<AudioObjectID>) throws -> [AudioProcessRecord]
 }
 
 @MainActor protocol AudioProcessMetadataReading {
@@ -105,13 +106,15 @@ extension AudioProcessMetadataReading {
   init(observer: any AudioDevicePropertyObserving) { self.observer = observer }
 
   func sync(
-    _ targets: Set<AudioObservationTarget>, onChange: @escaping @MainActor @Sendable () -> Void
+    _ targets: Set<AudioObservationTarget>,
+    onChange: @escaping @MainActor @Sendable (AudioObservationTarget) -> Void
   ) throws {
     var additions: [AudioObservationTarget: DevicePropertyObservation] = [:]
     do {
       for target in targets where tokens[target] == nil {
         additions[target] = try observer.observe(
-          target.object, selector: target.selector, scope: target.scope, onChange: onChange)
+          target.object, selector: target.selector, scope: target.scope
+        ) { onChange(target) }
       }
     } catch {
       for token in additions.values { token.cancel() }

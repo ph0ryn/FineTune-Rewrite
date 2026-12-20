@@ -75,7 +75,7 @@ public final class AudioDeviceMonitor: AudioDeviceObservationProviding {
       var raw = try inventory.readDevices()
       while running {
         let addedTargets = !raw.observationTargets.isSubset(of: subscriptions.registeredTargets)
-        try subscriptions.sync(raw.observationTargets) { [weak self] in
+        try subscriptions.sync(raw.observationTargets) { [weak self] _ in
           guard let self, self.running, self.generation == currentGeneration else { return }
           self.scheduleRefresh()
         }
@@ -166,6 +166,8 @@ public final class AudioProcessMonitor: AudioProcessObservationProviding {
   private let currentPID: () -> pid_t
   private var projection = ProcessObservationProjection()
   private var periodic: DevicePropertyObservation?
+  private var records: [AudioProcessRecord] = []
+  private var pending = Set<AudioObservationTarget>()
   private var running = false
   private var generation: UInt64 = 0
 
@@ -207,6 +209,8 @@ public final class AudioProcessMonitor: AudioProcessObservationProviding {
   public func stop() {
     running = false
     generation += 1
+    pending.removeAll()
+    records.removeAll()
     periodic?.cancel()
     periodic = nil
     subscriptions.cancel()
@@ -217,10 +221,39 @@ public final class AudioProcessMonitor: AudioProcessObservationProviding {
     onObservationChanged?()
   }
 
+  private func enqueue(_ target: AudioObservationTarget) {
+    let scheduled = !pending.isEmpty
+    pending.insert(target)
+    guard !scheduled else { return }
+    DispatchQueue.main.async { [weak self, generation] in
+      guard let self, self.running, self.generation == generation, !self.pending.isEmpty else {
+        return
+      }
+      self.refresh(changes: self.pending)
+    }
+  }
+
   public func refresh() {
+    refresh(changes: [])
+  }
+
+  private func refresh(changes: Set<AudioObservationTarget>) {
+    pending.removeAll()
     let currentGeneration = generation
     do {
-      var raw = try inventory.readProcesses()
+      var raw: [AudioProcessRecord]
+      if !changes.isEmpty, observation.health == .healthy,
+        changes.allSatisfy({ $0.selector == kAudioProcessPropertyIsRunningOutput })
+      {
+        let ids = Set(changes.map(\.object))
+        let updated = try inventory.readProcesses(ids: ids)
+        // A process that disappeared during the read must also leave the cached inventory.
+        raw = (records.filter { !ids.contains($0.objectID) } + updated).sorted {
+          $0.objectID < $1.objectID
+        }
+      } else {
+        raw = try inventory.readProcesses()
+      }
       while running {
         var targets: Set<AudioObservationTarget> = [
           .init(object: .system, selector: kAudioHardwarePropertyProcessObjectList)
@@ -230,9 +263,9 @@ public final class AudioProcessMonitor: AudioProcessObservationProviding {
             .init(object: row.objectID, selector: kAudioProcessPropertyIsRunningOutput))
         }
         let addedTargets = !targets.isSubset(of: subscriptions.registeredTargets)
-        try subscriptions.sync(targets) { [weak self] in
+        try subscriptions.sync(targets) { [weak self] target in
           guard let self, self.running, self.generation == currentGeneration else { return }
-          self.refresh()
+          self.enqueue(target)
         }
         guard addedTargets else { break }
         // Output can start before its listener is installed. Re-read with the listeners in place.
@@ -243,6 +276,7 @@ public final class AudioProcessMonitor: AudioProcessObservationProviding {
       var nextProjection = projection
       let present = nextProjection.project(grouped, previous: observation.presentApps)
       let active = present.filter(\.isRunning)
+      records = raw
       projection = nextProjection
       let activeChanged = !sameProcessObservation(activeApps, active)
       let presentChanged = !sameProcessObservation(observation.presentApps, present)

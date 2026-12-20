@@ -340,8 +340,56 @@ struct AudioProcessGroupingTests {
     #expect(source.monitor.activeApps.map(\.id) == [100])
   }
 
+  @Test("A burst of running notifications reads only the affected process once")
+  func runningBurst() async throws {
+    let source = ProcessObservationFixture()
+    source.metadata.apps.append(observationApp(pid: 200, name: "Other", bundle: "Com.Other"))
+    source.inventory.processes = [
+      observationProcess(10, pid: 100), observationProcess(20, pid: 200),
+    ]
+    source.monitor.start()
+    let reads = source.inventory.reads
+    let index = try #require(source.observer.registrations.firstIndex { $0.object == 10 })
+    source.inventory.processes[0] = observationProcess(10, pid: 100, running: false)
+    for _ in 0..<100 { source.observer.callbacks[index]() }
+    await drainNotifications()
+    #expect(source.inventory.reads == reads)
+    #expect(source.inventory.partialReads == [[10]])
+    #expect(source.monitor.activeApps.map(\.id) == [200])
+    source.monitor.stop()
+  }
+
+  @Test("A process list event supersedes running events and stop cancels pending reads")
+  func processListBurst() async throws {
+    let source = ProcessObservationFixture()
+    source.monitor.start()
+    let reads = source.inventory.reads
+    let running = try #require(source.observer.registrations.firstIndex { $0.object == 10 })
+    let list = try #require(
+      source.observer.registrations.firstIndex {
+        $0.selector == kAudioHardwarePropertyProcessObjectList
+      })
+    source.observer.callbacks[running]()
+    source.inventory.processes = []
+    for _ in 0..<10 { source.observer.callbacks[list]() }
+    await drainNotifications()
+    #expect(source.inventory.reads == reads + 1)
+    #expect(source.inventory.partialReads.isEmpty)
+    #expect(source.monitor.observation.presentApps.isEmpty)
+    source.observer.callbacks[list]()
+    source.monitor.stop()
+    await drainNotifications()
+    #expect(source.inventory.reads == reads + 1)
+  }
+
+  private func drainNotifications() async {
+    await withCheckedContinuation { continuation in
+      DispatchQueue.main.async { continuation.resume() }
+    }
+  }
+
   @Test("A per-process running event republishes valid disappearance; clock failure stays failed")
-  func runningAndClockFailure() throws {
+  func runningAndClockFailure() async throws {
     let source = ProcessObservationFixture()
     source.monitor.start()
     let index = try #require(
@@ -350,6 +398,7 @@ struct AudioProcessGroupingTests {
       })
     source.inventory.processes = [observationProcess(10, pid: 100, running: false)]
     source.observer.callbacks[index]()
+    await drainNotifications()
     #expect(source.monitor.activeApps.isEmpty)
     #expect(source.monitor.observation.health == .healthy)
     source.clock.tick?(.failure(ObservationTestError.clock))
@@ -361,7 +410,7 @@ struct AudioProcessGroupingTests {
   }
 
   @Test("Output starting before listener registration is published without waiting for a poll")
-  func publishesOutputStartedBeforeListenerRegistration() throws {
+  func publishesOutputStartedBeforeListenerRegistration() async throws {
     let source = ProcessObservationFixture()
     source.inventory.processes = []
     source.monitor.start()
@@ -375,6 +424,7 @@ struct AudioProcessGroupingTests {
       inventory?.processes = [observationProcess(10, pid: 100)]
     }
     source.observer.callbacks[listListener]()
+    await drainNotifications()
 
     #expect(source.monitor.activeApps.map(\.id) == [100])
     source.clock.fire()
@@ -523,6 +573,12 @@ final class ObservationTestProcessReader: AudioProcessInventoryReading {
   var processes = [observationProcess(10, pid: 100)]
   var failure: (any Error)?
   var reads = 0
+  var partialReads: [Set<AudioObjectID>] = []
+  func readProcesses(ids: Set<AudioObjectID>) throws -> [AudioProcessRecord] {
+    partialReads.append(ids)
+    if let failure { throw failure }
+    return processes.filter { ids.contains($0.objectID) }
+  }
   var afterRead: (() -> Void)?
   func readProcesses() throws -> [AudioProcessRecord] {
     reads += 1
