@@ -30,10 +30,11 @@ public struct AudioOutputDescriptor: Equatable, Sendable {
   public let processingGain: Float
   public let volume: Float?
   public let isMuted: Bool?
+  public let muteHandledByHardware: Bool
 
   public init(
     uid: String, bindingRevision: UInt64, supportsAutoEQ: Bool, processingGain: Float,
-    volume: Float?, isMuted: Bool?
+    volume: Float?, isMuted: Bool?, muteHandledByHardware: Bool = false
   ) {
     self.uid = uid
     self.bindingRevision = bindingRevision
@@ -41,6 +42,7 @@ public struct AudioOutputDescriptor: Equatable, Sendable {
     self.processingGain = processingGain
     self.volume = volume
     self.isMuted = isMuted
+    self.muteHandledByHardware = muteHandledByHardware
   }
 }
 

@@ -28,6 +28,24 @@ struct AudioControllerPrewarmTests {
       readDefaultRoutingDecision: { .followObserved })
   }
 
+  @Test("Only software mute requires idle prewarming", arguments: [true, false])
+  func mutedOutput(hardware: Bool) async {
+    let runtime = ControlledRoutingRuntime()
+    let controller = makeController(
+      settings: InMemoryControlSettingsStore(explicitUserCaptureEnabled: true), runtime: runtime)
+    let output = AudioOutputDescriptor(
+      uid: "speakers", bindingRevision: 1, supportsAutoEQ: true, processingGain: 1,
+      volume: 1, isMuted: true, muteHandledByHardware: hardware)
+    controller.observeOutputs([output], defaultUID: output.uid)
+    controller.observeApplications([idleApp])
+    await controller.waitForCurrentWork()
+    #expect(runtime.requests.count == (hardware ? 0 : 1))
+    controller.observeApplications([runningApp])
+    await controller.waitForCurrentWork()
+    #expect(runtime.requests.count == 1)
+    await controller.shutdown()
+  }
+
   @Test("Idle unity-passthrough app is not prewarmed")
   func idleUnityPassthroughAppIsNotPrewarmed() async {
     let settings = InMemoryControlSettingsStore(explicitUserCaptureEnabled: true)

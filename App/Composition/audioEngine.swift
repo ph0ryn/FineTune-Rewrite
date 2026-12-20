@@ -113,7 +113,9 @@ final class AudioEngine {
             supportsAutoEQ: device.supportsAutoEQ,
             processingGain: deviceVolumeMonitor.outputProcessingGain(for: device.id),
             volume: deviceVolumeMonitor.volumes[device.id],
-            isMuted: deviceVolumeMonitor.muteStates[device.id])
+            isMuted: deviceVolumeMonitor.muteStates[device.id],
+            muteHandledByHardware: deviceVolumeMonitor.outputVolumeBackend(for: device.id)
+              == .hardware)
         }, defaultUID: deviceVolumeMonitor.defaultDeviceUID, failure: nil)
     }
   }

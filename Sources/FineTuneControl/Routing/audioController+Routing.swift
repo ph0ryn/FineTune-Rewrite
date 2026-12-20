@@ -434,7 +434,9 @@ extension AudioController {
     let settings = settingsStore.appSettings
     if settings.loudnessCompensationEnabled || settings.loudnessEqualizationEnabled { return true }
     return outputs.contains { output in
-      if output.processingGain != 1 || output.isMuted == true { return true }
+      if output.processingGain != 1 || (output.isMuted == true && !output.muteHandledByHardware) {
+        return true
+      }
       guard output.supportsAutoEQ,
         let selection = settingsStore.getAutoEQSelection(for: output.uid), selection.isEnabled
       else { return false }
