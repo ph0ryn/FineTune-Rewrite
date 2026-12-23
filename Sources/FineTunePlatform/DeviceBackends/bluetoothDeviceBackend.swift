@@ -131,7 +131,9 @@ public final class BluetoothDeviceBackend {
       try Task.checkCancellation()
       guard isRunning, generation == epoch, refreshGeneration == ticket else { return }
       isPoweredOn = snapshot.isPoweredOn
-      knownPeers = Dictionary(uniqueKeysWithValues: snapshot.peers.map { ($0.id, $0) })
+      // IOBluetooth can list the same paired address more than once; keep the first entry.
+      knownPeers = Dictionary(
+        snapshot.peers.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
       if lastErrorDeviceID == nil { lastError = nil }
       // Settle against a stable key set: finishing removes entries from `attempts`.
       for id in Array(attempts.keys) {

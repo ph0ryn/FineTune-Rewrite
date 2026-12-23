@@ -29,6 +29,22 @@ struct BluetoothDeviceBackendTests {
     await stopAndDrain(backend: backend, transport: transport, clock: clock)
   }
 
+  @Test("Duplicate paired device addresses are collapsed to the first reported entry")
+  func duplicatePairedDevices() async {
+    let notifications = BluetoothNotificationFixture()
+    let transport = BluetoothFixtureTransport(
+      peers: [peer("a", "Alpha"), peer("a", "Alpha duplicate")], notifications: notifications)
+    let clock = ManualTestClock()
+    let backend = BluetoothDeviceBackend(
+      transport: transport, clock: DeviceBackendClock { try await clock.sleep(for: $0) })
+    backend.start()
+    await backend.refresh()
+    #expect(backend.isPoweredOn == true)
+    #expect(backend.pairedDevices.map(\.id) == ["a"])
+    #expect(backend.pairedDevices.map(\.name) == ["Alpha"])
+    await stopAndDrain(backend: backend, transport: transport, clock: clock)
+  }
+
   @Test(
     "A failed power read invalidates the previous on or off observation", arguments: [false, true])
   func failedPowerRead(previouslyPowered: Bool) async {
