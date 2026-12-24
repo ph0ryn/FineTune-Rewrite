@@ -329,9 +329,13 @@ final class DeviceControlModel {
       reconcileAlertSilencing()
       onChange?()
     } catch {
-      commandError = error.localizedDescription
+      let message = (error as? AudioRouteFailure)?.message ?? error.localizedDescription
+      commandError = message
       reconcileAlertSilencing()
       onChange?()
+      if case .setDefaultDevice(.output, _) = command, !(error is AudioRouteFailure) {
+        throw AudioRouteFailure(stage: "output-write", message: message)
+      }
       throw error
     }
   }

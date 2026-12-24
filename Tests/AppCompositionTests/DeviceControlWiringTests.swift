@@ -180,6 +180,11 @@ struct DeviceControlWiringTests {
     #expect(rig.model.outputDevices.map(\.id) == ["other", "speaker"])
     #expect(rig.model.outputDevices.last?.isHidden == true)
 
+    rig.controller.perform(.setDefaultDevice(scope: .output, uid: "missing"))
+    #expect(
+      rig.model.lastError == DeviceBackendError.unavailableDevice("missing").localizedDescription)
+    #expect(rig.controller.commandFailure?.message == rig.model.lastError)
+
     rig.hal.failWrites = true
     rig.controller.perform(.setDeviceGain(scope: .output, uid: "speaker", gain: 0.8))
     #expect(rig.controller.commandFailure != nil && rig.model.lastError != nil)
@@ -403,9 +408,10 @@ private final class DeviceWiringFixture {
       }, inputPreferencesDidChange: { [preferences] in preferences.changes += 1 },
       selectDefaultOutput: { [preferences, provider, output] uid in
         preferences.selectedOutputs.append(uid)
-        guard let device = provider.device(for: uid), output.setDefaultDevice(device.id) else {
-          throw output.lastError ?? DeviceBackendError.unavailableDevice(uid)
+        guard let device = provider.device(for: uid) else {
+          throw DeviceBackendError.unavailableDevice(uid)
         }
+        try output.requestDefaultOutput(device.id)
       }, outputPreferencesDidChange: { [preferences] in preferences.outputChanges += 1 })
     controller = AudioController(
       settings: settings, runtime: nil, profileLookup: { _ in nil },

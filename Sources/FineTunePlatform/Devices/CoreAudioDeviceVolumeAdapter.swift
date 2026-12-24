@@ -245,6 +245,11 @@ public final class CoreAudioDeviceVolumeAdapter: DeviceVolumeProviding {
     do { try requestMute(forUID: uid(for: deviceID), to: muted) } catch { lastError = error }
   }
 
+  /// Output policy owns the acknowledgement deadline. HAL may still report the prior UID.
+  public func requestDefaultOutput(_ id: AudioDeviceID) throws {
+    _ = try writeDefault(id, input: false)
+  }
+
   @discardableResult public func setDefaultDevice(_ deviceID: AudioDeviceID) -> Bool {
     setDefault(deviceID, input: false)
   }
@@ -522,25 +527,30 @@ public final class CoreAudioDeviceVolumeAdapter: DeviceVolumeProviding {
     if !Self.sameErrors(defaultErrors, nextErrors) { defaultErrors = nextErrors }
   }
 
-  private func setDefault(_ id: AudioDeviceID, input: Bool) -> Bool {
+  private func writeDefault(_ id: AudioDeviceID, input: Bool) throws -> String {
     let selector =
       input ? kAudioHardwarePropertyDefaultInputDevice : kAudioHardwarePropertyDefaultOutputDevice
+    let devices = input ? deviceProvider.inputDevices : deviceProvider.outputDevices
+    guard let device = devices.first(where: { $0.id == id }), id.isValid else {
+      throw DeviceBackendError.unavailableDevice("HAL device \(id)")
+    }
+    try validateBinding(device)
+    guard
+      try reader.isPropertySettable(
+        .system, selector: selector, scope: kAudioObjectPropertyScopeGlobal)
+    else { throw DeviceBackendError.unsupported("Default audio device selection") }
+    try writer.writeScalar(
+      .system, selector: selector, scope: kAudioObjectPropertyScopeGlobal, value: id)
+    refreshOutputDeviceStates()
+    if let error = defaultErrors[selector] { throw error }
+    return device.uid
+  }
+
+  private func setDefault(_ id: AudioDeviceID, input: Bool) -> Bool {
     do {
-      let devices = input ? deviceProvider.inputDevices : deviceProvider.outputDevices
-      guard let device = devices.first(where: { $0.id == id }), id.isValid else {
-        throw DeviceBackendError.unavailableDevice("HAL device \(id)")
-      }
-      try validateBinding(device)
-      guard
-        try reader.isPropertySettable(
-          .system, selector: selector, scope: kAudioObjectPropertyScopeGlobal)
-      else { throw DeviceBackendError.unsupported("Default audio device selection") }
-      try writer.writeScalar(
-        .system, selector: selector, scope: kAudioObjectPropertyScopeGlobal, value: id)
-      refreshOutputDeviceStates()
-      if let error = defaultErrors[selector] { throw error }
+      let requestedUID = try writeDefault(id, input: input)
       let observed = input ? defaultInputDeviceUID : defaultDeviceUID
-      guard observed == device.uid else {
+      guard observed == requestedUID else {
         throw DeviceBackendError.operationFailed(
           "The system did not confirm the requested default audio device.")
       }

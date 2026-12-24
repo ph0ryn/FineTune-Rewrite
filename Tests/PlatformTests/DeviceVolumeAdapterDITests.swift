@@ -141,6 +141,21 @@ struct DeviceVolumeAdapterDITests {
     #expect(rig.hal.writes.isEmpty)
   }
 
+  @Test("Output policy can await a delayed default without publishing a premature failure")
+  func delayedDefaultOutput() throws {
+    let rig = OutputAdapterFixture()
+    rig.provider.outputDevices.append(OutputProvider.device(11, "other"))
+    rig.adapter.start()
+    rig.hal.ignoreWrites = true
+    try rig.adapter.requestDefaultOutput(11)
+    #expect(rig.adapter.defaultDeviceUID == "speaker")
+    #expect(rig.adapter.lastError == nil)
+    rig.hal.values[.init(.system, kAudioHardwarePropertyDefaultOutputDevice)] = AudioDeviceID(11)
+    rig.adapter.refreshOutputDeviceStates()
+    #expect(rig.adapter.defaultDeviceUID == "other")
+    #expect(rig.hal.writes.count == 1)
+  }
+
   @Test("Default writes use global scope and success requires actual target readback")
   func defaultReadback() {
     let rig = OutputAdapterFixture()

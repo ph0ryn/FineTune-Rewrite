@@ -194,10 +194,7 @@ final class ProductionRoot {
         guard let device = devices.device(for: uid) else {
           throw DeviceBackendError.unavailableDevice(uid)
         }
-        guard output.setDefaultDevice(device.id) else {
-          throw output.lastError
-            ?? DeviceBackendError.operationFailed("Couldn’t select the output.")
-        }
+        try output.requestDefaultOutput(device.id)
       })
     let deviceControl = DeviceControlModel(
       settings: settings, devices: devices, output: output,
