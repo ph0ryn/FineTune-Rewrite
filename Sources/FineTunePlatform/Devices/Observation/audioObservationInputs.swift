@@ -53,7 +53,7 @@ struct ProcessApplicationMetadata {
 }
 
 @MainActor protocol AudioProcessInventoryReading {
-  func readProcesses() throws -> [AudioProcessRecord]
+  func readProcessIDs() throws -> Set<AudioObjectID>
   func readProcesses(ids: Set<AudioObjectID>) throws -> [AudioProcessRecord]
 }
 

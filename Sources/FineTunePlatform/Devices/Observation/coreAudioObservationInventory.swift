@@ -11,10 +11,10 @@ struct CoreAudioObservationInventory: AudioDeviceInventoryReading, AudioProcessI
     self.reader = reader
   }
 
-  func readProcesses() throws -> [AudioProcessRecord] {
+  func readProcessIDs() throws -> Set<AudioObjectID> {
     let ids: [AudioObjectID] = try AudioProperties.array(
       .system, kAudioHardwarePropertyProcessObjectList, initial: .unknown)
-    return try readProcesses(ids: Set(ids))
+    return Set(ids)
   }
 
   func readProcesses(ids: Set<AudioObjectID>) throws -> [AudioProcessRecord] {

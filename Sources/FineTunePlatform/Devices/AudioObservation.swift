@@ -241,36 +241,38 @@ public final class AudioProcessMonitor: AudioProcessObservationProviding {
     pending.removeAll()
     let currentGeneration = generation
     do {
-      var raw: [AudioProcessRecord]
-      if !changes.isEmpty, observation.health == .healthy,
-        changes.allSatisfy({ $0.selector == kAudioProcessPropertyIsRunningOutput })
-      {
-        let ids = Set(changes.map(\.object))
-        let updated = try inventory.readProcesses(ids: ids)
-        // A process that disappeared during the read must also leave the cached inventory.
-        raw = (records.filter { !ids.contains($0.objectID) } + updated).sorted {
-          $0.objectID < $1.objectID
-        }
-      } else {
-        raw = try inventory.readProcesses()
+      let list = AudioObservationTarget(
+        object: .system, selector: kAudioHardwarePropertyProcessObjectList)
+      let full = changes.isEmpty || observation.health != .healthy
+      let known = Set(records.map(\.objectID))
+      let ids = full || changes.contains(list) ? try inventory.readProcessIDs() : known
+      let changed = changes.subtracting([list]).map(\.object)
+      let requested = full ? ids : ids.subtracting(known).union(ids.intersection(changed))
+      var raw = records.filter { ids.contains($0.objectID) && !requested.contains($0.objectID) }
+      if !requested.isEmpty {
+        raw += try inventory.readProcesses(ids: requested)
       }
       while running {
-        var targets: Set<AudioObservationTarget> = [
-          .init(object: .system, selector: kAudioHardwarePropertyProcessObjectList)
-        ]
+        var targets: Set<AudioObservationTarget> = [list]
         for row in raw {
           targets.insert(
             .init(object: row.objectID, selector: kAudioProcessPropertyIsRunningOutput))
         }
-        let addedTargets = !targets.isSubset(of: subscriptions.registeredTargets)
+        let added = targets.subtracting(subscriptions.registeredTargets)
         try subscriptions.sync(targets) { [weak self] target in
           guard let self, self.running, self.generation == currentGeneration else { return }
           self.enqueue(target)
         }
-        guard addedTargets else { break }
-        // Output can start before its listener is installed. Re-read with the listeners in place.
-        raw = try inventory.readProcesses()
+        guard !added.isEmpty else { break }
+        // Close the registration gap only for properties that were previously unobserved.
+        let reread =
+          added.contains(list) ? try inventory.readProcessIDs() : Set(added.map(\.object))
+        raw.removeAll { added.contains(list) || reread.contains($0.objectID) }
+        if !reread.isEmpty {
+          raw += try inventory.readProcesses(ids: reread)
+        }
       }
+      raw.sort { $0.objectID < $1.objectID }
       let grouped = try AudioProcessGrouper().group(
         raw, metadata: metadata, currentPID: currentPID())
       var nextProjection = projection

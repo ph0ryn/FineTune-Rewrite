@@ -348,6 +348,7 @@ struct AudioProcessGroupingTests {
       observationProcess(10, pid: 100), observationProcess(20, pid: 200),
     ]
     source.monitor.start()
+    source.inventory.partialReads.removeAll()
     let reads = source.inventory.reads
     let index = try #require(source.observer.registrations.firstIndex { $0.object == 10 })
     source.inventory.processes[0] = observationProcess(10, pid: 100, running: false)
@@ -359,10 +360,47 @@ struct AudioProcessGroupingTests {
     source.monitor.stop()
   }
 
+  @Test("Process churn does not query unchanged clients, including after listener registration")
+  func processChurn() async throws {
+    let source = ProcessObservationFixture()
+    source.metadata.apps.append(observationApp(pid: 200, name: "Other", bundle: "Com.Other"))
+    source.monitor.start()
+    let list = try #require(
+      source.observer.registrations.firstIndex {
+        $0.selector == kAudioHardwarePropertyProcessObjectList
+      })
+    source.inventory.partialReads.removeAll()
+    source.inventory.processes.append(observationProcess(20, pid: 200))
+    source.observer.callbacks[list]()
+    await drainNotifications()
+    #expect(Set(source.inventory.partialReads.joined()) == [20])
+    #expect(Set(source.monitor.activeApps.map(\.id)) == [100, 200])
+    source.inventory.partialReads.removeAll()
+    source.inventory.processes.removeLast()
+    source.observer.callbacks[list]()
+    await drainNotifications()
+    #expect(source.inventory.partialReads.isEmpty)
+    #expect(source.monitor.activeApps.map(\.id) == [100])
+    source.monitor.stop()
+  }
+
+  @Test("A list change preserves a simultaneous running change on an existing client")
+  func simultaneousChanges() async throws {
+    let source = ProcessObservationFixture()
+    source.monitor.start()
+    source.inventory.processes[0] = observationProcess(10, pid: 100, running: false)
+    for callback in source.observer.callbacks { callback() }
+    await drainNotifications()
+    #expect(source.monitor.activeApps.isEmpty)
+    #expect(source.monitor.observation.presentApps.map(\.id) == [100])
+    source.monitor.stop()
+  }
+
   @Test("A process list event supersedes running events and stop cancels pending reads")
   func processListBurst() async throws {
     let source = ProcessObservationFixture()
     source.monitor.start()
+    source.inventory.partialReads.removeAll()
     let reads = source.inventory.reads
     let running = try #require(source.observer.registrations.firstIndex { $0.object == 10 })
     let list = try #require(
@@ -577,15 +615,15 @@ final class ObservationTestProcessReader: AudioProcessInventoryReading {
   func readProcesses(ids: Set<AudioObjectID>) throws -> [AudioProcessRecord] {
     partialReads.append(ids)
     if let failure { throw failure }
-    return processes.filter { ids.contains($0.objectID) }
-  }
-  var afterRead: (() -> Void)?
-  func readProcesses() throws -> [AudioProcessRecord] {
-    reads += 1
-    if let failure { throw failure }
-    let snapshot = processes
+    let snapshot = processes.filter { ids.contains($0.objectID) }
     afterRead?()
     return snapshot
+  }
+  var afterRead: (() -> Void)?
+  func readProcessIDs() throws -> Set<AudioObjectID> {
+    reads += 1
+    if let failure { throw failure }
+    return Set(processes.map(\.objectID))
   }
 }
 
