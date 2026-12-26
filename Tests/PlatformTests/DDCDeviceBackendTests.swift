@@ -236,6 +236,33 @@ struct DDCDeviceBackendTests {
     #expect(await rig.transport.writes.isEmpty)
     await rig.backend.stop()
   }
+
+  @Test("A failed probe clears cached candidates so recovery with the same devices re-probes")
+  func probeRecoveryAfterCandidateFailure() async throws {
+    let rig = DDCTestRig()
+    try await withFailureCleanup(
+      operation: {
+        await rig.ready()
+        #expect(rig.backend.states["unit"]?.observedPercent == 75)
+        #expect(rig.backend.lastError == nil)
+
+        rig.candidates.failure = DeviceBackendError.operationFailed(
+          "Audio device discovery is unavailable.")
+        await rig.backend.probe()
+        #expect(
+          rig.backend.lastError?.localizedDescription == "Audio device discovery is unavailable.")
+
+        rig.candidates.failure = nil
+        rig.backend.devicesDidChange()
+        try await rig.clock.waitForSleepCount(1)
+        await rig.clock.advance(by: .seconds(3))
+        await rig.backend.scheduledProbe?.value
+        #expect(rig.backend.lastError == nil)
+        #expect(rig.backend.states["unit"]?.observedPercent == 75)
+        await rig.backend.stop()
+      },
+      cleanup: { await rig.cleanUp() })
+  }
 }
 
 @MainActor
@@ -260,7 +287,7 @@ private final class DDCTestRig {
     self.notifications = notifications
     self.transport = transport
     backend = DDCVolumeBackend(
-      transport: transport, preferences: preferences, candidates: { candidates.read() },
+      transport: transport, preferences: preferences, candidates: { try candidates.read() },
       displayChanges: notifications, clock: DeviceBackendClock { try await clock.sleep(for: $0) })
   }
 
@@ -289,9 +316,11 @@ private final class DDCTestRig {
 @MainActor
 private final class DDCCandidateFixture {
   var values = [DDCAudioCandidate(uid: "unit", name: "LG 27", transport: .displayPort)]
+  var failure: (any Error)?
   var readCount = 0
-  func read() -> [DDCAudioCandidate] {
+  func read() throws -> [DDCAudioCandidate] {
     readCount += 1
+    if let failure { throw failure }
     return values
   }
 }

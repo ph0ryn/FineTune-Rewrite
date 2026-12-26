@@ -30,14 +30,6 @@ final class DeviceControlModel {
   var onChange: (() -> Void)?
   @ObservationIgnored private var generation: UInt64 = 0
   @ObservationIgnored private var tasks: [UUID: Task<Void, Never>] = [:]
-  @ObservationIgnored private var probeInputs: [ProbeInput] = []
-
-  private struct ProbeInput: Equatable {
-    let uid: String
-    let id: AudioDeviceID
-    let name: String
-    let transport: TransportType
-  }
 
   init(
     settings: SettingsManager, devices: any AudioDeviceProviding,
@@ -177,7 +169,6 @@ final class DeviceControlModel {
     guard !isRunning else { return }
     isRunning = true
     generation &+= 1
-    probeInputs = currentProbeInputs
     input.start()
     systemSounds.start()
     systemSounds.onOutputChanged = { [weak self] _ in
@@ -236,11 +227,7 @@ final class DeviceControlModel {
     guard isRunning else { return }
     input.refresh()
     systemSounds.refresh()
-    let next = currentProbeInputs
-    if next != probeInputs {
-      probeInputs = next
-      ddc.devicesDidChange()
-    }
+    ddc.devicesDidChange()
     attempt { try followDefaultIfNeeded() }
     reconcileAlertSilencing()
   }
@@ -384,11 +371,6 @@ final class DeviceControlModel {
       let b = rank[right.element.uid] ?? priority.count
       return a == b ? left.offset < right.offset : a < b
     }.map(\.element)
-  }
-  private var currentProbeInputs: [ProbeInput] {
-    devices.outputDevices.map {
-      ProbeInput(uid: $0.uid, id: $0.id, name: $0.name, transport: $0.transportType)
-    }
   }
   private func attempt(_ operation: () throws -> Void) {
     guard isRunning else { return }

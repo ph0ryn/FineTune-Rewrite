@@ -91,6 +91,20 @@ struct CoreAudioObservationInventoryTests {
     #expect(monitor.lastError != nil)
     #expect(monitor.outputDevices.map(\.uid) == ["fixture-11"])
   }
+
+  @Test("A device that disappears mid-enumeration is skipped without failing discovery")
+  func disappearedDeviceIsSkippedWithoutFailingDiscovery() {
+    let reader = InventoryPropertyReader(input: false)
+    reader.devices = [reader.devices[0]]
+    reader.extraDeviceIDs = [999]
+    let monitor = AudioDeviceMonitor(
+      inventory: CoreAudioObservationInventory(reader: reader), observer: ObservationTestObserver())
+    monitor.refresh()
+
+    #expect(monitor.observation.health == .healthy)
+    #expect(monitor.lastError == nil)
+    #expect(monitor.outputDevices.map(\.uid) == ["fixture-11"])
+  }
 }
 
 nonisolated private enum InventoryVisibility: Equatable, Sendable {
@@ -134,6 +148,7 @@ nonisolated private final class InventoryPropertyReader: AudioDevicePropertyRead
   }
 
   var devices: [Device]
+  var extraDeviceIDs: [AudioDeviceID] = []
   var denyPrivateMetadata = false
   static var injectedFailure: NSError {
     NSError(domain: NSOSStatusErrorDomain, code: -7821)
@@ -178,6 +193,9 @@ nonisolated private final class InventoryPropertyReader: AudioDevicePropertyRead
       return try typed(format)
     }
     guard let device = devices.first(where: { $0.id == object }) else {
+      if extraDeviceIDs.contains(object) {
+        throw NSError(domain: NSOSStatusErrorDomain, code: Int(kAudioHardwareBadObjectError))
+      }
       throw Self.injectedFailure
     }
     if denyPrivateMetadata, device.visibility == .privateRoute,
@@ -212,7 +230,7 @@ nonisolated private final class InventoryPropertyReader: AudioDevicePropertyRead
     scope: AudioObjectPropertyScope, initial: Value
   ) throws -> [Value] {
     if object == .system, selector == kAudioHardwarePropertyDevices {
-      return try typed(devices.map(\.id))
+      return try typed(devices.map(\.id) + extraDeviceIDs)
     }
     guard selector == kAudioDevicePropertyStreams,
       let device = devices.first(where: { $0.id == object })

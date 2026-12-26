@@ -53,10 +53,7 @@ public final class DDCVolumeBackend: DDCVolumeControlling {
     guard isRunning else { return }
     // Display hotplugs still arrive through `SystemDisplayParameterObserver`; repeated CoreAudio
     // topology notifications for an unchanged eligible set must not tear down verified bindings.
-    if let current = eligibleCandidates() {
-      if current == lastCandidates { return }
-      lastCandidates = current
-    }
+    if let current = eligibleCandidates(), current == lastCandidates { return }
     scheduleProbe(after: .seconds(3))
   }
 
@@ -201,6 +198,7 @@ public final class DDCVolumeBackend: DDCVolumeControlling {
     probeGeneration &+= 1
     cancelWrites()
     bindings.removeAll()
+    lastCandidates = nil
     isProbing = true
     for uid in states.keys {
       states[uid] = DDCVolumeState(

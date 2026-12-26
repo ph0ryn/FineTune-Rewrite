@@ -220,6 +220,25 @@ struct DeviceControlWiringTests {
     await rig.stop()
   }
 
+  @Test("Device recovery re-probes DDC even when the output device list is unchanged")
+  func ddcRecoversAfterDiscoveryFailureWithUnchangedDevices() async throws {
+    let rig = DeviceWiringFixture()
+    defer { rig.cleanUp() }
+    rig.ddcCandidatesFailure = DeviceBackendError.operationFailed(
+      "Audio device discovery is unavailable.")
+    rig.start()
+    await rig.ddc.probe()
+    #expect(rig.model.lastError == "Audio device discovery is unavailable.")
+
+    rig.ddcCandidatesFailure = nil
+    rig.model.devicesDidChange()
+    for _ in 0..<20 where rig.model.lastError != nil {
+      await Task.yield()
+    }
+    #expect(rig.model.lastError == nil)
+    await rig.stop()
+  }
+
   @Test("DeviceInspectorModel observes sample-rate and hog changes and stops cleanly")
   func inspectorLiveObservations() {
     let hal = WiringHAL()
@@ -374,8 +393,14 @@ private final class DeviceWiringFixture {
   let preferences = WiringPreferences()
   let settings: SettingsManager
   let output: CoreAudioDeviceVolumeAdapter
+  let ddc: DDCVolumeBackend
   let model: DeviceControlModel
   let controller: AudioController
+  private let ddcFailureBox = DDCFailureBox()
+  var ddcCandidatesFailure: (any Error)? {
+    get { ddcFailureBox.error }
+    set { ddcFailureBox.error = newValue }
+  }
 
   init(useLiveDetection: Bool = false) {
     settings = SettingsManager(directory: directory, launchAtLoginService: hal)
@@ -391,6 +416,15 @@ private final class DeviceWiringFixture {
         return device.id
       })
     let clock = DeviceBackendClock { _ in try Task.checkCancellation() }
+    let ddcFailureBox = self.ddcFailureBox
+    let ddc = DDCVolumeBackend(
+      transport: asyncPorts, preferences: settings,
+      candidates: {
+        if let error = ddcFailureBox.error { throw error }
+        return []
+      },
+      displayChanges: WiringDisplayChanges(), clock: clock)
+    self.ddc = ddc
     model = DeviceControlModel(
       settings: settings, devices: provider, output: output,
       input: InputDeviceBackend(deviceProvider: provider, reader: hal, writer: hal, observer: hal),
@@ -398,9 +432,7 @@ private final class DeviceWiringFixture {
         deviceProvider: provider, reader: hal, writer: hal, observer: hal),
       alertVolume: AlertVolumeBackend(scriptRunner: asyncPorts, clock: clock),
       bluetooth: BluetoothDeviceBackend(transport: asyncPorts, clock: clock),
-      ddc: DDCVolumeBackend(
-        transport: asyncPorts, preferences: settings, candidates: { [] },
-        displayChanges: WiringDisplayChanges(), clock: clock),
+      ddc: ddc,
       reader: hal,
       selectPreferredInput: { [preferences, settings] uid in
         preferences.selected.append(uid)
@@ -432,6 +464,11 @@ private final class DeviceWiringFixture {
     precondition(directory.lastPathComponent.hasPrefix("device-wiring-"))
     try? FileManager.default.removeItem(at: directory)
   }
+}
+
+@MainActor
+private final class DDCFailureBox {
+  var error: (any Error)?
 }
 
 @MainActor
