@@ -40,11 +40,13 @@ public final class CoreAudioDeviceVolumeAdapter: DeviceVolumeProviding {
   private let reader: any AudioDevicePropertyReading
   private let writer: any AudioDevicePropertyWriting
   private let observer: any AudioDevicePropertyObserving
+  private let registrationRetry: AudioObservationRetry
   private let ddc: (any DDCVolumeControlling)?
   private let resolveUID: @MainActor (String) throws -> AudioDeviceID
   @ObservationIgnored private var running = false
   @ObservationIgnored private var generation: UInt64 = 0
   @ObservationIgnored private var observations: [PropertyKey: DevicePropertyObservation] = [:]
+  @ObservationIgnored private var listenerError: (any Error)?
 
   private struct PropertyKey: Hashable {
     let object: AudioObjectID
@@ -73,6 +75,7 @@ public final class CoreAudioDeviceVolumeAdapter: DeviceVolumeProviding {
     writer: any AudioDevicePropertyWriting = CoreAudioDevicePropertyWriter(),
     observer: any AudioDevicePropertyObserving = CoreAudioDevicePropertyObserver(),
     ddcController: (any DDCVolumeControlling)? = nil,
+    retryClock: DeviceBackendClock = .continuous,
     resolveUID: @escaping @MainActor (String) throws -> AudioDeviceID = {
       try CoreAudioDeviceUIDResolver.resolve(uid: $0)
     }
@@ -83,6 +86,8 @@ public final class CoreAudioDeviceVolumeAdapter: DeviceVolumeProviding {
     self.reader = reader
     self.writer = writer
     self.observer = observer
+    registrationRetry = AudioObservationRetry(
+      clock: ContinuousAudioObservationClock(clock: retryClock))
     ddc = ddcController
     self.resolveUID = resolveUID
   }
@@ -259,6 +264,7 @@ public final class CoreAudioDeviceVolumeAdapter: DeviceVolumeProviding {
     refreshOutputDeviceStates()
   }
   public func stop() {
+    registrationRetry.cancel()
     running = false
     generation &+= 1
     for observation in observations.values { observation.cancel() }
@@ -277,8 +283,17 @@ public final class CoreAudioDeviceVolumeAdapter: DeviceVolumeProviding {
       probedVirtualMainVolume[deviceID] = probe
       return probe
     }
-    let listenerError =
-      running ? reconcileObservations(virtualVolumeProbe: virtualVolumeProbe) : nil
+    listenerError = running ? reconcileObservations(virtualVolumeProbe: virtualVolumeProbe) : nil
+    if listenerError == nil {
+      registrationRetry.cancel()
+    } else {
+      registrationRetry.start { [weak self] result in
+        switch result {
+        case .success: self?.refreshOutputDeviceStates()
+        case .failure(let error): self?.lastError = error
+        }
+      }
+    }
     readDefaults()
     var detected: [AudioDeviceID: VolumeControlTier] = [:]
     detected.reserveCapacity(devices.count)
@@ -349,7 +364,7 @@ public final class CoreAudioDeviceVolumeAdapter: DeviceVolumeProviding {
       writableMutes.remove(device.id)
     }
     deviceErrors[device.uid] = state.error
-    lastError = defaultErrors.values.first ?? firstDeviceError()
+    lastError = listenerError ?? defaultErrors.values.first ?? firstDeviceError()
     if tierChanged || volumes[device.id] != oldVolume || muteStates[device.id] != oldMute {
       onLevelsChanged?()
     }

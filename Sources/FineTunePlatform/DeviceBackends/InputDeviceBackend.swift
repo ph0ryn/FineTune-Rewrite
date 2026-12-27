@@ -21,6 +21,7 @@ public final class InputDeviceBackend {
   private let reader: any AudioDevicePropertyReading
   private let writer: any AudioDevicePropertyWriting
   private let observer: any AudioDevicePropertyObserving
+  private let registrationRetry: AudioObservationRetry
   private var generation: UInt64 = 0
   private var observations: [PropertyKey: DevicePropertyObservation] = [:]
   private var failures: [String: any Error] = [:]
@@ -32,12 +33,15 @@ public final class InputDeviceBackend {
 
   public init(
     deviceProvider: any AudioDeviceProviding, reader: any AudioDevicePropertyReading,
-    writer: any AudioDevicePropertyWriting, observer: any AudioDevicePropertyObserving
+    writer: any AudioDevicePropertyWriting, observer: any AudioDevicePropertyObserving,
+    retryClock: DeviceBackendClock = .continuous
   ) {
     devices = deviceProvider
     self.reader = reader
     self.writer = writer
     self.observer = observer
+    registrationRetry = AudioObservationRetry(
+      clock: ContinuousAudioObservationClock(clock: retryClock))
   }
 
   public func start() {
@@ -48,6 +52,7 @@ public final class InputDeviceBackend {
   }
 
   public func stop() {
+    registrationRetry.cancel()
     isRunning = false
     generation &+= 1
     for observation in observations.values { observation.cancel() }
@@ -71,6 +76,7 @@ public final class InputDeviceBackend {
     for key in Set(observations.keys).subtracting(wanted) {
       observations.removeValue(forKey: key)?.cancel()
     }
+    if observations.count == wanted.count { registrationRetry.cancel() }
   }
 
   /// One device only: HAL callbacks and local write confirmation never rescan the input list.
@@ -97,7 +103,17 @@ public final class InputDeviceBackend {
       for case let selector? in [volumeProperty, hasMute ? kAudioDevicePropertyMute : nil] {
         let key = PropertyKey(device: device.id, selector: selector)
         wanted.insert(key)
-        do { try observeIfNeeded(key) } catch { failure = failure ?? error }
+        do {
+          try observeIfNeeded(key)
+        } catch {
+          failure = failure ?? error
+          registrationRetry.start { [weak self] result in
+            switch result {
+            case .success: self?.refresh()
+            case .failure(let error): self?.lastError = error
+            }
+          }
+        }
       }
     }
     do {

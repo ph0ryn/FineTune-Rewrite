@@ -14,18 +14,22 @@ public final class SystemSoundBackend {
   private let reader: any AudioDevicePropertyReading
   private let writer: any AudioDevicePropertyWriting
   private let observer: any AudioDevicePropertyObserving
+  private let registrationRetry: AudioObservationRetry
   private var observation: DevicePropertyObservation?
   private var generation: UInt64 = 0
   private var running = false
 
   public init(
     deviceProvider: any AudioDeviceProviding, reader: any AudioDevicePropertyReading,
-    writer: any AudioDevicePropertyWriting, observer: any AudioDevicePropertyObserving
+    writer: any AudioDevicePropertyWriting, observer: any AudioDevicePropertyObserving,
+    retryClock: DeviceBackendClock = .continuous
   ) {
     devices = deviceProvider
     self.reader = reader
     self.writer = writer
     self.observer = observer
+    registrationRetry = AudioObservationRetry(
+      clock: ContinuousAudioObservationClock(clock: retryClock))
   }
 
   public func start() {
@@ -48,6 +52,7 @@ public final class SystemSoundBackend {
   }
 
   public func stop() {
+    registrationRetry.cancel()
     running = false
     generation &+= 1
     observation?.cancel()
@@ -58,9 +63,23 @@ public final class SystemSoundBackend {
 
   public func refresh() {
     do {
-      guard hasProperty else { throw DeviceBackendError.unsupported("System sound output") }
+      guard hasProperty else {
+        registrationRetry.cancel()
+        throw DeviceBackendError.unsupported("System sound output")
+      }
       var observerFailure: (any Error)?
-      do { try observeIfNeeded() } catch { observerFailure = error }
+      do {
+        try observeIfNeeded()
+        registrationRetry.cancel()
+      } catch {
+        observerFailure = error
+        registrationRetry.start { [weak self] result in
+          switch result {
+          case .success: self?.refresh()
+          case .failure(let error): self?.lastError = error
+          }
+        }
+      }
       let id = try reader.readScalar(
         AudioObjectID.system, selector: kAudioHardwarePropertyDefaultSystemOutputDevice,
         scope: kAudioObjectPropertyScopeGlobal, initial: AudioDeviceID.unknown)

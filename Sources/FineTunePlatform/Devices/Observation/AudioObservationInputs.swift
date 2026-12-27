@@ -99,6 +99,30 @@ extension AudioProcessMetadataReading {
   }
 }
 
+/// A failed listener cannot signal its own recovery. Keep a single timer only while it is needed.
+@MainActor final class AudioObservationRetry {
+  private let clock: any AudioObservationScheduling
+  private var timer: DevicePropertyObservation?
+  private var generation: UInt64 = 0
+
+  init(clock: any AudioObservationScheduling) { self.clock = clock }
+
+  func start(_ tick: @escaping @MainActor @Sendable (Result<Void, any Error>) -> Void) {
+    guard timer == nil else { return }
+    generation &+= 1
+    timer = clock.schedule(every: .seconds(2)) { [weak self, generation] result in
+      guard let self, self.generation == generation, self.timer != nil else { return }
+      if case .failure = result { self.cancel() }
+      tick(result)
+    }
+  }
+
+  func cancel() {
+    timer?.cancel()
+    timer = nil
+  }
+}
+
 /// Registers additions transactionally, so a failed registration cannot discard the old observers.
 @MainActor final class AudioObservationSubscriptions {
   private let observer: any AudioDevicePropertyObserving

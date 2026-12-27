@@ -27,6 +27,33 @@ struct DeviceVolumeAdapterDITests {
     #expect(rig.provider.starts == 0 && rig.provider.stops == 0)
   }
 
+  @Test("A missing output listener recovers changed levels without restarting the other listeners")
+  func recoverOutputSubscription() async throws {
+    let clock = ManualTestClock()
+    let rig = OutputAdapterFixture(
+      retryClock: DeviceBackendClock { try await clock.sleep(for: $0) })
+    let key = OutputHAL.Key(10, kAudioHardwareServiceDeviceProperty_VirtualMainVolume)
+    rig.observer.failedListener = key
+    rig.adapter.start()
+    defer { rig.adapter.stop() }
+    #expect(rig.adapter.lastError != nil)
+    let registered = rig.observer.active
+    try await clock.waitForSleepCount(1)
+    rig.hal.values[key] = Float(0.8)
+    rig.observer.failedListener = nil
+    try await awaitObservationChange(
+      waitedFor: "output listener recovery", observing: { _ = rig.adapter.lastError },
+      trigger: { await clock.advance(by: .seconds(2)) })
+    #expect(rig.adapter.lastError == nil && rig.adapter.volumes[10] == 0.8)
+    #expect(rig.observer.callbacks.count == registered + 1)
+    let recovered = try #require(rig.observer.byKey[key])
+    rig.hal.values[key] = Float(0.4)
+    recovered()
+    #expect(rig.adapter.volumes[10] == 0.4 && rig.hal.writes.isEmpty)
+    rig.adapter.stop()
+    #expect(rig.observer.active == 0)
+  }
+
   @Test("Default and output level changes during registration reach the first snapshot")
   func outputRegistrationRace() {
     let rig = OutputAdapterFixture()
@@ -296,7 +323,10 @@ private final class OutputAdapterFixture {
   let settings: SettingsManager
   let adapter: CoreAudioDeviceVolumeAdapter
 
-  init(ddc enabled: Bool = false, resolvedID: AudioDeviceID? = nil) {
+  init(
+    ddc enabled: Bool = false, resolvedID: AudioDeviceID? = nil,
+    retryClock: DeviceBackendClock = .continuous
+  ) {
     directory = FileManager.default.temporaryDirectory.appendingPathComponent(
       "output-DI-\(UUID().uuidString)", isDirectory: true)
     settings = SettingsManager(directory: directory, launchAtLoginService: OutputLogin())
@@ -304,6 +334,7 @@ private final class OutputAdapterFixture {
       deviceProvider: provider, settingsManager: settings,
       autoDetectedBackend: { _ in enabled ? .ddc : .hardware }, reader: hal, writer: hal,
       observer: observer, ddcController: enabled ? ddc : nil,
+      retryClock: retryClock,
       resolveUID: { [provider] uid in
         guard let device = provider.device(for: uid) ?? provider.inputDevice(for: uid) else {
           throw DeviceBackendError.unavailableDevice(uid)
@@ -447,13 +478,15 @@ private final class OutputObserver: AudioDevicePropertyObserving {
   var callbacks: [@MainActor @Sendable () -> Void] = []
   var byKey: [OutputHAL.Key: @MainActor @Sendable () -> Void] = [:]
   var onObserve: ((OutputHAL.Key) -> Void)?
+  var failedListener: OutputHAL.Key?
   var active = 0
   func observe(
     _ object: AudioObjectID, selector: AudioObjectPropertySelector, scope: AudioObjectPropertyScope,
     onChange: @escaping @MainActor @Sendable () -> Void
   ) throws -> DevicePropertyObservation {
-    active += 1
     let key = OutputHAL.Key(object, selector, scope)
+    if key == failedListener { throw OutputFailure.read }
+    active += 1
     onObserve?(key)
     byKey[key] = onChange
     callbacks.append(onChange)

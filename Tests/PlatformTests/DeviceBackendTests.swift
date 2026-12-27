@@ -113,6 +113,55 @@ struct DeviceBackendTests {
     system.stop()
   }
 
+  @Test("Input and system sounds recover failed subscriptions without a topology change")
+  func recoverDeviceSubscriptions() async throws {
+    let provider = BackendDeviceProvider()
+    provider.inputDevices = [backendDevice("mic", id: 105)]
+    provider.outputDevices = [backendDevice("main", id: 201), backendDevice("alerts", id: 202)]
+    let hal = BackendHAL()
+    hal.set(105, kAudioHardwareServiceDeviceProperty_VirtualMainVolume, .input, Float(0.2))
+    hal.set(105, kAudioDevicePropertyMute, .input, UInt32(0))
+    hal.set(.system, kAudioHardwarePropertyDefaultSystemOutputDevice, .global, AudioDeviceID(201))
+    let inputClock = ManualTestClock()
+    let systemClock = ManualTestClock()
+    let input = InputDeviceBackend(
+      deviceProvider: provider, reader: hal, writer: hal, observer: hal,
+      retryClock: DeviceBackendClock { try await inputClock.sleep(for: $0) })
+    let system = SystemSoundBackend(
+      deviceProvider: provider, reader: hal, writer: hal, observer: hal,
+      retryClock: DeviceBackendClock { try await systemClock.sleep(for: $0) })
+    defer {
+      input.stop()
+      system.stop()
+    }
+    hal.failedListeners = [
+      kAudioDevicePropertyMute, kAudioHardwarePropertyDefaultSystemOutputDevice,
+    ]
+    input.start()
+    system.start()
+    #expect(hal.activeObservations == 1)
+    #expect(input.lastError != nil && system.lastError != nil)
+    try await inputClock.waitForSleepCount(1)
+    try await systemClock.waitForSleepCount(1)
+    await inputClock.advance(by: .seconds(2))
+    try await inputClock.waitForSleepCount(2)
+    #expect(hal.activeObservations == 1)
+
+    hal.failedListeners = []
+    hal.set(105, kAudioDevicePropertyMute, .input, UInt32(1))
+    hal.set(.system, kAudioHardwarePropertyDefaultSystemOutputDevice, .global, AudioDeviceID(202))
+    try await awaitObservationChange(
+      waitedFor: "input subscription recovery", observing: { _ = input.lastError },
+      trigger: { await inputClock.advance(by: .seconds(2)) })
+    try await awaitObservationChange(
+      waitedFor: "system sound subscription recovery", observing: { _ = system.lastError },
+      trigger: { await systemClock.advance(by: .seconds(2)) })
+    #expect(input.lastError == nil && system.lastError == nil)
+    #expect(input.states["mic"]?.isMuted == true && system.outputUID == "alerts")
+    #expect(hal.activeObservations == 3 && hal.callbacks.count == 3)
+    #expect(hal.writes.isEmpty)
+  }
+
   @Test("A temporarily unreadable input retains its listener and clears the recovered error")
   func inputReadRecovery() throws {
     let provider = BackendDeviceProvider()
@@ -366,6 +415,7 @@ nonisolated private final class BackendHAL: AudioDevicePropertyReading, AudioDev
   @MainActor var callbacks: [@MainActor @Sendable () -> Void] = []
   @MainActor var activeObservations = 0
   var onObserve: (@MainActor (Key) -> Void)?
+  var failedListeners: Set<AudioObjectPropertySelector> = []
 
   func set<Value>(
     _ object: AudioObjectID, _ selector: AudioObjectPropertySelector,
@@ -422,6 +472,7 @@ nonisolated private final class BackendHAL: AudioDevicePropertyReading, AudioDev
     _ object: AudioObjectID, selector: AudioObjectPropertySelector,
     scope: AudioObjectPropertyScope, onChange: @escaping @MainActor @Sendable () -> Void
   ) throws -> DevicePropertyObservation {
+    if failedListeners.contains(selector) { throw ObservationTestError.registration }
     activeObservations += 1
     onObserve?(Key(object: object, selector: selector, scope: scope))
     callbacks.append(onChange)

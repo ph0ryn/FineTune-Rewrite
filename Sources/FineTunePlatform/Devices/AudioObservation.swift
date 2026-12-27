@@ -14,9 +14,8 @@ public final class AudioDeviceMonitor: AudioDeviceObservationProviding {
   public var onObservationChanged: (() -> Void)?
   private let inventory: any AudioDeviceInventoryReading
   private let subscriptions: AudioObservationSubscriptions
-  private let clock: any AudioObservationScheduling
+  private let retry: AudioObservationRetry
   private var projection = DeviceObservationProjection()
-  private var retry: DevicePropertyObservation?
   private var refreshPending = false
   private var running = false
   private var generation: UInt64 = 0
@@ -30,7 +29,7 @@ public final class AudioDeviceMonitor: AudioDeviceObservationProviding {
     clock: any AudioObservationScheduling = ContinuousAudioObservationClock()
   ) {
     self.inventory = inventory
-    self.clock = clock
+    retry = AudioObservationRetry(clock: clock)
     subscriptions = AudioObservationSubscriptions(observer: observer)
   }
 
@@ -48,7 +47,7 @@ public final class AudioDeviceMonitor: AudioDeviceObservationProviding {
     running = false
     refreshPending = false
     generation += 1
-    cancelRetry()
+    retry.cancel()
     subscriptions.cancel()
     guard observation.health != .notStarted else { return }
     observation = AudioDeviceObservationSnapshot(
@@ -83,7 +82,7 @@ public final class AudioDeviceMonitor: AudioDeviceObservationProviding {
       }
       var nextProjection = projection
       let devices = try nextProjection.project(raw.devices)
-      cancelRetry()
+      retry.cancel()
       let oldOutputs = outputDevices
       let oldInputs = inputDevices
       projection = nextProjection
@@ -103,21 +102,13 @@ public final class AudioDeviceMonitor: AudioDeviceObservationProviding {
 
   private func scheduleRetryIfNeeded() {
     // Startup may fail before even the system device-list listener is installed.
-    guard running, retry == nil else { return }
-    retry = clock.schedule(every: .seconds(2)) { [weak self, generation] result in
-      guard let self, self.running, self.generation == generation, self.retry != nil else { return }
+    guard running else { return }
+    retry.start { [weak self] result in
       switch result {
-      case .success: self.refresh()
-      case .failure(let error):
-        self.cancelRetry()
-        self.fail(error)
+      case .success: self?.refresh()
+      case .failure(let error): self?.fail(error)
       }
     }
-  }
-
-  private func cancelRetry() {
-    retry?.cancel()
-    retry = nil
   }
 
   private func fail(_ error: any Error) {
