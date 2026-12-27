@@ -126,6 +126,12 @@ public final class OutputDevicePolicyController {
       ? settings.devicePriorityOrder.filter(connected.contains)
         + connected.subtracting(settings.devicePriorityOrder).sorted()
       : []
+    if initialized && settings.devicePriorityOrder.isEmpty {
+      // After Reset All, a newly attached device must not become the only registered output.
+      for uid in availableUIDs where !connected.contains(uid) {
+        settings.ensureDeviceInPriority(uid)
+      }
+    }
     for uid in initialized ? connectedOrder : availableUIDs { settings.ensureDeviceInPriority(uid) }
     if previousPriority != settings.devicePriorityOrder {
       previousPriority = settings.devicePriorityOrder
@@ -252,10 +258,10 @@ public final class OutputDevicePolicyController {
   public func settingsDidChange() {
     let changed = previousPriority != settings.devicePriorityOrder
     previousPriority = settings.devicePriorityOrder
-    guard changed, !suspended, hasObservation, observationFailure == nil,
-      let target = highestPriority()
-    else { return }
+    guard changed, !suspended, hasObservation, observationFailure == nil else { return }
     explicitSelection?.canCorrect = false
+    // Clearing the order expresses no new default. Enumeration order is not a user selection.
+    guard !previousPriority.isEmpty, let target = highestPriority() else { return }
     do { try request(target) } catch { recordFailure(error) }
   }
 

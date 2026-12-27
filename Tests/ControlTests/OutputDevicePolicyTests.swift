@@ -107,6 +107,28 @@ struct OutputDevicePolicyTests {
     #expect(writes == ["monitor"] && policy.intendedDefaultUID == "airpods")
   }
 
+  @Test("Clearing priority keeps the observed output and registers current devices before arrivals")
+  func resetKeepsCurrentOutput() {
+    let store = makeStore(["B", "A"])
+    var writes: [String] = []
+    let policy = OutputDevicePolicyController(
+      settings: store, setDefaultOutput: { writes.append($0) })
+    defer { policy.suspend() }
+    policy.observe(availableUIDs: ["A", "B"], defaultUID: "B", bluetoothUIDs: [])
+
+    store.setDevicePriorityOrder([])
+    policy.settingsDidChange()
+    #expect(writes.isEmpty)
+    #expect(policy.intendedDefaultUID == "B" && policy.pendingDefaultUID == nil)
+
+    policy.observe(availableUIDs: ["C", "A", "B"], defaultUID: "B", bluetoothUIDs: [])
+    #expect(writes.isEmpty && policy.intendedDefaultUID == "B")
+    #expect(store.devicePriorityOrder == ["A", "B", "C"])
+    store.setDevicePriorityOrder(["C", "B", "A"])
+    policy.settingsDidChange()
+    #expect(writes == ["C"])
+  }
+
   @Test("Failed priority write and failed discovery preserve actual default and priority")
   func priorityFailureAndObservationFailure() {
     let store = makeStore(["mid", "high"])
