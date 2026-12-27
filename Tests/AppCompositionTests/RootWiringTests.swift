@@ -449,8 +449,7 @@ private final class RootWiringVolumes: DeviceVolumeProviding {
   let defaultInputDeviceUID: String? = nil
   let volumes: [AudioDeviceID: Float] = [42: 0.5, 43: 0.5]
   let muteStates: [AudioDeviceID: Bool] = [42: false, 43: false]
-  var onVolumeChanged: ((AudioDeviceID, Float) -> Void)?
-  var onMuteChanged: ((AudioDeviceID, Bool) -> Void)?
+  var onLevelsChanged: (() -> Void)?
   var onDefaultDeviceChanged: ((String) -> Void)?
   var onDefaultInputDeviceChanged: ((String) -> Void)?
   func setDefaultDevice(_ id: AudioDeviceID) -> Bool {

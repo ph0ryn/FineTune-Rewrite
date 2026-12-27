@@ -28,6 +28,8 @@ Control defines protocols for the operations it needs, Platform implements them,
 Avoiding dependencies from Control on concrete Platform implementations keeps control logic independent of macOS and real hardware.
 Platform translates OS-specific data into Domain values and keeps device observation, persistence, DDC, and audio execution in separate adapters.
 
+The output adapter installs listeners before reading levels. It publishes one `onLevelsChanged` notification per changed snapshot, including unavailable values and tier changes that leave the numeric volume unchanged. The Engine reads the updated gain and mute handling together.
+
 `NativeAudio` and `AudioDSP` are separated so device connectivity and resource lifetime issues can be verified independently from waveform math and processing state.
 Aggregate and callback layouts are never assumptions in Domain, persisted settings, or UI, allowing the audio routing mechanism to change without altering the model of user intent.
 

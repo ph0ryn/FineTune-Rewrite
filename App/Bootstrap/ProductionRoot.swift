@@ -304,12 +304,11 @@ final class ProductionRoot {
     processes.onObservationChanged = lifecycle.callbackWhileRunning { [weak self] in
       self?.graph.engine.ingestObservations()
     }
-    let levels = lifecycle.callbackWhileRunning { [weak self] in
+    output.onLevelsChanged = lifecycle.callbackWhileRunning { [weak self] in
       self?.graph.engine.refreshDeviceLevels()
+      self?.deviceControl.reconcileAlertSilencing()
       self?.updateMenuBarIcon()
     }
-    output.onVolumeChanged = { _, _ in levels() }
-    output.onMuteChanged = { _, _ in levels() }
     let ddcChanged = lifecycle.callbackWhileRunning { [weak self] in
       self?.output.refreshOutputDeviceStates()
       self?.presentation.invalidate()

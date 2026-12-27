@@ -27,9 +27,9 @@ public final class CoreAudioDeviceVolumeAdapter: DeviceVolumeProviding {
   public private(set) var volumes: [AudioDeviceID: Float] = [:]
   public private(set) var muteStates: [AudioDeviceID: Bool] = [:]
   public private(set) var lastError: (any Error)?
-  public var onVolumeChanged: ((AudioDeviceID, Float) -> Void)?
-  public var onMuteChanged: ((AudioDeviceID, Bool) -> Void)?
+  public var onLevelsChanged: (() -> Void)?
   private var automaticTiers: [AudioDeviceID: VolumeControlTier] = [:]
+  @ObservationIgnored private var levelTiers: [AudioDeviceID: VolumeControlTier] = [:]
   private var writableVolumes: Set<AudioDeviceID> = []
   private var writableMutes: Set<AudioDeviceID> = []
   private var deviceErrors: [String: any Error] = [:]
@@ -267,9 +267,6 @@ public final class CoreAudioDeviceVolumeAdapter: DeviceVolumeProviding {
   isolated deinit { for observation in observations.values { observation.cancel() } }
 
   public func refreshOutputDeviceStates() {
-    let oldVolumes = volumes
-    let oldMutes = muteStates
-    readDefaults()
     let devices = deviceProvider.outputDevices
     // One refresh-wide capability answer per device: backend detection, readback and observation
     // reconciliation all consume the same VirtualMainVolume probe instead of repeating it.
@@ -280,6 +277,9 @@ public final class CoreAudioDeviceVolumeAdapter: DeviceVolumeProviding {
       probedVirtualMainVolume[deviceID] = probe
       return probe
     }
+    let listenerError =
+      running ? reconcileObservations(virtualVolumeProbe: virtualVolumeProbe) : nil
+    readDefaults()
     var detected: [AudioDeviceID: VolumeControlTier] = [:]
     detected.reserveCapacity(devices.count)
     for device in devices {
@@ -287,6 +287,7 @@ public final class CoreAudioDeviceVolumeAdapter: DeviceVolumeProviding {
         for: device, virtualMainVolume: { virtualVolumeProbe(device.id) })
     }
     if automaticTiers != detected { automaticTiers = detected }
+    var nextTiers: [AudioDeviceID: VolumeControlTier] = [:]
     var nextVolumes: [AudioDeviceID: Float] = [:]
     var nextMutes: [AudioDeviceID: Bool] = [:]
     var nextVolumeWrites: Set<AudioDeviceID> = []
@@ -295,6 +296,7 @@ public final class CoreAudioDeviceVolumeAdapter: DeviceVolumeProviding {
     for device in devices {
       let tier =
         settings.getDeviceVolumeTierOverride(for: device.uid) ?? detected[device.id] ?? .software
+      nextTiers[device.id] = tier
       let state = readDeviceState(
         for: device, tier: tier, virtualMainVolume: { virtualVolumeProbe(device.id) })
       if let value = state.volume { nextVolumes[device.id] = value }
@@ -304,16 +306,18 @@ public final class CoreAudioDeviceVolumeAdapter: DeviceVolumeProviding {
       if let error = state.error { errors[device.uid] = error }
     }
     // Equality guards keep an unchanged refresh out of the observation graph entirely.
-    if volumes != nextVolumes { volumes = nextVolumes }
-    if muteStates != nextMutes { muteStates = nextMutes }
+    let volumeChanged = volumes != nextVolumes
+    let muteChanged = muteStates != nextMutes
+    let tierChanged = levelTiers != nextTiers
+    if volumeChanged { volumes = nextVolumes }
+    if muteChanged { muteStates = nextMutes }
+    if tierChanged { levelTiers = nextTiers }
     if writableVolumes != nextVolumeWrites { writableVolumes = nextVolumeWrites }
     if writableMutes != nextMuteWrites { writableMutes = nextMuteWrites }
     if !Self.sameErrors(deviceErrors, errors) { deviceErrors = errors }
-    let nextLastError = defaultErrors.values.first ?? firstDeviceError()
+    let nextLastError = listenerError ?? defaultErrors.values.first ?? firstDeviceError()
     if !Self.sameError(lastError, nextLastError) { lastError = nextLastError }
-    if running { reconcileObservations(virtualVolumeProbe: virtualVolumeProbe) }
-    for (id, value) in nextVolumes where oldVolumes[id] != value { onVolumeChanged?(id, value) }
-    for (id, value) in nextMutes where oldMutes[id] != value { onMuteChanged?(id, value) }
+    if volumeChanged || muteChanged || tierChanged { onLevelsChanged?() }
   }
 
   /// Single-device readback for HAL volume/mute callbacks and local write confirmation.
@@ -321,7 +325,9 @@ public final class CoreAudioDeviceVolumeAdapter: DeviceVolumeProviding {
   private func refreshDevice(_ device: AudioDevice) {
     let oldVolume = volumes[device.id]
     let oldMute = muteStates[device.id]
-    let state = readDeviceState(for: device, tier: outputVolumeBackend(for: device))
+    let tier = outputVolumeBackend(for: device)
+    let tierChanged = levelTiers.updateValue(tier, forKey: device.id) != tier
+    let state = readDeviceState(for: device, tier: tier)
     if let value = state.volume {
       volumes[device.id] = value
     } else {
@@ -344,8 +350,9 @@ public final class CoreAudioDeviceVolumeAdapter: DeviceVolumeProviding {
     }
     deviceErrors[device.uid] = state.error
     lastError = defaultErrors.values.first ?? firstDeviceError()
-    if let value = volumes[device.id], value != oldVolume { onVolumeChanged?(device.id, value) }
-    if let value = muteStates[device.id], value != oldMute { onMuteChanged?(device.id, value) }
+    if tierChanged || volumes[device.id] != oldVolume || muteStates[device.id] != oldMute {
+      onLevelsChanged?()
+    }
   }
 
   private struct DeviceReadState {
@@ -551,8 +558,9 @@ public final class CoreAudioDeviceVolumeAdapter: DeviceVolumeProviding {
 
   private func reconcileObservations(
     virtualVolumeProbe: (AudioDeviceID) -> VirtualMainVolumeProbe
-  ) {
+  ) -> (any Error)? {
     var wanted: Set<PropertyKey> = []
+    var failure: (any Error)?
     for selector in [
       kAudioHardwarePropertyDefaultOutputDevice, kAudioHardwarePropertyDefaultInputDevice,
     ] {
@@ -592,8 +600,9 @@ public final class CoreAudioDeviceVolumeAdapter: DeviceVolumeProviding {
           guard let self, self.running, self.generation == epoch else { return }
           self.handleObservationChange(observedKey)
         }
-      } catch { lastError = error }
+      } catch { failure = failure ?? error }
     }
+    return failure
   }
 
   /// Device volume/mute callbacks re-read only that device; defaults still require a full refresh.

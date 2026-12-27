@@ -207,7 +207,8 @@ final class DeviceControlModel {
   }
 
   /// A system-sounds mute that only exists inside the tap cannot silence OS alert sounds.
-  private func reconcileAlertSilencing() {
+  func reconcileAlertSilencing() {
+    guard isRunning else { return }
     alertSilencing.update(target: systemAlertSilencingTarget)
   }
 

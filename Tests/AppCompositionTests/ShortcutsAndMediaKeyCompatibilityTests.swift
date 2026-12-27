@@ -229,8 +229,7 @@ private final class CompatDeviceVolume: DeviceVolumeProviding {
   var defaultInputDeviceUID: String?
   var volumes: [AudioDeviceID: Float] = [:]
   var muteStates: [AudioDeviceID: Bool] = [:]
-  var onVolumeChanged: ((AudioDeviceID, Float) -> Void)?
-  var onMuteChanged: ((AudioDeviceID, Bool) -> Void)?
+  var onLevelsChanged: (() -> Void)?
   var onDefaultDeviceChanged: ((String) -> Void)?
   var onDefaultInputDeviceChanged: ((String) -> Void)?
   func setDefaultDevice(_ deviceID: AudioDeviceID) -> Bool { true }

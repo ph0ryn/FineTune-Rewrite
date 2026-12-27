@@ -25,8 +25,7 @@ public protocol DeviceVolumeProviding: AnyObject {
   var defaultInputDeviceUID: String? { get }
   var volumes: [AudioDeviceID: Float] { get }
   var muteStates: [AudioDeviceID: Bool] { get }
-  var onVolumeChanged: ((AudioDeviceID, Float) -> Void)? { get set }
-  var onMuteChanged: ((AudioDeviceID, Bool) -> Void)? { get set }
+  var onLevelsChanged: (() -> Void)? { get set }
   @discardableResult func setDefaultInputDevice(_ deviceID: AudioDeviceID) -> Bool
   func setVolume(for deviceID: AudioDeviceID, to volume: Float)
   func setMute(for deviceID: AudioDeviceID, to muted: Bool)

@@ -27,6 +27,54 @@ struct DeviceVolumeAdapterDITests {
     #expect(rig.provider.starts == 0 && rig.provider.stops == 0)
   }
 
+  @Test("Default and output level changes during registration reach the first snapshot")
+  func outputRegistrationRace() {
+    let rig = OutputAdapterFixture()
+    rig.provider.outputDevices.append(OutputProvider.device(11, "other"))
+    rig.observer.onObserve = { [unowned rig] key in
+      switch key.selector {
+      case kAudioHardwarePropertyDefaultOutputDevice: rig.hal.values[key] = AudioDeviceID(11)
+      case kAudioDevicePropertyMute: rig.hal.values[key] = UInt32(1)
+      case kAudioHardwareServiceDeviceProperty_VirtualMainVolume: rig.hal.values[key] = Float(0.6)
+      default: break
+      }
+    }
+    rig.adapter.start()
+    #expect(rig.adapter.defaultDeviceUID == "other")
+    #expect(rig.adapter.volumes[10] == 0.6 && rig.adapter.muteStates[10] == true)
+    #expect(rig.hal.reads == 4)
+  }
+
+  @Test("Level notifications include equal-valued backend changes and lost readbacks")
+  func outputProcessingLevelInvalidation() throws {
+    let rig = OutputAdapterFixture()
+    rig.adapter.start()
+    var changes = 0
+    rig.adapter.onLevelsChanged = { changes += 1 }
+    #expect(rig.adapter.outputProcessingGain(for: 10) == 1)
+    rig.settings.setSoftwareDeviceVolume(for: "speaker", to: 0.25)
+    rig.settings.setDeviceVolumeTierOverride(for: "speaker", to: .software)
+    rig.adapter.refreshOutputDeviceStates()
+    #expect(rig.adapter.outputProcessingGain(for: 10) == 0.25)
+    #expect(changes == 1)
+    rig.adapter.refreshOutputDeviceStates()
+    #expect(changes == 1)
+    rig.settings.setDeviceVolumeTierOverride(for: "speaker", to: nil)
+    rig.adapter.refreshOutputDeviceStates()
+    #expect(changes == 2)
+    let volume = OutputHAL.Key(10, kAudioHardwareServiceDeviceProperty_VirtualMainVolume)
+    let changed = try #require(rig.observer.byKey[volume])
+    rig.hal.failedReads.insert(volume)
+    changed()
+    #expect(rig.adapter.volumes[10] == nil && changes == 3)
+    rig.hal.failedReads.remove(volume)
+    changed()
+    #expect(rig.adapter.volumes[10] == 0.25 && changes == 4)
+    rig.hal.failedReads.insert(.init(10, kAudioDevicePropertyMute))
+    rig.adapter.refreshOutputDeviceStates()
+    #expect(rig.adapter.muteStates[10] == nil && changes == 5)
+  }
+
   @Test(
     "Volume-only hardware remains controllable and publishes quantized readback, never the request")
   func volumeOnlyReadback() throws {
@@ -397,12 +445,17 @@ nonisolated private final class OutputHAL: AudioDevicePropertyReading, AudioDevi
 @MainActor
 private final class OutputObserver: AudioDevicePropertyObserving {
   var callbacks: [@MainActor @Sendable () -> Void] = []
+  var byKey: [OutputHAL.Key: @MainActor @Sendable () -> Void] = [:]
+  var onObserve: ((OutputHAL.Key) -> Void)?
   var active = 0
   func observe(
     _ object: AudioObjectID, selector: AudioObjectPropertySelector, scope: AudioObjectPropertyScope,
     onChange: @escaping @MainActor @Sendable () -> Void
   ) throws -> DevicePropertyObservation {
     active += 1
+    let key = OutputHAL.Key(object, selector, scope)
+    onObserve?(key)
+    byKey[key] = onChange
     callbacks.append(onChange)
     return DevicePropertyObservation { [weak self] in self?.active -= 1 }
   }
