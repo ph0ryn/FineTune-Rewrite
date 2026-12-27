@@ -37,38 +37,41 @@ final class RootPresentation {
   /// Root calls this after a non-Observable diagnostic changes; snapshots still read the real owner.
   func invalidate() { revision &+= 1 }
 
-  /// Running-app identity for one projection pass. Route diagnostics ask "is this app requested?"
-  /// for every app that owns a failure or observation, so the answer must not rescan the whole
-  /// application list per app.
-  private struct RouteQuery {
-    let captureIsActive: Bool
-    let runningAppIDs: Set<String>
+  private var diagnostics: DiagnosticMessageProjector {
+    DiagnosticMessageProjector(
+      controller: graph.controller,
+      settings: graph.settings,
+      devicesLastError: devices.lastError,
+      lifecycleLastError: lifecycle.lastError,
+      applicationActivationFailure: applicationActivationFailure,
+      hasCaptureUsageDescription: hasCaptureUsageDescription,
+      hasUnresolvedNativeCleanup: !native.unresolvedCleanupFailures.isEmpty)
   }
 
-  private func routeQuery() -> RouteQuery {
+  private func routeQuery() -> DiagnosticMessageProjector.RouteQuery {
     let controller = graph.controller
-    // With no active capture intent no route is requested, so skip the identity scan entirely.
     guard controller.captureIntent != .none else {
-      return RouteQuery(captureIsActive: false, runningAppIDs: [])
+      return .init(captureIsActive: false, runningAppIDs: [])
     }
-    return RouteQuery(
+    return .init(
       captureIsActive: true,
       runningAppIDs: Set(controller.applications.filter(\.isRunning).map(\.identifier)))
   }
 
   func mixerSnapshot(includePeakLevels: Bool = true) -> MixerSnapshot {
     _ = revision
+    let projector = diagnostics
     let routeQuery = routeQuery()
-    // One grouping per snapshot: every row diagnostic reads its own app slice, not the whole map.
     let routes = Self.routesByApp(graph.controller.routeObservations)
     let apps = applications(
-      includePeakLevels: includePeakLevels, routes: routes, routeQuery: routeQuery)
+      includePeakLevels: includePeakLevels, routes: routes, routeQuery: routeQuery,
+      diagnostics: projector)
     let visibleAppIDs = Set(apps.filter { !$0.isIgnored && ($0.isActive || $0.isPinned) }.map(\.id))
-    let notice = captureNotice
+    let notice = projector.captureNotice
     return MixerSnapshot(
       apps: apps, outputDevices: devices.outputDevices, inputDevices: devices.inputDevices,
       settings: graph.settings.appSettings, userPresets: graph.settings.getUserPresets(),
-      error: error(
+      error: projector.error(
         excluding: notice?.message, excludingAppIDs: visibleAppIDs, includePermissionFailure: false,
         routes: routes, routeQuery: routeQuery),
       backend: devices.backend, captureNotice: notice)
@@ -76,10 +79,12 @@ final class RootPresentation {
 
   func settingsSnapshot() -> SettingsSnapshot {
     _ = revision
+    let projector = diagnostics
+    let routes = Self.routesByApp(graph.controller.routeObservations)
     return SettingsSnapshot(
       settings: graph.settings.appSettings, isAccessibilityTrusted: accessibility.isTrusted,
       isMediaKeyOffline: mediaKeyStatus.isOffline,
-      error: error(excluding: nil, routeQuery: routeQuery()),
+      error: projector.error(excluding: nil, routes: routes, routeQuery: routeQuery()),
       device: devices.backend)
   }
 
@@ -113,12 +118,15 @@ final class RootPresentation {
   }
 
   private func applications(
-    includePeakLevels: Bool, routes: [String: [AudioRouteObservation]], routeQuery: RouteQuery
+    includePeakLevels: Bool, routes: [String: [AudioRouteObservation]],
+    routeQuery: DiagnosticMessageProjector.RouteQuery,
+    diagnostics: DiagnosticMessageProjector
   ) -> [MixerAppPresentation] {
     var rows = graph.engine.apps.map { app in
       application(
         identifier: app.persistenceIdentifier, name: app.name, icon: app.icon, isActive: true,
-        includePeakLevels: includePeakLevels, routes: routes, routeQuery: routeQuery)
+        includePeakLevels: includePeakLevels, routes: routes, routeQuery: routeQuery,
+        diagnostics: diagnostics)
     }
     var included = Set(rows.map(\.id))
     for info in graph.settings.getPinnedAppInfo() + graph.settings.getIgnoredAppInfo()
@@ -127,16 +135,17 @@ final class RootPresentation {
         application(
           identifier: info.persistenceIdentifier, name: info.displayName,
           icon: applicationIcon(info.bundleID), isActive: false,
-          includePeakLevels: includePeakLevels, routes: routes, routeQuery: routeQuery
+          includePeakLevels: includePeakLevels, routes: routes, routeQuery: routeQuery,
+          diagnostics: diagnostics
         ))
     }
-    // Presentation has no alternate app-order policy: stable display name, then persistent identity.
     return rows.sorted { $0.name == $1.name ? $0.id < $1.id : $0.name < $1.name }
   }
 
   private func application(
     identifier: String, name: String, icon: NSImage?, isActive: Bool, includePeakLevels: Bool,
-    routes: [String: [AudioRouteObservation]], routeQuery: RouteQuery
+    routes: [String: [AudioRouteObservation]], routeQuery: DiagnosticMessageProjector.RouteQuery,
+    diagnostics: DiagnosticMessageProjector
   ) -> MixerAppPresentation {
     let settings = graph.settings
     let savedUID = settings.getDeviceRouting(for: identifier)
@@ -152,13 +161,12 @@ final class RootPresentation {
       selectedDeviceUIDs: selected,
       eqSettings: settings.getEQSettings(for: identifier), isPinned: settings.isPinned(identifier),
       isIgnored: settings.isIgnored(identifier),
-      routeStatus: routeStatus(
+      routeStatus: diagnostics.routeStatus(
         for: identifier, routes: routes[identifier] ?? [], routeQuery: routeQuery),
       peakLevel: includePeakLevels ? peakLevel(for: identifier, isActive: isActive) : nil)
   }
 
   func peakLevel(for identifier: String, isActive: Bool) -> Float? {
-    // Inactive pinned rows render no meter: never subscribe them to the 50 Hz peak owner.
     guard isActive else { return nil }
     let controller = graph.controller
     guard graph.processes.observation.health == .healthy,
@@ -166,135 +174,6 @@ final class RootPresentation {
       controller.applicationObservationFailure == nil, controller.outputObservationFailure == nil
     else { return nil }
     return controller.peakMeter(for: identifier).peakLevel
-  }
-
-  private func routeStatus(
-    for identifier: String, routes: [AudioRouteObservation], routeQuery: RouteQuery
-  ) -> String? {
-    let messages = routeMessages(
-      for: identifier, includePermissionFailure: false, routes: routes, routeQuery: routeQuery)
-    return messages.isEmpty ? nil : messages.joined(separator: "\n")
-  }
-
-  private func isRouteRequested(for identifier: String, routeQuery: RouteQuery) -> Bool {
-    routeQuery.captureIsActive && routeQuery.runningAppIDs.contains(identifier)
-      && !graph.settings.isIgnored(identifier)
-  }
-
-  private func routeMessages(
-    for identifier: String, includePermissionFailure: Bool = true,
-    routes: [AudioRouteObservation], routeQuery: RouteQuery
-  ) -> [String] {
-    let controller = graph.controller
-    let permissionIsShared =
-      controller.knownPermissionDenied
-      && controller.routeFailures[identifier]?.kind == .permissionDenied
-    var messages =
-      includePermissionFailure || !permissionIsShared
-      ? [currentFailureMessage(for: identifier, observations: routes, routeQuery: routeQuery)]
-        .compactMap { $0 } : []
-    // Only an actual retirement acknowledgement resolves cleanup debt. A newer prepared or
-    // committed route cannot release another owner's resources; retired diagnostics remain history.
-    if routes.contains(where: { $0.phase != .retired && $0.cleanupFailure != nil })
-      || controller.unresolvedRetirementFailures.keys.contains(where: {
-        $0.appIdentifier == identifier
-      })
-    {
-      messages.append(cleanupWarning)
-    }
-    var included: Set<String> = []
-    return messages.filter { included.insert($0).inserted }
-  }
-
-  private func currentFailureMessage(
-    for identifier: String, observations: [AudioRouteObservation], routeQuery: RouteQuery
-  ) -> String? {
-    let controller = graph.controller
-    guard isRouteRequested(for: identifier, routeQuery: routeQuery),
-      let failure = controller.routeFailures[identifier]
-    else { return nil }
-    let cleanupOnly =
-      controller.unresolvedRetirementFailures.contains {
-        $0.key.appIdentifier == identifier && $0.value == failure
-      }
-      || (!observations.contains { $0.failure == failure }
-        && observations.contains { $0.cleanupFailure == failure })
-    // Only outstanding owners above can report cleanup. Retired observations are history.
-    if cleanupOnly { return nil }
-    switch failure.kind {
-    case .captureNotRequested: return nil
-    case .permissionDenied:
-      return "Allow audio recording for FineTune-Rewrite in System Settings."
-    case .unsupported where failure.scope == .outputBinding:
-      return "This output doesn’t support app audio processing. Choose another output."
-    case .unsupported: return "FineTune can’t process audio from this app."
-    default: return nil
-    }
-  }
-
-  private func error(
-    excluding notice: String?, excludingAppIDs: Set<String> = [],
-    includePermissionFailure: Bool = true, routes: [String: [AudioRouteObservation]]? = nil,
-    routeQuery: RouteQuery
-  ) -> String? {
-    let controller = graph.controller
-    _ = controller.routeDiagnosticRevision
-    let routes = routes ?? Self.routesByApp(controller.routeObservations)
-    var messages: [String?] = [
-      controller.commandFailure?.message, controller.applicationObservationFailure?.message,
-      controller.outputObservationFailure?.message,
-      graph.settings.lastLoadError, graph.settings.lastSaveError,
-      graph.settings.lastLaunchAtLoginError, devices.lastError, lifecycle.lastError,
-      applicationActivationFailure,
-    ]
-    let appIDs = Set(controller.routeFailures.keys)
-      .union(controller.routeObservations.keys.map(\.appIdentifier))
-      .union(controller.unresolvedRetirementFailures.keys.map(\.appIdentifier))
-    // Visible rows own app-scoped warnings. Shared failures and debt without a visible row stay here.
-    messages += appIDs.subtracting(excludingAppIDs).sorted().flatMap {
-      routeMessages(
-        for: $0, includePermissionFailure: includePermissionFailure, routes: routes[$0] ?? [],
-        routeQuery: routeQuery)
-    }
-    if !native.unresolvedCleanupFailures.isEmpty { messages.append(cleanupWarning) }
-    var included: Set<String> = []
-    let visible = messages.compactMap { $0 }.filter {
-      $0 != notice && included.insert($0).inserted
-    }
-    return visible.isEmpty ? nil : visible.joined(separator: "\n")
-  }
-
-  private var cleanupWarning: String {
-    "FineTune couldn’t release an audio device."
-  }
-
-  private var captureNotice: MixerCaptureNotice? {
-    if !hasCaptureUsageDescription {
-      return MixerCaptureNotice(
-        message:
-          "Live audio is unavailable in this executable. Use the built FineTune-Rewrite app.",
-        action: nil)
-    }
-    if graph.controller.captureIntent != .none, graph.controller.knownPermissionDenied {
-      return MixerCaptureNotice(
-        message:
-          "Audio capture permission was denied. Review FineTune-Rewrite’s access in System Settings.",
-        action: .openSettings)
-    }
-    let controller = graph.controller
-    let sharedFailure =
-      controller.commandFailure ?? controller.applicationObservationFailure
-      ?? controller.outputObservationFailure
-    if let failure = sharedFailure,
-      failure.kind == .unavailable || failure.kind == .unsupported
-    {
-      return MixerCaptureNotice(message: failure.message, action: nil)
-    }
-    if graph.controller.captureIntent == .none {
-      return MixerCaptureNotice(
-        message: "Enable live audio processing to control app audio.", action: .requestPermission)
-    }
-    return nil
   }
 }
 

@@ -1,5 +1,6 @@
 // No-render contracts for app route menu logic, row subtitles, and edit-mode warning suppression.
 import FineTuneDomain
+import FineTunePlatform
 import Testing
 
 @testable import FineTune

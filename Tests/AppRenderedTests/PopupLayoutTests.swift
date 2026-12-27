@@ -2,6 +2,7 @@
 // ScreenCaptureKit, private SwiftUI view proxies, or synthetic pointer coordinates.
 import AppKit
 import FineTuneDomain
+import FineTunePlatform
 import SwiftUI
 import Testing
 

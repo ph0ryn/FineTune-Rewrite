@@ -5,6 +5,7 @@
 // verify that every update state lays out and bridges its native switch correctly.
 import AppKit
 import FineTuneDomain
+import FineTunePlatform
 import SwiftUI
 import Testing
 

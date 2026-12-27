@@ -2,7 +2,9 @@
 // This suite constructs no application, window, view, bitmap, event or Vision request and runs no
 // loop or sleep. It is a source-review convention, not a compiler-enforced import boundary: the
 // FineTune module still links SwiftUI/AppKit for the views it contains.
+import FineTuneControl
 import FineTuneDomain
+import FineTunePlatform
 import Foundation
 import Testing
 

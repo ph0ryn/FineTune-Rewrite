@@ -1,6 +1,7 @@
 // No-render contracts for device icon resolution: override precedence and symbol cache reuse.
 import AppKit
 import FineTuneDomain
+import FineTunePlatform
 import Testing
 
 @testable import FineTune

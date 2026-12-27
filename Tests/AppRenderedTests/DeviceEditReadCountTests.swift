@@ -1,5 +1,6 @@
 import AppKit
 import CoreAudio
+import FineTuneControl
 import FineTuneDomain
 import FineTunePlatform
 import SwiftUI

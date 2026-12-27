@@ -121,7 +121,7 @@ let package = Package(
     // No-render copy/format/semantic contracts split out of the rendered UI suites.
     .testTarget(
       name: "AppPresentationContractTests",
-      dependencies: ["FineTune", "FineTuneDomain"]
+      dependencies: ["FineTune", "FineTuneDomain", "FineTuneControl", "FineTunePlatform"]
     ),
     .testTarget(
       name: "ControlTests",

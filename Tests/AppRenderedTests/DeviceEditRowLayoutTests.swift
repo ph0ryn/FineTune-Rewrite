@@ -3,6 +3,7 @@
 // No OCR, pixel probes, private SwiftUI proxies, or pointer event loops.
 import AppKit
 import FineTuneDomain
+import FineTunePlatform
 import SwiftUI
 import Testing
 

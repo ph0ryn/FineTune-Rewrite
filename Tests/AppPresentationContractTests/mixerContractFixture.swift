@@ -1,7 +1,9 @@
 // Minimal value snapshots and action-recording test doubles for the no-render presentation
 // contracts. They construct no runtime, service, application, window, hosting view, bitmap, event
 // or loop, and create no NSImage.
+import FineTuneControl
 import FineTuneDomain
+import FineTunePlatform
 import Foundation
 import Observation
 import SwiftUI

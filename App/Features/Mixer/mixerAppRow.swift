@@ -217,10 +217,14 @@ private struct MixerPinButton: View {
   let isPinned: Bool
   let name: String
   let action: () -> Void
-  @State private var isHovered = false
 
   var body: some View {
-    Button(action: action) {
+    HoverIconButton(
+      help: isPinned ? "Unpin app" : "Pin app",
+      accessibilityLabel: isPinned ? "Unpin \(name)" : "Pin \(name)",
+      hoverAnimation: DesignTokens.Animation.quick,
+      action: action
+    ) { isHovered in
       Image(systemName: isPinned ? "pin.fill" : "pin")
         .font(.system(size: 12)).symbolRenderingMode(.hierarchical)
         .foregroundStyle(
@@ -229,16 +233,8 @@ private struct MixerPinButton: View {
             : (isHovered
               ? DesignTokens.Colors.interactiveHover : DesignTokens.Colors.interactiveDefault)
         )
-        .frame(
-          minWidth: DesignTokens.Dimensions.minTouchTarget,
-          minHeight: DesignTokens.Dimensions.minTouchTarget
-        ).contentShape(Rectangle())
         .scaleEffect(isHovered ? 1.1 : 1)
     }
-    .accessibilityLabel(isPinned ? "Unpin \(name)" : "Pin \(name)")
-    .help(isPinned ? "Unpin app" : "Pin app")
-    .onHover { isHovered = $0 }
-    .animation(DesignTokens.Animation.quick, value: isHovered)
   }
 }
 
@@ -247,26 +243,22 @@ private struct MixerIgnoreButton: View {
   let isIgnored: Bool
   let name: String
   let action: () -> Void
-  @State private var isHovered = false
 
   var body: some View {
-    Button(action: action) {
+    HoverIconButton(
+      help: isIgnored ? "Stop ignoring" : "Ignore app",
+      accessibilityLabel: isIgnored ? "Show \(name)" : "Ignore \(name)",
+      hoverAnimation: DesignTokens.Animation.quick,
+      action: action
+    ) { isHovered in
       Image(systemName: isIgnored ? "eye.slash" : "eye")
         .font(.system(size: 13)).symbolRenderingMode(.hierarchical)
         .foregroundStyle(
           isHovered
             ? DesignTokens.Colors.interactiveHover : DesignTokens.Colors.interactiveDefault
         )
-        .frame(
-          minWidth: DesignTokens.Dimensions.minTouchTarget,
-          minHeight: DesignTokens.Dimensions.minTouchTarget
-        ).contentShape(Rectangle())
         .scaleEffect(isHovered ? 1.1 : 1)
     }
-    .accessibilityLabel(isIgnored ? "Show \(name)" : "Ignore \(name)")
-    .help(isIgnored ? "Stop ignoring" : "Ignore app")
-    .onHover { isHovered = $0 }
-    .animation(DesignTokens.Animation.quick, value: isHovered)
   }
 }
 
@@ -277,10 +269,13 @@ private struct MixerMuteButton: View {
   let name: String
   let opacity: Double
   let action: () -> Void
-  @State private var isHovered = false
 
   var body: some View {
-    Button(action: action) {
+    HoverIconButton(
+      help: isMuted ? "Unmute" : "Mute",
+      accessibilityLabel: "\(isMuted ? "Unmute" : "Mute") \(name)",
+      action: action
+    ) { isHovered in
       ZStack {
         Image(systemName: "speaker.wave.3.fill").opacity(0)
         Image(
@@ -295,16 +290,7 @@ private struct MixerMuteButton: View {
           : (isHovered
             ? DesignTokens.Colors.interactiveHover : DesignTokens.Colors.interactiveDefault)
       )
-      .frame(
-        minWidth: DesignTokens.Dimensions.minTouchTarget,
-        minHeight: DesignTokens.Dimensions.minTouchTarget
-      ).contentShape(Rectangle())
     }
-    .buttonStyle(.plain)
-    .accessibilityLabel("\(isMuted ? "Unmute" : "Mute") \(name)")
-    .help(isMuted ? "Unmute" : "Mute")
-    .onHover { isHovered = $0 }
-    .animation(DesignTokens.Animation.hover, value: isHovered)
     .opacity(opacity)
   }
 }
@@ -314,10 +300,13 @@ private struct MixerBoostButton: View {
   let boost: BoostLevel
   let name: String
   let action: () -> Void
-  @State private var isHovered = false
 
   var body: some View {
-    Button(action: action) {
+    HoverIconButton(
+      help: "Volume boost: \(boost.label)",
+      accessibilityLabel: "Volume boost for \(name): \(boost.label)",
+      action: action
+    ) { isHovered in
       VStack(spacing: -2) {
         ForEach((0..<3).reversed(), id: \.self) { index in
           Image(systemName: "chevron.compact.up")
@@ -328,17 +317,8 @@ private struct MixerBoostButton: View {
                 : Color.primary.opacity(isHovered ? 0.25 : 0.15))
         }
       }
-      .frame(
-        minWidth: DesignTokens.Dimensions.minTouchTarget,
-        minHeight: DesignTokens.Dimensions.minTouchTarget
-      ).contentShape(Rectangle())
     }
-    .buttonStyle(.plain)
-    .help("Volume boost: \(boost.label)")
-    .accessibilityLabel("Volume boost for \(name): \(boost.label)")
-    .onHover { isHovered = $0 }
     .animation(.snappy(duration: 0.2), value: boost)
-    .animation(DesignTokens.Animation.hover, value: isHovered)
   }
 }
 
@@ -347,10 +327,13 @@ private struct MixerEQToggleButton: View {
   let isExpanded: Bool
   let name: String
   let action: () -> Void
-  @State private var isHovered = false
 
   var body: some View {
-    Button(action: action) {
+    HoverIconButton(
+      help: isExpanded ? "Close Equalizer" : "Equalizer",
+      accessibilityLabel: "\(isExpanded ? "Hide" : "Show") equalizer for \(name)",
+      action: action
+    ) { isHovered in
       ZStack {
         Image(systemName: "slider.vertical.3")
           .opacity(isExpanded ? 0 : 1).rotationEffect(.degrees(isExpanded ? 90 : 0))
@@ -364,157 +347,7 @@ private struct MixerEQToggleButton: View {
           : (isHovered
             ? DesignTokens.Colors.interactiveHover : DesignTokens.Colors.interactiveDefault)
       )
-      .frame(
-        minWidth: DesignTokens.Dimensions.minTouchTarget,
-        minHeight: DesignTokens.Dimensions.minTouchTarget
-      ).contentShape(Rectangle())
     }
-    .buttonStyle(.plain)
-    .accessibilityLabel("\(isExpanded ? "Hide" : "Show") equalizer for \(name)")
-    .help(isExpanded ? "Close Equalizer" : "Equalizer")
-    .onHover { isHovered = $0 }
     .animation(.spring(response: 0.3, dampingFraction: 0.75), value: isExpanded)
-    .animation(DesignTokens.Animation.hover, value: isHovered)
-  }
-}
-
-/// Displays only cached observed native levels. Missing telemetry is distinct from measured silence.
-@MainActor
-struct MixerLevelMeter: View {
-  let level: Float?
-  var readLevel: (() -> Float?)? = nil
-  let isMuted: Bool
-  let appName: String
-
-  /// Fixed by the design bar count; hoisted so a meter tick allocates no threshold array.
-  private static let thresholds: [Float] = [-40, -30, -20, -14, -10, -6, -3, 0]
-  /// Reuses the formatted accessibility/help text while the quantized level is unchanged.
-  @State private var formatCache = MixerLevelFormatCache()
-
-  private func decibels(for level: Float?) -> Float? {
-    level.map { $0 == 0 ? -.infinity : 20 * log10($0) }
-  }
-
-  var body: some View {
-    let currentLevel = readLevel?() ?? level
-    let currentDecibels = decibels(for: currentLevel)
-    let description = formatCache.description(decibels: currentDecibels, isMuted: isMuted)
-    Group {
-      if currentLevel == nil {
-        Text("—").font(DesignTokens.Typography.caption).foregroundStyle(.secondary)
-      } else {
-        MixerLevelBars(litBars: litBars(for: currentDecibels), isMuted: isMuted).equatable()
-      }
-    }
-    .frame(width: 10, height: DesignTokens.Dimensions.rowContentHeight - 4)
-    .accessibilityElement(children: .ignore)
-    .accessibilityLabel("Audio level for \(appName)")
-    .accessibilityValue(description)
-    .help(description)
-  }
-
-  /// Only the newest values of the fixed ascending thresholds are lit, so a count is enough.
-  private func litBars(for decibels: Float?) -> Int? {
-    guard let decibels else { return nil }
-    var count = 0
-    for threshold in Self.thresholds where decibels >= threshold { count += 1 }
-    return count
-  }
-}
-
-/// Bar rendering compares only the lit count and mute state, so SwiftUI skips unchanged frames.
-@MainActor
-private struct MixerLevelBars: View, Equatable {
-  let litBars: Int?
-  let isMuted: Bool
-
-  nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-    lhs.litBars == rhs.litBars && lhs.isMuted == rhs.isMuted
-  }
-
-  var body: some View {
-    VStack(spacing: 1) {
-      ForEach((0..<DesignTokens.Dimensions.vuMeterBarCount).reversed(), id: \.self) { index in
-        RoundedRectangle(cornerRadius: 0.5)
-          .fill(isLit(index) ? barColor(index) : DesignTokens.Colors.vuUnlit)
-      }
-    }
-  }
-
-  private func isLit(_ index: Int) -> Bool {
-    guard let litBars else { return false }
-    return index < litBars
-  }
-
-  private func barColor(_ index: Int) -> Color {
-    if isMuted { return DesignTokens.Colors.vuMuted }
-    switch index {
-    case 0..<4: return DesignTokens.Colors.vuGreen
-    case 4..<6: return DesignTokens.Colors.vuYellow
-    case 6: return DesignTokens.Colors.vuOrange
-    default: return DesignTokens.Colors.vuRed
-    }
-  }
-}
-
-/// Keeps the exact existing strings while formatting only when the visible precision changes.
-@MainActor
-private final class MixerLevelFormatCache {
-  private enum Key: Equatable {
-    case unavailable
-    case muted
-    case decibels(Int)
-    case exact(Float)
-  }
-
-  private var key: Key?
-  private var text = ""
-
-  func description(decibels: Float?, isMuted: Bool) -> String {
-    let key: Key
-    if let decibels {
-      if isMuted {
-        key = .muted
-      } else if decibels.isFinite {
-        key = .decibels(Int((decibels * 10).rounded()))
-      } else {
-        key = .exact(decibels)
-      }
-    } else {
-      key = .unavailable
-    }
-    if key == self.key { return text }
-    self.key = key
-    text = format(decibels: decibels, isMuted: isMuted)
-    return text
-  }
-
-  private func format(decibels: Float?, isMuted: Bool) -> String {
-    guard let decibels else { return "Audio level unavailable" }
-    if isMuted { return "Muted" }
-    return decibels == -.infinity ? "−∞ dB" : String(format: "%.1f dB", decibels)
-  }
-}
-
-/// Native text editing owns its temporary draft; writes use the same live binding as the slider.
-@MainActor
-struct VolumePercentageField: View {
-  @Binding var value: Double
-  let range: ClosedRange<Int>
-  let label: String
-
-  var boundedValue: Binding<Double> {
-    Binding(
-      get: { value },
-      set: { value = max(Double(range.lowerBound) / 100, min(Double(range.upperBound) / 100, $0)) }
-    )
-  }
-
-  var body: some View {
-    TextField("", value: boundedValue, format: .percent.precision(.fractionLength(0)))
-      .textFieldStyle(.plain).multilineTextAlignment(.trailing)
-      .font(DesignTokens.Typography.percentage)
-      .frame(width: DesignTokens.Dimensions.percentageWidth)
-      .accessibilityLabel(label)
   }
 }

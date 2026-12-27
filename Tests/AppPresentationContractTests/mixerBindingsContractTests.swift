@@ -1,5 +1,6 @@
 // No-render contracts for mixer bindings, device row capabilities, EQ, and percentage bounds.
 import FineTuneDomain
+import FineTunePlatform
 import Foundation
 import Testing
 

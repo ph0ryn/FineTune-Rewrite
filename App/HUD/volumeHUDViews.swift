@@ -1,3 +1,6 @@
+import AppKit
+import FineTuneDomain
+import Observation
 import SwiftUI
 
 private enum HUDGlyph {
@@ -138,5 +141,78 @@ struct ClassicStyleHUD: View {
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(
       mute ? "Muted" : "Volume \(Int((max(0, min(1, sliderFraction)) * 100).rounded())) percent")
+  }
+}
+
+/// Small render payload for the HUD panel: ticks mutate fields, never the hosting root view.
+@MainActor @Observable
+final class HUDDisplayState {
+  struct AppContent {
+    var title: String
+    var icon: NSImage?
+    var fraction: Double
+    var message: String?
+  }
+
+  enum Content {
+    case device(style: HUDStyle)
+    case app(AppContent)
+  }
+
+  var content: Content = .device(style: .tahoe)
+  var sliderFraction: Float = 0
+  var isMuted = false
+  var deviceName = ""
+}
+
+@MainActor
+struct HUDHostView: View {
+  let state: HUDDisplayState
+  let onSliderChange: @MainActor @Sendable (Float) -> Void
+  let onHoverChange: @MainActor @Sendable (Bool) -> Void
+
+  var body: some View {
+    switch state.content {
+    case .device(let style):
+      switch style {
+      case .tahoe:
+        TahoeStyleHUD(
+          sliderFraction: state.sliderFraction, mute: state.isMuted, deviceName: state.deviceName,
+          onSliderChange: onSliderChange, onHoverChange: onHoverChange)
+      case .classic:
+        ClassicStyleHUD(sliderFraction: state.sliderFraction, mute: state.isMuted)
+      }
+    case .app(let content):
+      HUDAppView(content: content)
+    }
+  }
+}
+
+@MainActor
+private struct HUDAppView: View {
+  let content: HUDDisplayState.AppContent
+
+  var body: some View {
+    HStack(spacing: 10) {
+      if let icon = content.icon {
+        Image(nsImage: icon).resizable().frame(width: 28, height: 28)
+      } else {
+        Image(systemName: "app.dashed").font(.system(size: 20))
+      }
+      VStack(alignment: .leading, spacing: 6) {
+        Text(content.title).font(TahoeStyleHUD.nameFont).lineLimit(1)
+        if let message = content.message {
+          Text(message).font(.system(size: 11)).foregroundStyle(.secondary)
+        } else {
+          ProgressView(value: content.fraction)
+          Text("\(Int((content.fraction * 100).rounded()))%").font(
+            .system(size: 11).monospacedDigit())
+        }
+      }
+      Spacer(minLength: 0)
+    }
+    .padding(14)
+    .frame(width: 300, height: 72)
+    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22))
   }
 }
