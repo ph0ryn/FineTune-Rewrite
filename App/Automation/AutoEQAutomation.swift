@@ -69,7 +69,9 @@ final class AutoEQAutomation {
       repository.releaseCatalog()
       return nil
     }
-    return ensureCatalogLoaded()
+    // Local restoration can leave a ready catalog without the selected profile text.
+    // Check freshness and resolve those selections even when metadata is already present.
+    return loadCatalogAndResolveSelections()
   }
 
   /// The catalog is acquisition metadata for browsing and for unresolved wishes. Every other
@@ -77,6 +79,10 @@ final class AutoEQAutomation {
   @discardableResult
   func ensureCatalogLoaded() -> Task<Void, Never>? {
     guard isRunning, !isStopped, repository.catalogState != .ready else { return nil }
+    return loadCatalogAndResolveSelections()
+  }
+
+  private func loadCatalogAndResolveSelections() -> Task<Void, Never> {
     if let catalogTask { return catalogTask }
     let repository = repository
     let generation = lifecycleGeneration
@@ -104,7 +110,7 @@ final class AutoEQAutomation {
   /// The popover and startup are the only catalog consumers: once nothing is resolving, the
   /// six-thousand-entry metadata index is not worth keeping resident.
   func releaseCatalogWhenIdle() {
-    guard resolutionTasks.isEmpty else { return }
+    guard resolutionTasks.isEmpty, catalogTask == nil || !hasUnresolvedSelection() else { return }
     catalogTask?.cancel()
     catalogTask = nil
     repository.releaseCatalog()

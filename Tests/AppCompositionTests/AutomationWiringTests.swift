@@ -476,6 +476,36 @@ struct AutoEQAutomationTests {
     #expect(fixture.automation.presentation(for: "origin").isResolving)
   }
 
+  @Test("Startup resolves a saved selection when only the catalog was cached")
+  func startupWithCachedMetadata() async throws {
+    let fixture = try await fixture()
+    defer { fixture.cleanUp() }
+    fixture.repository.releaseCatalog()
+    fixture.preferences.selections["origin"] = AutoEQSelection(profileID: "A", isEnabled: true)
+    let task = fixture.automation.start()
+    await task?.value
+    try #require(fixture.automation.presentation(for: "origin").isResolving)
+    try await fixture.http.waitForRequest()
+    let urls = await fixture.http.requestedURLs
+    #expect(urls.map(\.lastPathComponent) == ["Profile A ParametricEQ.txt"])
+    await fixture.http.respond(ProfileHTTPResponse(data: Data(text.utf8), statusCode: 200))
+  }
+
+  @Test("Closing the mixer leaves an unresolved startup selection in progress")
+  func keepRequiredCatalogLoad() async throws {
+    let fixture = try await fixture(prepareCatalog: false)
+    defer { fixture.cleanUp() }
+    fixture.preferences.selections["origin"] = AutoEQSelection(profileID: "a", isEnabled: true)
+    let task = try #require(fixture.automation.start())
+    try await fixture.http.waitForRequest()
+    fixture.automation.releaseCatalogWhenIdle()
+    #expect(!task.isCancelled)
+    let index = "- [A](./source/A) by source"
+    await fixture.http.respond(ProfileHTTPResponse(data: Data(index.utf8), statusCode: 200))
+    await task.value
+    #expect(fixture.automation.presentation(for: "origin").isResolving)
+  }
+
   @Test("Releasing while idle keeps loaded profiles and imports and reloads cleanly")
   func releaseCatalogWhenIdlePreservesLiveState() async throws {
     let selected = profile("A")
