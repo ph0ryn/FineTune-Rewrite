@@ -64,7 +64,9 @@ struct CaptureUsageTests {
     let controller = AudioController(
       settings: settings, runtime: runtime, profileLookup: { _ in nil },
       readDefaultRoutingDecision: { .followObserved })
-    let root = RootBindings(controller: controller, settings: settings)
+    let root = RootBindings(controller: controller, settings: settings) {
+      Issue.record("Capture editing must not reset device preferences.")
+    }
     let device = DeviceSettingsPresentation(
       systemOutputUID: nil, systemOutputOptions: [], canSetSystemOutput: false,
       followsDefault: true, alertVolume: nil, canSetAlertVolume: false, alertIsApplying: false,

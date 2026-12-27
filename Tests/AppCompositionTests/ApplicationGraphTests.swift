@@ -89,7 +89,9 @@ struct ApplicationGraphTests {
     let committed = route.commits
     let updates = route.updates
 
-    let bindings = RootBindings(controller: controller, settings: settings)
+    let bindings = RootBindings(controller: controller, settings: settings) {
+      Issue.record("Preset editing must not reset device preferences.")
+    }
     let actions = bindings.appActions(activate: { _ in
       Issue.record("Preset metadata must not activate an application")
     })

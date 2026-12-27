@@ -7,6 +7,7 @@ import FineTunePlatform
 struct RootBindings {
   let controller: AudioController
   let settings: SettingsManager
+  let didResetSettings: () -> Void
 
   func appActions(activate: @escaping (String) -> Void) -> MixerAppActions {
     MixerAppActions(
@@ -27,6 +28,7 @@ struct RootBindings {
 
   func resetAllSettings() {
     controller.perform(.resetAllSettings)
+    didResetSettings()
   }
 
   func updateSettings(_ settings: AppSettings) {

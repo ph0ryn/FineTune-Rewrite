@@ -1,3 +1,4 @@
+import AppTestSupport
 import AudioToolbox
 import FineTuneControl
 import FineTuneDomain
@@ -327,6 +328,35 @@ struct DeviceControlWiringTests {
     rig.model.devicesDidChange()
     await rig.model.awaitAlertSilencing()
     #expect(rig.model.backend.alertVolumeSilenced)
+    await rig.stop()
+  }
+
+  @Test("Resetting settings immediately replaces the software levels with live hardware readback")
+  func resetReleasesCachedDeviceState() async throws {
+    let rig = DeviceWiringFixture()
+    defer { rig.cleanUp() }
+    let graph = ApplicationGraph(
+      settings: rig.settings,
+      profiles: try AutoEQProfileRepository(
+        directory: rig.directory.appendingPathComponent("Profiles"), cache: AutoEQProfileCache()),
+      devices: AudioDeviceMonitor(), processes: AudioProcessMonitor(), volumes: rig.output,
+      runtime: RoutingProbeRuntime(), readOutputFailure: { nil },
+      readDefaultRoutingDecision: { .followObserved }, deviceCommand: rig.model.perform)
+    rig.settings.setDeviceVolumeTierOverride(for: "speaker", to: .software)
+    rig.settings.setSoftwareDeviceVolume(for: "speaker", to: 0.75)
+    rig.settings.setSoftwareDeviceMuteState(for: "speaker", to: true)
+    rig.start()
+    await rig.model.awaitAlertSilencing()
+    #expect(rig.output.volumes[10] == 0.75 && rig.output.muteStates[10] == true)
+    #expect(rig.model.backend.alertVolumeSilenced)
+    rig.hal.writes.removeAll()
+    graph.bindings.resetAllSettings()
+    rig.model.settingsDidChange()
+    await rig.model.awaitAlertSilencing()
+    #expect(rig.output.outputVolumeBackend(for: 10) == .hardware)
+    #expect(rig.output.volumes[10] == 0.25 && rig.output.muteStates[10] == false)
+    #expect(!rig.model.backend.alertVolumeSilenced)
+    #expect(rig.hal.writes.isEmpty)
     await rig.stop()
   }
 

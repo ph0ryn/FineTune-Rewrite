@@ -38,10 +38,13 @@ final class ApplicationGraph {
       controller: controller, settingsManager: settings, deviceObservations: devices,
       processObservations: processes, deviceVolumeMonitor: volumes,
       readOutputFailure: readOutputFailure)
-    bindings = RootBindings(controller: controller, settings: settings)
     urlAutomation = URLAutomationController(commandHandler: controller)
     autoEQAutomation = AutoEQAutomation(
       repository: profiles, preferences: settings, commands: controller,
       connectedDeviceUIDs: { devices.observation.outputDevices.map(\.uid) })
+    bindings = RootBindings(controller: controller, settings: settings) { [autoEQAutomation] in
+      volumes.refreshOutputDeviceStates()
+      autoEQAutomation.devicesDidChange()
+    }
   }
 }
