@@ -71,6 +71,7 @@ private final class SleepGate: @unchecked Sendable {
 private final class InMemoryUpdateStateStore: UpdateCheckStateStore {
   var state: UpdateCheckState?
   var loadError: Error?
+  var saveError: Error?
   private(set) var saved: [UpdateCheckState] = []
 
   func load() throws -> UpdateCheckState? {
@@ -79,6 +80,7 @@ private final class InMemoryUpdateStateStore: UpdateCheckStateStore {
   }
 
   func save(_ state: UpdateCheckState) throws {
+    if let saveError { throw saveError }
     saved.append(state)
   }
 }
@@ -106,6 +108,7 @@ private final class LockedClock: @unchecked Sendable {
 struct UpdateControllerTests {
   private let clock = LockedClock()
   private let sleeps = LockedValueList<Duration>()
+  private let scheduled = CountSignal()
 
   /// Records the requested interval, then ends the scheduler loop without real time passing.
   private func endLoopSleep() -> @Sendable (Duration) async throws -> Void {
@@ -121,9 +124,11 @@ struct UpdateControllerTests {
   private func gatedSleep() -> (sleep: @Sendable (Duration) async throws -> Void, gate: SleepGate) {
     let recorder = sleeps
     let gate = SleepGate()
+    let signal = scheduled
     return (
       { duration in
         recorder.append(duration)
+        signal.emit()
         try await gate.suspend(for: duration)
       }, gate
     )
@@ -207,6 +212,48 @@ struct UpdateControllerTests {
     #expect(store.saved.count == 1, "A failure must not persist a new check time")
   }
 
+  @Test("An unsaved check keeps the last durable date and exposes the storage error")
+  func failedCheckPersistence() async {
+    struct SaveFailure: Error {}
+    let fetcher = StubReleaseFetcher()
+    fetcher.result = .success(release("0.2.0"))
+    let store = InMemoryUpdateStateStore()
+    let earlier = clock.current.addingTimeInterval(-3600)
+    store.state = UpdateCheckState(lastChecked: earlier)
+    store.saveError = SaveFailure()
+    let controller = makeController(fetcher: fetcher, store: store, sleep: endLoopSleep())
+    controller.checkNow()
+    await controller.checkTask?.value
+    #expect(controller.lastChecked == earlier)
+    #expect(controller.status == .failed("Couldn’t save the update check state. SaveFailure()"))
+    store.saveError = nil
+    controller.checkNow()
+    await controller.checkTask?.value
+    #expect(controller.lastChecked == clock.current)
+    #expect(controller.status == .available(release("0.2.0")))
+  }
+
+  @Test("A cancelled completion cannot clear a replacement check's in-flight guard")
+  func restartedCheckRetainsOwnership() async {
+    let fetcher = StubReleaseFetcher()
+    fetcher.result = .success(release("0.2.0"))
+    let controller = makeController(
+      fetcher: fetcher, store: InMemoryUpdateStateStore(), sleep: endLoopSleep())
+    fetcher.onStop = {
+      if fetcher.calls == 1 {
+        controller.stop()
+        controller.checkNow()
+      } else {
+        #expect(controller.isChecking)
+      }
+    }
+    defer { fetcher.onStop = nil }
+    controller.checkNow()
+    await controller.checkTask?.value
+    await controller.checkTask?.value
+    #expect(fetcher.calls == 2 && !controller.isChecking)
+  }
+
   @Test("An unparseable tag fails through the fetcher's explicit message")
   func unparseableTagFailure() async throws {
     let fetcher = StubReleaseFetcher()
@@ -227,6 +274,7 @@ struct UpdateControllerTests {
       fetcher: fetcher, store: InMemoryUpdateStateStore(), sleep: endLoopSleep())
     controller.start()
     await controller.checkTask?.value
+    await controller.scheduleTask?.value
     #expect(fetcher.calls == 1)
     #expect(controller.status == .available(release("v0.2.0")))
     #expect(sleeps.all == [.seconds(24 * 60 * 60)], "The periodic schedule still starts")
@@ -259,6 +307,62 @@ struct UpdateControllerTests {
     #expect(fetcher.calls == 0)
     #expect(sleeps.all == [.seconds(24 * 60 * 60)])
     #expect(controller.scheduleTask != nil)
+  }
+
+  @Test("Only the remaining interval is scheduled, including after a manual success")
+  func manualCheckMovesNextDeadline() async throws {
+    let fetcher = StubReleaseFetcher()
+    fetcher.result = .success(release("0.2.0"))
+    let store = InMemoryUpdateStateStore()
+    store.state = UpdateCheckState(lastChecked: clock.current.addingTimeInterval(-23 * 3600))
+    let (sleep, gate) = gatedSleep()
+    let controller = makeController(fetcher: fetcher, store: store, sleep: sleep)
+    controller.start()
+    defer { controller.stop() }
+    try await scheduled.wait(waitedFor: "first update check deadline")
+    #expect(sleeps.all == [.seconds(3600)])
+    controller.checkNow()
+    await controller.checkTask?.value
+    clock.current = clock.current.addingTimeInterval(3600)
+    gate.advance()
+    try await scheduled.wait(forCount: 2, waitedFor: "rescheduled deadline")
+    await controller.checkTask?.value
+    #expect(sleeps.all.last == .seconds(23 * 3600))
+    #expect(fetcher.calls == 1)
+  }
+
+  @Test("Enabling overdue automatic checks runs once, even after a failed attempt")
+  func enabledWhenOverdue() async {
+    let fetcher = StubReleaseFetcher()
+    let store = InMemoryUpdateStateStore()
+    store.state = UpdateCheckState(automaticallyChecks: false)
+    let controller = makeController(fetcher: fetcher, store: store, sleep: endLoopSleep())
+    controller.start()
+    controller.setAutomaticChecks(true)
+    await controller.checkTask?.value
+    #expect(fetcher.calls == 1 && controller.lastChecked == nil)
+    controller.setAutomaticChecks(false)
+    controller.setAutomaticChecks(true)
+    await controller.checkTask?.value
+    #expect(fetcher.calls == 1)
+    controller.stop()
+  }
+
+  @Test("A suspended schedule does not retain its controller")
+  func schedulerLifetime() async throws {
+    let store = InMemoryUpdateStateStore()
+    store.state = UpdateCheckState(lastChecked: clock.current)
+    let (sleep, _) = gatedSleep()
+    var controller: AppUpdateController? = makeController(
+      fetcher: StubReleaseFetcher(), store: store, sleep: sleep)
+    weak var observed = controller
+    controller?.start()
+    let task = try #require(controller?.scheduleTask)
+    try await scheduled.wait(waitedFor: "update schedule sleep")
+    controller = nil
+    #expect(observed == nil && task.isCancelled)
+    task.cancel()
+    await task.value
   }
 
   @Test("Start with automatic checks disabled neither checks nor schedules")
@@ -355,9 +459,9 @@ struct UpdateControllerTests {
     await controller.checkTask?.value
     #expect(fetcher.calls == 1)
 
+    clock.current = clock.current.addingTimeInterval(24 * 3600)
     gate.advance()
-    // Let the woken scheduler run its iteration and spawn the next check.
-    for _ in 0..<100 where fetcher.calls < 2 { await Task.yield() }
+    try await scheduled.wait(forCount: 2, waitedFor: "next periodic check")
     await controller.checkTask?.value
     #expect(fetcher.calls == 2)
     #expect(controller.status == .available(release("v0.2.0")))
