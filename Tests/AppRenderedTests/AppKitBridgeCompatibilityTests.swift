@@ -111,7 +111,7 @@ struct UpstreamHUDWindowControllerCompatibilityTests {
     let hud = HUDWindowController(
       settingsManager: settings,
       mediaKeyStatus: MediaKeyStatus(),
-      popupVisibility: popup
+      popupVisibility: popup, currentOutputUID: { "unit-output" }
     )
     defer { hud.shutdown() }
 
@@ -134,7 +134,7 @@ struct UpstreamHUDWindowControllerCompatibilityTests {
     let hud = HUDWindowController(
       settingsManager: settings,
       mediaKeyStatus: MediaKeyStatus(),
-      popupVisibility: PopupVisibilityService()
+      popupVisibility: PopupVisibilityService(), currentOutputUID: { "unit-output" }
     )
     hud.fullscreenProvider = { false }
     defer { hud.shutdown() }
@@ -168,13 +168,48 @@ struct UpstreamHUDWindowControllerCompatibilityTests {
     #expect(!hud.isVisible)
   }
 
+  @Test("A held HUD cannot move the new output's volume when the default changes")
+  func heldHUDCannotChangeAnotherOutput() throws {
+    var current = "first"
+    var writes: [String] = []
+    let hud = HUDWindowController(
+      settingsManager: makeRenderedSettingsManager(), mediaKeyStatus: MediaKeyStatus(),
+      popupVisibility: PopupVisibilityService(), currentOutputUID: { current })
+    hud.fullscreenProvider = { false }
+    hud.volumeWriter = { uid, _ in writes.append(uid) }
+    defer { hud.shutdown() }
+    hud.show(sliderFraction: 0.4, mute: false, deviceName: "Speakers")
+    let root = try #require((hud.hostedContentView as? NSHostingView<HUDHostView>)?.rootView)
+    root.onHoverChange(true)
+    root.onSliderChange(0.5)
+    #expect(writes == ["first"])
+    current = "second"
+    root.onSliderChange(0.6)
+    #expect(writes == ["first"])
+    #expect(!hud.isVisible)
+    hud.show(sliderFraction: 0.7, mute: false, deviceName: "Speakers")
+    root.onSliderChange(0.8)
+    #expect(writes == ["first", "second"])
+    hud.hide()
+    root.onSliderChange(0.9)
+    #expect(writes == ["first", "second"])
+    hud.show(sliderFraction: 0.7, mute: false, deviceName: "Speakers")
+    current = "first"
+    hud.outputDidChange()
+    #expect(!hud.isVisible)
+    hud.showPerAppNotControlledHUD(displayName: "Demo", bundleID: nil, icon: nil)
+    current = "second"
+    hud.outputDidChange()
+    #expect(hud.isVisible)
+  }
+
   @Test("Key ticks update the hosted HUD state instead of replacing its root view")
   func repeatedShowsReuseTheHostedContent() throws {
     let settings = makeRenderedSettingsManager()
     let hud = HUDWindowController(
       settingsManager: settings,
       mediaKeyStatus: MediaKeyStatus(),
-      popupVisibility: PopupVisibilityService()
+      popupVisibility: PopupVisibilityService(), currentOutputUID: { "unit-output" }
     )
     hud.fullscreenProvider = { false }
     defer { hud.shutdown() }

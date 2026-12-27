@@ -10,6 +10,7 @@ final class HUDWindowController {
   private let settingsManager: SettingsManager
   private let mediaKeyStatus: MediaKeyStatus
   private let popupVisibility: PopupVisibilityService
+  private let currentOutputUID: () -> String?
   /// Delay seam: production stays continuous; tests release the exact hide deadline.
   private let clock: DeviceBackendClock
   private var panel: NSPanel?
@@ -27,7 +28,7 @@ final class HUDWindowController {
   /// Refreshed only while the HUD is visible; recreation of the panel clears it.
   private var cachedFullscreen: Bool?
 
-  var volumeWriter: ((Double) -> Void)?
+  var volumeWriter: ((String, Double) -> Void)?
   var hideDelayOverride: Duration?
   var idleReleaseDelayOverride: Duration?
   var frameProvider: () -> NSRect? = {
@@ -44,11 +45,13 @@ final class HUDWindowController {
 
   init(
     settingsManager: SettingsManager, mediaKeyStatus: MediaKeyStatus,
-    popupVisibility: PopupVisibilityService, clock: DeviceBackendClock = .continuous
+    popupVisibility: PopupVisibilityService, currentOutputUID: @escaping () -> String?,
+    clock: DeviceBackendClock = .continuous
   ) {
     self.settingsManager = settingsManager
     self.mediaKeyStatus = mediaKeyStatus
     self.popupVisibility = popupVisibility
+    self.currentOutputUID = currentOutputUID
     self.clock = clock
     // A different active app can enter or leave fullscreen while the HUD stays visible.
     activationObserver = NSWorkspace.shared.notificationCenter.addObserver(
@@ -85,7 +88,7 @@ final class HUDWindowController {
     showCallCount += 1
     showDidUpdatePanel = false
     // The popup check precedes fullscreen detection so an open popup never scans windows.
-    guard !popupVisibility.isVisible else { return }
+    guard !popupVisibility.isVisible, let uid = currentOutputUID() else { return }
     let fullscreen = isForegroundFullscreen()
     guard !fullscreen else { return }
 
@@ -93,6 +96,7 @@ final class HUDWindowController {
     let fraction = Float(max(0, min(1, sliderFraction)))
     let state = resolvedDisplayState()
     state.content = .device(style: style)
+    state.deviceUID = uid
     state.sliderFraction = fraction
     state.isMuted = mute
     state.deviceName = deviceName
@@ -127,6 +131,7 @@ final class HUDWindowController {
     showDidUpdatePanel = false
     guard !popupVisibility.isVisible else { return }
     let state = resolvedDisplayState()
+    state.deviceUID = nil
     state.content = .app(
       HUDDisplayState.AppContent(
         title: title, icon: icon, fraction: max(0, min(1, fraction)), message: message))
@@ -181,16 +186,28 @@ final class HUDWindowController {
     let host = NSHostingView(
       rootView: HUDHostView(
         state: state,
-        onSliderChange: { [weak self] in self?.volumeWriter?(Double($0)) },
+        onSliderChange: { [weak self] fraction in
+          guard let self, self.isVisible, let uid = self.displayState?.deviceUID else { return }
+          guard uid == self.currentOutputUID() else {
+            self.hide()
+            return
+          }
+          self.volumeWriter?(uid, Double(fraction))
+        },
         onHoverChange: { [weak self] in self?.hoverChanged($0) }
       ))
     hostedContentView = host
     panel?.contentView = host
   }
 
+  func outputDidChange() {
+    if let shown = displayState?.deviceUID, shown != currentOutputUID() { hide() }
+  }
+
   func hide() {
     hideTask?.cancel()
     hideTask = nil
+    displayState?.deviceUID = nil
     panel?.orderOut(nil)
     cachedFullscreen = nil
     if panel != nil {

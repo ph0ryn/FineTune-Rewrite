@@ -227,7 +227,13 @@ final class ProductionRoot {
     let status = MediaKeyStatus()
     let visibility = PopupVisibilityService()
     let hud = HUDWindowController(
-      settingsManager: settings, mediaKeyStatus: status, popupVisibility: visibility)
+      settingsManager: settings, mediaKeyStatus: status, popupVisibility: visibility,
+      currentOutputUID: {
+        guard devices.observation.health == .healthy, output.hasCurrentDefaultOutput else {
+          return nil
+        }
+        return output.defaultDeviceUID
+      })
     let media = MediaKeyMonitor(
       decoder: IOKitMediaKeyDecoder(), settingsManager: settings, accessibility: accessibility,
       hudController: hud, popupVisibility: visibility, mediaKeyStatus: status,
@@ -328,8 +334,8 @@ final class ProductionRoot {
     workspaceObservation.start()
     shortcuts.start()
     refreshAccessibility()
-    hud.volumeWriter = { [weak self] fraction in
-      guard let self, let uid = output.defaultDeviceUID, output.hasCurrentDefaultOutput else {
+    hud.volumeWriter = { [weak self] uid, fraction in
+      guard let self, output.defaultDeviceUID == uid, output.hasCurrentDefaultOutput else {
         return
       }
       graph.controller.perform(
@@ -394,6 +400,7 @@ final class ProductionRoot {
         deviceControl.settingsDidChange()
         graph.engine.refreshDeviceLevels()
         let currentUID = output.hasCurrentDefaultOutput ? output.defaultDeviceUID : nil
+        hud.outputDidChange()
         if let previous = lastMenuBarDefaultUID, let currentUID, previous != currentUID {
           menuBarIcon.flashDevice()
         }
@@ -405,6 +412,7 @@ final class ProductionRoot {
 
   private func devicesChanged() {
     output.refreshOutputDeviceStates()
+    hud.outputDidChange()
     deviceControl.devicesDidChange()
     graph.autoEQAutomation.devicesDidChange()
     observeDevicePolicies()

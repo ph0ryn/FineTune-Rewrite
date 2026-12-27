@@ -162,6 +162,7 @@ final class HUDDisplayState {
   var content: Content = .device(style: .tahoe)
   var sliderFraction: Float = 0
   var isMuted = false
+  var deviceUID: String?
   var deviceName = ""
 }
 
@@ -178,7 +179,9 @@ struct HUDHostView: View {
       case .tahoe:
         TahoeStyleHUD(
           sliderFraction: state.sliderFraction, mute: state.isMuted, deviceName: state.deviceName,
-          onSliderChange: onSliderChange, onHoverChange: onHoverChange)
+          onSliderChange: onSliderChange, onHoverChange: onHoverChange
+        )
+        .id(state.deviceUID)
       case .classic:
         ClassicStyleHUD(sliderFraction: state.sliderFraction, mute: state.isMuted)
       }

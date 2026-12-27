@@ -244,7 +244,7 @@ struct IndependentAppKitCompatibilityTests {
     let hud = HUDWindowController(
       settingsManager: settings,
       mediaKeyStatus: MediaKeyStatus(),
-      popupVisibility: PopupVisibilityService(),
+      popupVisibility: PopupVisibilityService(), currentOutputUID: { "unit-output" },
       clock: clock.backendClock
     )
     hud.fullscreenProvider = { false }
@@ -281,7 +281,7 @@ struct IndependentAppKitCompatibilityTests {
     let hud = HUDWindowController(
       settingsManager: settings,
       mediaKeyStatus: MediaKeyStatus(),
-      popupVisibility: PopupVisibilityService(),
+      popupVisibility: PopupVisibilityService(), currentOutputUID: { "unit-output" },
       clock: clock.backendClock
     )
     hud.fullscreenProvider = { false }
