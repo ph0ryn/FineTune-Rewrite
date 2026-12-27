@@ -3,7 +3,6 @@
 #include "AudioDSP/Dynamics.hpp"
 #include "AudioDSP/Pipeline.hpp"
 #include "DSPTestUnits.hpp"
-#include "NativeAudioBiquad.h"
 
 #include <algorithm>
 #include <array>
@@ -239,53 +238,48 @@ void validationAndRecovery() {
 }
 
 void cBoundaryAndRealtime() {
-    expect(ft_biquad_create(0) == nullptr && ft_biquad_create(9) == nullptr,
-           "C creation rejects unsupported configuration");
-    auto *processor = ft_biquad_create(2);
-    expect(processor != nullptr, "C creation succeeds");
+    PreparedBiquad rejected;
+    expect(prepareBiquad({}, 0, rejected) == Status::invalidArgument &&
+               prepareBiquad({}, 9, rejected) == Status::invalidArgument,
+           "biquad preparation rejects unsupported channel counts");
     auto c = coefficients({FilterType::peaking, 750, 9, 1.4}, 48000);
-    expect(ft_biquad_replace_coefficients(processor, c.data(), 1) == FT_BIQUAD_OK,
-           "C coefficient copy accepts valid configuration");
+    PreparedBiquad valid;
+    expect(prepareBiquad(c, 2, valid) == Status::ok, "prepareBiquad accepts valid configuration");
+    BiquadProcessor processor;
+    expect(processor.configure(valid) == Status::ok, "configure accepts prepared configuration");
     c.fill(std::numeric_limits<double>::quiet_NaN());
     std::array<float, 2> input{0.1F, 0}, output{};
-    expect(ft_biquad_process(processor, input.data(), output.data(), 1) == FT_BIQUAD_OK &&
+    expect(processor.processInterleaved(input.data(), output.data(), 1, 2) == Status::ok &&
                std::isfinite(output[0]) && output[0] > 0,
-           "native configuration does not borrow temporary coefficient memory");
-    expect(ft_biquad_replace_coefficients(processor, c.data(), 1) ==
-               FT_BIQUAD_INVALID_CONFIGURATION,
-           "C boundary reports invalid coefficient configuration");
+           "processor configuration does not borrow temporary coefficient memory");
+    PreparedBiquad invalid;
+    expect(prepareBiquad(c, 2, invalid) == Status::invalidConfiguration,
+           "prepareBiquad reports invalid coefficient configuration");
     allocationCount = 0;
     watchAllocations = true;
     for (int i = 0; i < 10000; ++i) {
-        ft_biquad_process(processor, input.data(), output.data(), 1);
+        processor.processInterleaved(input.data(), output.data(), 1, 2);
     }
     watchAllocations = false;
     expect(allocationCount == 0, "RT processing allocates no C++ heap memory");
-    ft_biquad_destroy(processor);
 }
 void copiedConfigurationOwnsFreshHistory() {
-    auto *source = ft_biquad_create(2);
-    auto *destination = ft_biquad_create(2);
-    auto *reference = ft_biquad_create(2);
-    auto *mismatched = ft_biquad_create(1);
-    const auto c = coefficients({FilterType::peaking, 750, 9, 1.4}, 48000);
-    ft_biquad_replace_coefficients(source, c.data(), 1);
-    ft_biquad_replace_coefficients(reference, c.data(), 1);
+    auto source = std::make_unique<BiquadProcessor>();
+    BiquadProcessor destination;
+    BiquadProcessor reference;
+    const auto cfg = prepared(9, 2);
+    source->configure(cfg);
+    reference.configure(cfg);
     const std::array<float, 2> input{0.2F, 0};
     std::array<float, 2> output{}, expected{};
-    ft_biquad_process(source, input.data(), output.data(), 1);
-    expect(ft_biquad_copy_configuration(source, mismatched) == FT_BIQUAD_INVALID_ARGUMENT,
-           "configuration copy refuses mismatched channel formats");
-    expect(ft_biquad_copy_configuration(source, destination) == FT_BIQUAD_OK,
+    source->processInterleaved(input.data(), output.data(), 1, 2);
+    expect(destination.configure(source->configuration()) == Status::ok,
            "configuration-only copy succeeds");
-    ft_biquad_destroy(source);
-    ft_biquad_process(destination, input.data(), output.data(), 1);
-    ft_biquad_process(reference, input.data(), expected.data(), 1);
+    source.reset();
+    destination.processInterleaved(input.data(), output.data(), 1, 2);
+    reference.processInterleaved(input.data(), expected.data(), 1, 2);
     expect(output == expected,
            "copied route survives source destruction and starts without source delay history");
-    ft_biquad_destroy(destination);
-    ft_biquad_destroy(reference);
-    ft_biquad_destroy(mismatched);
 }
 
 void planarChannelsAndInvalidViews() {
@@ -395,23 +389,6 @@ void routePipelineSilence() {
     expect(std::all_of(output.begin(), output.end(), [](float sample) { return sample == 0; }),
            "mono to stereo ramp settles at digital silence");
 }
-void crossfadeEndpoint() {
-    constexpr std::uint32_t frames = 480;
-    std::array<float, frames> input{}, output{};
-    input.fill(1.0F);
-    RouteParameters parameters;
-    CrossfadeState fade;
-    fade.totalSamples = frames;
-    fade.beginCrossfading();
-    expect(fade.advance(frames) == Status::ok, "crossfade reaches its endpoint");
-    parameters.crossfade = fade.primaryMultiplier();
-    RoutePipeline primary(1.0F);
-    expect(primary.mapAndGain({input.data(), frames, 1}, {output.data(), frames, 1}, parameters) ==
-               Status::ok,
-           "pipeline accepts the final primary crossfade multiplier");
-    expect(std::all_of(output.begin(), output.end(), [](float sample) { return sample == 0; }),
-           "primary ends at digital silence");
-}
 void routePipelineZeroRamp() {
     constexpr std::uint32_t frames = 8;
     std::array<float, frames * 2> input{};
@@ -476,7 +453,6 @@ int main(int argc, char **argv) {
         {"Tools/DSPTests/main.cpp::dynamicsNumericalBoundaries", dynamicsNumericalBoundaries},
         {"Tools/DSPTests/main.cpp::routePipelineVolumeSettles", routePipelineVolumeSettles},
         {"Tools/DSPTests/main.cpp::routePipelineSilence", routePipelineSilence},
-        {"Tools/DSPTests/main.cpp::crossfadeEndpoint", crossfadeEndpoint},
         {"Tools/DSPTests/main.cpp::routePipelineZeroRamp", routePipelineZeroRamp},
     };
     std::vector<finetune::test::NativeTestResult> results;

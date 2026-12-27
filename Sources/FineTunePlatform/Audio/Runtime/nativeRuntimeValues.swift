@@ -2,6 +2,38 @@ import FineTuneControl
 import FineTuneDomain
 import NativeAudio
 
+private func nativeFilters(_ filters: [AutoEQFilter]) -> [FTBiquadFilter] {
+  filters.map { filter in
+    let type: FTBiquadFilterType =
+      switch filter.type {
+      case .peaking: FT_BIQUAD_PEAKING
+      case .lowShelf: FT_BIQUAD_LOW_SHELF
+      case .highShelf: FT_BIQUAD_HIGH_SHELF
+      }
+    return FTBiquadFilter(
+      type: type, frequency: filter.frequency, gain_db: filter.gainDB, q: filter.q)
+  }
+}
+
+private func nativeLoudnessSettings(_ s: LoudnessEqualizerSettings) -> FTLoudnessSettings {
+  FTLoudnessSettings(
+    target_loudness_db: s.targetLoudnessDb,
+    max_boost_db: s.maxBoostDb,
+    max_cut_db: s.maxCutDb,
+    compression_threshold_offset_db: s.compressionThresholdOffsetDb,
+    compression_ratio: s.compressionRatio,
+    compression_knee_db: s.compressionKneeDb,
+    analysis_window_ms: s.analysisWindowMs,
+    analysis_hop_ms: s.analysisHopMs,
+    detector_attack_ms: s.detectorAttackMs,
+    detector_release_ms: s.detectorReleaseMs,
+    gain_attack_ms: s.gainAttackMs,
+    gain_release_ms: s.gainReleaseMs,
+    noise_floor_threshold_db: s.noiseFloorThresholdDb,
+    low_level_max_boost_db: s.lowLevelMaxBoostDb,
+    enabled: s.enabled)
+}
+
 // C storage is borrowed only inside this NRT closure. The native prepare/update operation
 // copies values and owns every processor; Swift never owns or enters an audio callback.
 func withNativeRuntimeState<Result>(
@@ -10,7 +42,7 @@ func withNativeRuntimeState<Result>(
   let processing = state.processing
   let gains = processing.eqSettings.isEnabled ? processing.eqSettings.clampedGains : []
   let profile = processing.autoEQProfile
-  let filters = BiquadMath.nativeFilters(profile?.filters ?? [])
+  let filters = nativeFilters(profile?.filters ?? [])
   return gains.withUnsafeBufferPointer { gainBuffer in
     filters.withUnsafeBufferPointer { filterBuffer in
       let nativeProcessing = FTNativeProcessingState(
@@ -21,7 +53,7 @@ func withNativeRuntimeState<Result>(
         profile_optimized_rate: profile?.optimizedSampleRate ?? 0,
         profile_preamp_db: profile?.preampDB ?? 0,
         profile_preamp_enabled: processing.autoEQPreampEnabled,
-        loudness_equalizer: processing.loudnessEqualizerSettings.nativeValue,
+        loudness_equalizer: nativeLoudnessSettings(processing.loudnessEqualizerSettings),
         loudness_compensation_enabled: processing.loudnessCompensationEnabled,
         loudness_volume: processing.loudnessVolume)
       var native = FTNativeOutputState(

@@ -82,7 +82,7 @@ let package = Package(
     ),
     .executableTarget(
       name: "DSPTests",
-      dependencies: ["AudioDSP", "NativeAudio"],
+      dependencies: ["AudioDSP"],
       path: "Tools/DSPTests",
       sources: ["main.cpp", "LoudnessCompatibilityTests.cpp"]
     ),
@@ -97,10 +97,6 @@ let package = Package(
     .executableTarget(
       name: "NativeLevelsTests", dependencies: ["NativeAudio"],
       path: "Tests/NativeRuntimeTests", sources: ["CoherentLevelsTests.cpp"]
-    ),
-    .testTarget(
-      name: "NativeContractTests",
-      dependencies: ["FineTunePlatform", "NativeAudio"]
     ),
     .testTarget(
       name: "AppCompositionTests",

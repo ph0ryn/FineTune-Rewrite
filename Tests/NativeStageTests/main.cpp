@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <new>
 
 namespace observation {
@@ -52,9 +53,10 @@ void operator delete(void *p, std::size_t, std::align_val_t) noexcept { ::operat
 void operator delete[](void *p, std::size_t, std::align_val_t) noexcept { ::operator delete(p); }
 
 namespace {
+namespace dsp = finetune::dsp;
 using finetune::native::mergeUnconsumedOlderStages;
 using finetune::native::PreparedPipelineStages;
-using finetune::native::swapPreparedPipelineStages;
+using finetune::native::RoutePipelineGraph;
 using Stages = PreparedPipelineStages;
 using Buffer = std::array<float, 4096>;
 constexpr std::array<std::uint32_t, 4> bits{Stages::eqChanged, Stages::autoEQChanged,
@@ -75,45 +77,46 @@ bool check(bool value, const char *property) {
     return true;
 }
 #define CHECK(expr) check(bool(expr), #expr)
-using PipelineOwner = std::unique_ptr<FTPipeline, decltype(&ft_pipeline_destroy)>;
-PipelineOwner pipeline(float gain = 1) {
-    PipelineOwner p(ft_pipeline_create(gain), ft_pipeline_destroy);
+
+std::unique_ptr<RoutePipelineGraph> pipeline(float gain = 1) {
+    auto p = std::make_unique<RoutePipelineGraph>(gain);
     CHECK(p != nullptr);
-    if (!p)
-        std::abort();
     return p;
 }
+
+std::unique_ptr<dsp::BiquadProcessor> makeBiquad(bool newer) {
+    const std::array<double, 5> coefficients{newer ? 0.5 : 0.25, 0, 0, newer ? -0.25 : -0.75, 0};
+    dsp::PreparedBiquad prepared;
+    CHECK(dsp::prepareBiquad(coefficients, 2, prepared) == dsp::Status::ok);
+    auto p = std::make_unique<dsp::BiquadProcessor>();
+    CHECK(p->configure(prepared) == dsp::Status::ok);
+    return p;
+}
+
+std::unique_ptr<dsp::LoudnessEqualizer> makeEqualizer() {
+    const dsp::LoudnessSettings s{-12, 4, 6, 4, 1.5F, 6, 30, 15, 10, 100, 3, 70, -80, 4, true};
+    auto eq = std::make_unique<dsp::LoudnessEqualizer>(s, 48000);
+    CHECK(eq->isValid());
+    return eq;
+}
+
+std::unique_ptr<dsp::LoudnessCompensator> makeCompensator(bool newer) {
+    auto comp = std::make_unique<dsp::LoudnessCompensator>(48000);
+    CHECK(comp->updateVolume(newer ? 0.65F : 0.4F) == dsp::Status::ok);
+    return comp;
+}
+
 Stages packet(std::uint32_t mask, std::uint32_t present, bool newer = false) {
     Stages result;
     result.changedMask = mask;
-    auto biquad = [newer]() {
-        auto *p = ft_biquad_create(2);
-        CHECK(p != nullptr);
-        if (!p)
-            std::abort();
-        const double coefficients[5]{newer ? 0.5 : 0.25, 0, 0, newer ? -0.25 : -0.75, 0};
-        CHECK(ft_biquad_replace_coefficients(p, coefficients, 1) == FT_BIQUAD_OK);
-        return p;
-    };
     if (mask & present & Stages::eqChanged)
-        result.eq.reset(biquad());
+        result.eq = makeBiquad(newer);
     if (mask & present & Stages::autoEQChanged)
-        result.autoEQ.reset(biquad());
-    if (mask & present & Stages::equalizerChanged) {
-        const FTLoudnessSettings s{-12, 4, 6, 4, 1.5F, 6, 30, 15, 10, 100, 3, 70, -80, 4, true};
-        result.equalizer.reset(ft_loudness_equalizer_create(&s, 48000));
-        CHECK(result.equalizer != nullptr);
-        if (!result.equalizer)
-            std::abort();
-    }
-    if (mask & present & Stages::compensatorChanged) {
-        result.compensator.reset(ft_loudness_compensator_create(48000));
-        CHECK(result.compensator != nullptr);
-        if (!result.compensator)
-            std::abort();
-        CHECK(ft_loudness_compensator_update_volume(result.compensator.get(),
-                                                    newer ? 0.65F : 0.4F) == 0);
-    }
+        result.autoEQ = makeBiquad(newer);
+    if (mask & present & Stages::equalizerChanged)
+        result.equalizer = makeEqualizer();
+    if (mask & present & Stages::compensatorChanged)
+        result.compensator = makeCompensator(newer);
     return result;
 }
 std::array<void *, 4> identities(const Stages &s) {
@@ -127,33 +130,32 @@ Buffer input(bool second = false) {
     }
     return b;
 }
-Buffer process(FTPipeline *p, const Buffer &in, FTPipelineParameters parameters) {
+Buffer process(RoutePipelineGraph *p, const Buffer &in, dsp::RouteParameters parameters) {
     Buffer out{};
-    CHECK(ft_pipeline_process(p, {in.data(), 2048, 2}, {out.data(), 2048, 2}, parameters) ==
-          FT_PIPELINE_OK);
+    CHECK(p->process({in.data(), 2048, 2}, {out.data(), 2048, 2}, parameters) == dsp::Status::ok);
     return out;
 }
-void swapObserved(FTPipeline *p, Stages &stages) {
+void swapObserved(RoutePipelineGraph *p, Stages &stages) {
     const auto a = observation::allocations.load(), d = observation::deletions.load();
     observation::callback = true;
-    swapPreparedPipelineStages(p, stages);
+    p->swapStages(stages);
     observation::callback = false;
     CHECK(observation::allocations == a);
     CHECK(observation::deletions == d);
 }
-Buffer callback(FTPipeline *p, const Buffer &in, FTPipelineParameters parameters,
+Buffer callback(RoutePipelineGraph *p, const Buffer &in, dsp::RouteParameters parameters,
                 Stages *update = nullptr) {
     const auto a = observation::allocations.load(), d = observation::deletions.load();
     observation::callback = true;
     if (update)
-        swapPreparedPipelineStages(p, *update);
+        p->swapStages(*update);
     auto out = process(p, in, parameters);
     observation::callback = false;
     CHECK(observation::allocations == a);
     CHECK(observation::deletions == d);
     return out;
 }
-void install(FTPipeline *p) {
+void install(RoutePipelineGraph *p) {
     auto stages = packet(Stages::allChanged, Stages::allChanged);
     swapObserved(p, stages);
     CHECK(identities(stages) == (std::array<void *, 4>{}));
@@ -166,30 +168,28 @@ void fourStageSwapClearAndRetire() {
     CHECK(identities(prepared) == (std::array<void *, 4>{}));
     CHECK(prepared.changedMask == Stages::allChanged);
     install(reference.get());
-    auto parameters = ft_pipeline_default_parameters();
+    const dsp::RouteParameters parameters{};
     const auto first = input();
     CHECK(callback(p.get(), first, parameters) == process(reference.get(), first, parameters));
     Stages retired;
     retired.changedMask = Stages::allChanged;
-    const auto gain = ft_pipeline_current_gain(p.get());
+    const auto gain = p->currentGain();
     swapObserved(p.get(), retired);
     CHECK(identities(retired) == installed);
     CHECK(retired.changedMask == Stages::allChanged);
-    CHECK(ft_pipeline_current_gain(p.get()) == gain);
+    CHECK(p->currentGain() == gain);
     const auto next = input(true);
     auto expected = process(reference.get(), next, parameters);
     // Quiescent unit-only borrow of returned handles observes all four histories.
     // No retired packet is merged or republished into a runtime/pipeline.
     Buffer observed = next;
-    CHECK(ft_biquad_process(retired.eq.get(), observed.data(), observed.data(), 2048) ==
-          FT_BIQUAD_OK);
-    CHECK(ft_biquad_process(retired.autoEQ.get(), observed.data(), observed.data(), 2048) ==
-          FT_BIQUAD_OK);
-    CHECK(ft_loudness_equalizer_process(retired.equalizer.get(), observed.data(), observed.data(),
-                                        2048, 2) == 0);
-    CHECK(ft_loudness_compensator_process(retired.compensator.get(), observed.data(),
-                                          observed.data(), 2048) == 0);
-    ft_soft_limiter_process(observed.data(), static_cast<uint32_t>(observed.size()));
+    CHECK(retired.eq->processInterleaved(observed.data(), observed.data(), 2048, 2) ==
+          dsp::Status::ok);
+    CHECK(retired.autoEQ->processInterleaved(observed.data(), observed.data(), 2048, 2) ==
+          dsp::Status::ok);
+    CHECK(retired.equalizer->process(observed.data(), observed.data(), 2048, 2) == dsp::Status::ok);
+    CHECK(retired.compensator->process(observed.data(), observed.data(), 2048) == dsp::Status::ok);
+    dsp::softLimitBuffer(observed.data(), observed.size());
     CHECK(observed == expected);
     CHECK(callback(p.get(), next, parameters) == next);
     const auto deleted = observation::allDeletions.load();
@@ -203,17 +203,17 @@ void unmaskedGainAndHistory() {
     auto p = pipeline(0.25F), reference = pipeline(0.25F);
     install(p.get());
     install(reference.get());
-    auto parameters = ft_pipeline_default_parameters();
-    parameters.target_gain = 0.8F;
-    parameters.ramp_coefficient = 0.02F;
+    dsp::RouteParameters parameters{};
+    parameters.targetGain = 0.8F;
+    parameters.rampCoefficient = 0.02F;
     const auto warm = input();
     CHECK(callback(p.get(), warm, parameters) == process(reference.get(), warm, parameters));
-    const auto gain = ft_pipeline_current_gain(p.get());
+    const auto gain = p->currentGain();
     Stages unchanged;
     const auto next = input(true);
     CHECK(callback(p.get(), next, parameters, &unchanged) ==
           process(reference.get(), next, parameters));
-    CHECK(ft_pipeline_current_gain(p.get()) == ft_pipeline_current_gain(reference.get()));
+    CHECK(p->currentGain() == reference->currentGain());
     CHECK(gain != 0.25F);
     CHECK(identities(unchanged) == (std::array<void *, 4>{}));
 }
@@ -224,27 +224,18 @@ void singleStagePreservesOthers() {
             auto p = pipeline(0.4F), reference = pipeline(0.4F);
             install(p.get());
             install(reference.get());
-            auto parameters = ft_pipeline_default_parameters();
-            parameters.target_gain = 0.9F;
-            parameters.ramp_coefficient = 0.01F;
+            dsp::RouteParameters parameters{};
+            parameters.targetGain = 0.9F;
+            parameters.rampCoefficient = 0.01F;
             const auto warm = input();
             CHECK(callback(p.get(), warm, parameters) ==
                   process(reference.get(), warm, parameters));
             auto change = packet(bit, present ? bit : 0, true);
-            if (bit == Stages::eqChanged || bit == Stages::autoEQChanged)
-                CHECK(ft_pipeline_configure_biquad(
-                          reference.get(), bit == Stages::eqChanged ? 0 : 1,
-                          bit == Stages::eqChanged ? change.eq.get() : change.autoEQ.get()) ==
-                      FT_PIPELINE_OK);
-            if (bit == Stages::equalizerChanged)
-                CHECK(ft_pipeline_configure_equalizer(reference.get(), change.equalizer.get()) ==
-                      FT_PIPELINE_OK);
-            if (bit == Stages::compensatorChanged)
-                CHECK(ft_pipeline_configure_compensator(
-                          reference.get(), change.compensator.get()) == FT_PIPELINE_OK);
-            const auto gain = ft_pipeline_current_gain(p.get());
+            auto refChange = packet(bit, present ? bit : 0, true);
+            reference->swapStages(refChange);
+            const auto gain = p->currentGain();
             swapObserved(p.get(), change);
-            CHECK(ft_pipeline_current_gain(p.get()) == gain);
+            CHECK(p->currentGain() == gain);
             CHECK(callback(p.get(), input(true), parameters) ==
                   process(reference.get(), input(true), parameters));
         }
@@ -264,13 +255,15 @@ void mergePendingTwoAndNewThree() {
     CHECK(newer.compensator.get() == newIDs[3]);
     CHECK(older.eq == nullptr && older.equalizer.get() == oldIDs[2]);
     auto p = pipeline(), reference = pipeline();
-    CHECK(ft_pipeline_configure_biquad(reference.get(), 0, newer.eq.get()) == FT_PIPELINE_OK);
-    CHECK(ft_pipeline_configure_biquad(reference.get(), 1, newer.autoEQ.get()) == FT_PIPELINE_OK);
-    CHECK(ft_pipeline_configure_compensator(reference.get(), newer.compensator.get()) ==
-          FT_PIPELINE_OK);
+    Stages refStages;
+    refStages.changedMask = Stages::eqChanged | Stages::autoEQChanged | Stages::compensatorChanged;
+    refStages.eq = makeBiquad(false);
+    refStages.autoEQ = makeBiquad(true);
+    refStages.compensator = makeCompensator(true);
+    reference->swapStages(refStages);
     swapObserved(p.get(), newer);
-    CHECK(callback(p.get(), input(), ft_pipeline_default_parameters()) ==
-          process(reference.get(), input(), ft_pipeline_default_parameters()));
+    CHECK(callback(p.get(), input(), dsp::RouteParameters{}) ==
+          process(reference.get(), input(), dsp::RouteParameters{}));
 }
 std::array<std::uint32_t, 2> ternaryState(unsigned value) {
     std::uint32_t mask = 0, present = 0;

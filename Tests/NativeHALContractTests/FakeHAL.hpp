@@ -143,8 +143,6 @@ struct FakeHAL {
             out.aggregate = f.aggregateOutput;
             out.outputChannels = 2;
             out.nominalSampleRate = f.nominalRate;
-            out.transportType =
-                f.bluetooth ? kAudioDeviceTransportTypeBluetooth : kAudioDeviceTransportTypeBuiltIn;
             out.output = stereo(f.planar);
             out.output.sampleRate = f.outputRate;
             out.output.nativePackedFloat32 = !f.unsupportedOutput;

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../PreparedPipelineStages.hpp"
+#include "AudioDSP/AutoEQ.hpp"
 #include "HalAPI.hpp"
 #include <algorithm>
 #include <array>
@@ -9,9 +10,11 @@
 #include <cmath>
 #include <memory>
 #include <new>
+#include <span>
 
 namespace finetune::runtime {
 using finetune::native::PreparedPipelineStages;
+using finetune::native::RoutePipelineGraph;
 
 struct OwnedProcessing {
     std::array<float, 10> eq{};
@@ -100,51 +103,86 @@ struct OwnedProcessing {
     }
 };
 
+inline dsp::LoudnessSettings toDSPLoudnessSettings(const FTLoudnessSettings &s) noexcept {
+    return {s.target_loudness_db,
+            s.max_boost_db,
+            s.max_cut_db,
+            s.compression_threshold_offset_db,
+            s.compression_ratio,
+            s.compression_knee_db,
+            s.analysis_window_ms,
+            s.analysis_hop_ms,
+            s.detector_attack_ms,
+            s.detector_release_ms,
+            s.gain_attack_ms,
+            s.gain_release_ms,
+            s.noise_floor_threshold_db,
+            s.low_level_max_boost_db,
+            s.enabled};
+}
+
 inline FTNativeError prepareStages(const OwnedProcessing *old, const OwnedProcessing &state,
                                    double rate, PreparedPipelineStages &output) {
+    constexpr std::int32_t invalidConfigCode =
+        static_cast<std::int32_t>(dsp::Status::invalidConfiguration);
     if (!old || !state.sameEQ(*old)) {
         output.changedMask |= PreparedPipelineStages::eqChanged;
         if (state.hasEQ) {
-            output.eq.reset(ft_biquad_create(2));
-            std::array<double, 50> coefficients{};
-            if (!output.eq ||
-                ft_biquad_graphic_coefficients(state.eq.data(), 10, rate, coefficients.data()) !=
-                    FT_BIQUAD_OK ||
-                ft_biquad_replace_coefficients(output.eq.get(), coefficients.data(), 10) !=
-                    FT_BIQUAD_OK)
-                return failure(FT_NATIVE_UNSUPPORTED, FT_NATIVE_PREPARE_DSP,
-                               FT_BIQUAD_INVALID_CONFIGURATION);
+            if (!std::isfinite(rate) || rate <= 0)
+                return failure(FT_NATIVE_UNSUPPORTED, FT_NATIVE_PREPARE_DSP, invalidConfigCode);
+            const auto coefficients = dsp::graphicEQCoefficients(state.eq, rate);
+            dsp::PreparedBiquad prepared;
+            if (!std::all_of(coefficients.begin(), coefficients.end(),
+                             [](double x) { return std::isfinite(x); }) ||
+                dsp::prepareBiquad(coefficients, 2, prepared) != dsp::Status::ok)
+                return failure(FT_NATIVE_UNSUPPORTED, FT_NATIVE_PREPARE_DSP, invalidConfigCode);
+            output.eq.reset(new (std::nothrow) dsp::BiquadProcessor());
+            if (!output.eq || output.eq->configure(prepared) != dsp::Status::ok)
+                return failure(FT_NATIVE_UNSUPPORTED, FT_NATIVE_PREPARE_DSP, invalidConfigCode);
         }
     }
     if (!old || !state.sameAutoEQ(*old)) {
         output.changedMask |= PreparedPipelineStages::autoEQChanged;
         if (state.hasProfile) {
-            output.autoEQ.reset(ft_biquad_create(2));
-            // The shared task33 C operation is the only AutoEQ arithmetic path.
-            if (!output.autoEQ ||
-                ft_biquad_prepare_autoeq(output.autoEQ.get(), state.filters.data(),
-                                         state.filterCount, rate, state.profileRate, state.preamp,
-                                         state.preampEnabled) != FT_BIQUAD_OK)
-                return failure(FT_NATIVE_UNSUPPORTED, FT_NATIVE_PREPARE_DSP,
-                               FT_BIQUAD_INVALID_CONFIGURATION);
+            std::array<dsp::FilterSpec, dsp::maxBiquadSections> specs{};
+            for (std::size_t i = 0; i < state.filterCount; ++i) {
+                specs[i] = {static_cast<dsp::FilterType>(state.filters[i].type),
+                            state.filters[i].frequency, state.filters[i].gain_db,
+                            state.filters[i].q};
+            }
+            dsp::PreparedBiquad prepared;
+            if (dsp::prepareAutoEQ(std::span(specs).first(state.filterCount), rate,
+                                   state.profileRate, state.preamp, state.preampEnabled, 2,
+                                   prepared) != dsp::Status::ok)
+                return failure(FT_NATIVE_UNSUPPORTED, FT_NATIVE_PREPARE_DSP, invalidConfigCode);
+            output.autoEQ.reset(new (std::nothrow) dsp::BiquadProcessor());
+            if (!output.autoEQ || output.autoEQ->configure(prepared) != dsp::Status::ok)
+                return failure(FT_NATIVE_UNSUPPORTED, FT_NATIVE_PREPARE_DSP, invalidConfigCode);
         }
     }
     if (!old || !state.sameEqualizer(*old)) {
         output.changedMask |= PreparedPipelineStages::equalizerChanged;
         if (state.equalizer.enabled) {
-            output.equalizer.reset(
-                ft_loudness_equalizer_create(&state.equalizer, static_cast<float>(rate)));
-            if (!output.equalizer)
-                return failure(FT_NATIVE_UNSUPPORTED, FT_NATIVE_PREPARE_DSP, 2);
+            const auto dspSettings = toDSPLoudnessSettings(state.equalizer);
+            const auto rateFloat = static_cast<float>(rate);
+            if (!std::isfinite(rate) || rate < 8000 || rate > 768000 ||
+                !dsp::validLoudnessSettings(dspSettings, rateFloat))
+                return failure(FT_NATIVE_UNSUPPORTED, FT_NATIVE_PREPARE_DSP, invalidConfigCode);
+            output.equalizer.reset(new (std::nothrow)
+                                       dsp::LoudnessEqualizer(dspSettings, rateFloat));
+            if (!output.equalizer || !output.equalizer->isValid())
+                return failure(FT_NATIVE_UNSUPPORTED, FT_NATIVE_PREPARE_DSP, invalidConfigCode);
         }
     }
     if (!old || !state.sameCompensator(*old)) {
         output.changedMask |= PreparedPipelineStages::compensatorChanged;
         if (state.compensationEnabled) {
-            output.compensator.reset(ft_loudness_compensator_create(rate));
+            if (!std::isfinite(rate) || rate < 8000 || rate > 768000)
+                return failure(FT_NATIVE_UNSUPPORTED, FT_NATIVE_PREPARE_DSP, invalidConfigCode);
+            output.compensator.reset(new (std::nothrow) dsp::LoudnessCompensator(rate));
             if (!output.compensator ||
-                ft_loudness_compensator_update_volume(output.compensator.get(), state.volume) != 0)
-                return failure(FT_NATIVE_UNSUPPORTED, FT_NATIVE_PREPARE_DSP, 2);
+                output.compensator->updateVolume(state.volume) != dsp::Status::ok)
+                return failure(FT_NATIVE_UNSUPPORTED, FT_NATIVE_PREPARE_DSP, invalidConfigCode);
         }
     }
     return {};
@@ -183,7 +221,7 @@ class StateMailbox {
             finetune::native::mergeUnconsumedOlderStages(candidate->stages, older->stages);
         pending_.store(candidate.release(), std::memory_order_release);
     }
-    bool apply(FTPipeline *pipeline, std::uint64_t &installed,
+    bool apply(RoutePipelineGraph *pipeline, std::uint64_t &installed,
                FTNativeLevels &fullLevels) noexcept {
         if (retired_.load(std::memory_order_acquire))
             return false;
@@ -193,7 +231,7 @@ class StateMailbox {
         auto *candidate = pending_.exchange(nullptr, std::memory_order_acq_rel);
         if (!candidate)
             return false;
-        finetune::native::swapPreparedPipelineStages(pipeline, candidate->stages);
+        pipeline->swapStages(candidate->stages);
         installed = candidate->revision;
         fullLevels = candidate->fullLevels;
         retired_.store(candidate, std::memory_order_release);

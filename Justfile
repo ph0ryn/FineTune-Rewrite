@@ -98,8 +98,8 @@ _swift_test configuration filter serialized="false":
 # Run fast, pure unit tests with zero AppKit, WindowServer, HAL, or disk-store dependencies.
 test-unit configuration="debug": (_swift_test configuration "DomainTests|ControlTests|AppPresentationContractTests")
 
-# Run DI/I/O boundary, composition wiring, Swift-native ABI, and app-packaging contract tests.
-test-contract configuration="debug": test-build-app (_swift_test configuration "PlatformTests|NativeContractTests|AppCompositionTests")
+# Run DI/I/O boundary, composition wiring, and app-packaging contract tests.
+test-contract configuration="debug": test-build-app (_swift_test configuration "PlatformTests|AppCompositionTests")
 
 # Run rendered AppKit/View tests in an isolated, serialized process.
 test-ui configuration="debug": (_swift_test configuration "AppRenderedTests" "true")
@@ -145,7 +145,7 @@ test-native-hal configuration="debug":
   link_map="$directory/link-map.txt"
   # Do not link NativeAudio: its real SystemHal provider must be unreachable here.
   xcrun clang++ "${common_flags[@]}" "${flags[@]}" "${dsp_sources[@]}" \
-    Sources/NativeAudio/Runtime/NativeRuntime.cpp Tests/NativeHALContractTests/*.cpp \
+    "${runtime_sources[@]}" Tests/NativeHALContractTests/*.cpp \
     "-Wl,-map,$link_map" -framework CoreFoundation -o "$executable"
   verify_fake_hal "$executable" "$link_map"
   "$executable"
@@ -173,7 +173,7 @@ test-native-sanitizers:
   executable="$directory/NativeHALContractTests"
   link_map="$directory/hal-link-map.txt"
   xcrun clang++ "${common_flags[@]}" "${sanitizer_flags[@]}" "${dsp_sources[@]}" \
-    Sources/NativeAudio/Runtime/NativeRuntime.cpp Tests/NativeHALContractTests/*.cpp \
+    "${runtime_sources[@]}" Tests/NativeHALContractTests/*.cpp \
     "-Wl,-map,$link_map" -framework CoreFoundation -o "$executable"
   verify_fake_hal "$executable" "$link_map"
   "$directory/DSPTests"

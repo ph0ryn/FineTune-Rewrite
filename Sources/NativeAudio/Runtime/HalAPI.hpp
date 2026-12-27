@@ -32,18 +32,12 @@ struct StereoLayout {
     std::array<std::uint32_t, 2> channels{};
     bool nativePackedFloat32 = false;
 };
-inline bool bluetoothTransport(UInt32 transport) noexcept {
-    return transport == kAudioDeviceTransportTypeBluetooth ||
-           transport == kAudioDeviceTransportTypeBluetoothLE;
-}
-
 struct OutputDevice {
     AudioObjectID id = kAudioObjectUnknown;
     std::string uid;
     std::uint32_t inputChannels = 0;
     std::uint32_t outputChannels = 0;
     double nominalSampleRate = 0;
-    UInt32 transportType = 0;
     StereoLayout output;
     bool stereoOrderKnown = false;
     bool aggregate = false;
@@ -104,9 +98,9 @@ struct HalAPI {
                             AudioObjectPropertyListenerProc, void *) = nullptr;
     OSStatus (*removeListener)(void *, AudioObjectID, AudioObjectPropertyAddress,
                                AudioObjectPropertyListenerProc, void *) = nullptr;
-    void (*observe)(AudioObjectID, AudioObjectID, const OutputDevice &, const TapDescription &,
-                    const std::vector<AudioObjectID> &, const std::vector<std::int32_t> &,
-                    FTNativeHALObservation &) = nullptr;
+    void (*observe)(void *, AudioObjectID, AudioObjectID, const OutputDevice &,
+                    const TapDescription &, const std::vector<AudioObjectID> &,
+                    const std::vector<std::int32_t> &, FTNativeHALObservation &) = nullptr;
 };
 
 const HalAPI &systemHalAPI() noexcept;

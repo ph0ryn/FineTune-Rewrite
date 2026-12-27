@@ -21,8 +21,9 @@ void timingDisabledByDefault() {
 void halObservationOnlyWhileOwnedAndEnabled() {
     resetFixture();
     auto api = hal.api();
-    api.observe = [](AudioObjectID aggregate, AudioObjectID tap, const auto &physical, const auto &,
-                     const auto &objects, const auto &pids, FTNativeHALObservation &out) {
+    api.observe = [](void *, AudioObjectID aggregate, AudioObjectID tap, const auto &physical,
+                     const auto &, const auto &objects, const auto &pids,
+                     FTNativeHALObservation &out) {
         CHECK(objects.size() == 1 && objects.front() == 71);
         CHECK(pids.size() == 1 && pids.front() == getpid() + 1);
         out = {};

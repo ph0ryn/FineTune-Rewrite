@@ -1,14 +1,43 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#include "NativeAudioBiquad.h"
-#include "NativeAudioDynamics.h"
 #include <stdbool.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+typedef enum FTBiquadFilterType {
+    FT_BIQUAD_PEAKING = 0,
+    FT_BIQUAD_LOW_SHELF = 1,
+    FT_BIQUAD_HIGH_SHELF = 2
+} FTBiquadFilterType;
+
+typedef struct FTBiquadFilter {
+    FTBiquadFilterType type;
+    double frequency;
+    float gain_db;
+    double q;
+} FTBiquadFilter;
+
+typedef struct FTLoudnessSettings {
+    float target_loudness_db;
+    float max_boost_db;
+    float max_cut_db;
+    float compression_threshold_offset_db;
+    float compression_ratio;
+    float compression_knee_db;
+    float analysis_window_ms;
+    float analysis_hop_ms;
+    float detector_attack_ms;
+    float detector_release_ms;
+    float gain_attack_ms;
+    float gain_release_ms;
+    float noise_floor_threshold_db;
+    float low_level_max_boost_db;
+    bool enabled;
+} FTLoudnessSettings;
 
 typedef struct FTNativeRoute FTNativeRoute;
 

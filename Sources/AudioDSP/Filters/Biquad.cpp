@@ -1,5 +1,6 @@
 #include "../FiniteBlock.hpp"
 #include "AudioDSP/AudioDSP.hpp"
+#include "RBJ.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -39,41 +40,10 @@ BiquadCoefficients coefficients(FilterSpec filter, double sampleRate) noexcept {
         invalid.fill(std::numeric_limits<double>::quiet_NaN());
         return invalid;
     }
-    // Independently expressed RBJ transfer functions from W3C Audio EQ Cookbook,
-    // https://www.w3.org/TR/2021/NOTE-audio-eq-cookbook-20210608/#formulae
-    const double amplitude = std::pow(10.0, static_cast<double>(filter.gainDB) / 40.0);
     const double angle = 2 * std::numbers::pi * filter.frequency / sampleRate;
     const double cosine = std::cos(angle);
     const double alpha = std::sin(angle) / (2 * filter.q);
-    double b0, b1, b2, a0, a1, a2;
-    if (filter.type == FilterType::peaking) {
-        b0 = 1 + alpha * amplitude;
-        b1 = -2 * cosine;
-        b2 = 1 - alpha * amplitude;
-        a0 = 1 + alpha / amplitude;
-        a1 = -2 * cosine;
-        a2 = 1 - alpha / amplitude;
-    } else {
-        const double sum = amplitude + 1;
-        const double difference = amplitude - 1;
-        const double width = 2 * std::sqrt(amplitude) * alpha;
-        if (filter.type == FilterType::lowShelf) {
-            b0 = amplitude * (sum - difference * cosine + width);
-            b1 = 2 * amplitude * (difference - sum * cosine);
-            b2 = amplitude * (sum - difference * cosine - width);
-            a0 = sum + difference * cosine + width;
-            a1 = -2 * (difference + sum * cosine);
-            a2 = sum + difference * cosine - width;
-        } else {
-            b0 = amplitude * (sum + difference * cosine + width);
-            b1 = -2 * amplitude * (difference + sum * cosine);
-            b2 = amplitude * (sum + difference * cosine - width);
-            a0 = sum - difference * cosine + width;
-            a1 = 2 * (difference - sum * cosine);
-            a2 = sum - difference * cosine - width;
-        }
-    }
-    return {b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0};
+    return detail::rbjCoefficients(filter.type, filter.gainDB, cosine, alpha);
 }
 
 double preWarpFrequency(double frequency, double sourceRate, double targetRate) noexcept {
@@ -243,21 +213,11 @@ Status BiquadProcessor::process(std::span<const ConstChannelView> input,
 Status BiquadProcessor::processStereo(const float *input, float *output,
                                       std::size_t frameCount) noexcept {
     const auto sampleCount = frameCount * 2;
-#if defined(__aarch64__)
     if (!detail::allFinite(input, sampleCount)) {
         std::fill_n(output, sampleCount, 0.0F);
         reset();
         return Status::nonFiniteSignal;
     }
-#else
-    for (std::size_t index = 0; index < sampleCount; ++index) {
-        if (!std::isfinite(input[index])) {
-            std::fill_n(output, sampleCount, 0.0F);
-            reset();
-            return Status::nonFiniteSignal;
-        }
-    }
-#endif
     if (!enabled_ || prepared_.activeCount_ == 0) {
         if (input != output) {
             std::copy_n(input, sampleCount, output);

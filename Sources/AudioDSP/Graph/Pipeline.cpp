@@ -5,7 +5,6 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
-#include <numbers>
 
 #if defined(__aarch64__)
 #include <arm_neon.h>
@@ -38,9 +37,7 @@ void silence(OutputBuffer output) noexcept {
     }
 }
 bool validParameters(RouteParameters p) noexcept {
-    return std::isfinite(p.targetGain) && p.targetGain >= 0 && std::isfinite(p.crossfade) &&
-           p.crossfade >= 0 && p.crossfade <= 1 && std::isfinite(p.outputGate) &&
-           p.outputGate >= 0 && p.outputGate <= 1 && std::isfinite(p.rampCoefficient) &&
+    return std::isfinite(p.targetGain) && p.targetGain >= 0 && std::isfinite(p.rampCoefficient) &&
            p.rampCoefficient >= 0 && p.rampCoefficient <= 1;
 }
 
@@ -93,7 +90,7 @@ Status RoutePipeline::mapAndGain(InputBuffer input, OutputBuffer output,
     if (steady && !held) {
         currentGain_ = p.targetGain;
     }
-    const float blockGain = currentGain() * p.crossfade * p.outputGate;
+    const float blockGain = currentGain();
     // Factor gain += (target - gain) * coefficient into one multiply-add per frame.
     const double retained = 1.0 - p.rampCoefficient;
     const double targetContribution = static_cast<double>(p.targetGain) * p.rampCoefficient;
@@ -102,7 +99,7 @@ Status RoutePipeline::mapAndGain(InputBuffer input, OutputBuffer output,
             return blockGain;
         }
         currentGain_ = currentGain_ * retained + targetContribution;
-        return currentGain() * p.crossfade * p.outputGate;
+        return currentGain();
     };
     if (input.channels == output.channels && steady) {
         // Steady-state fast path: one constant gain for the whole block, vectorized.
@@ -150,104 +147,6 @@ Status RoutePipeline::mapAndGain(InputBuffer input, OutputBuffer output,
     }
     const auto capacity = static_cast<std::size_t>(output.frames) * output.channels;
     std::fill(output.data + written, output.data + capacity, 0.0F);
-    return Status::ok;
-}
-
-std::int64_t mappedInputIndex(std::uint32_t inputs, std::uint32_t outputs,
-                              std::uint32_t outputIndex) noexcept {
-    if (outputIndex >= outputs) {
-        return -1;
-    }
-    const auto index = (inputs > outputs ? inputs - outputs : 0) + outputIndex;
-    return index < inputs ? static_cast<std::int64_t>(index) : -1;
-}
-
-void CrossfadeState::beginWarmup() noexcept {
-    *this = {};
-    phase = CrossfadePhase::warmingUp;
-}
-void CrossfadeState::beginCrossfading() noexcept {
-    secondarySamples = 0;
-    progress = 0;
-    phase = CrossfadePhase::crossfading;
-}
-void CrossfadeState::complete() noexcept { *this = {}; }
-Status CrossfadeState::advance(std::int64_t samples) noexcept {
-    if (samples < 0 || processedSamples < 0 ||
-        samples > std::numeric_limits<std::int64_t>::max() - processedSamples ||
-        (phase == CrossfadePhase::crossfading &&
-         (secondarySamples < 0 ||
-          samples > std::numeric_limits<std::int64_t>::max() - secondarySamples))) {
-        return Status::invalidArgument;
-    }
-    processedSamples += samples;
-    if (phase == CrossfadePhase::crossfading) {
-        secondarySamples += samples;
-        progress = std::min(1.0F, static_cast<float>(secondarySamples) /
-                                      static_cast<float>(std::max<std::int64_t>(1, totalSamples)));
-    }
-    return Status::ok;
-}
-float CrossfadeState::primaryMultiplier() const noexcept {
-    switch (phase) {
-    case CrossfadePhase::idle:
-        return progress >= 1 ? 0 : 1;
-    case CrossfadePhase::warmingUp:
-        return 1;
-    case CrossfadePhase::crossfading:
-        return progress == 1 ? 0.0F : std::cos(progress * std::numbers::pi_v<float> / 2);
-    }
-    return std::numeric_limits<float>::quiet_NaN();
-}
-float CrossfadeState::secondaryMultiplier() const noexcept {
-    switch (phase) {
-    case CrossfadePhase::idle:
-        return 1;
-    case CrossfadePhase::warmingUp:
-        return 0;
-    case CrossfadePhase::crossfading:
-        return std::sin(progress * std::numbers::pi_v<float> / 2);
-    }
-    return std::numeric_limits<float>::quiet_NaN();
-}
-
-Status advanceOutputGate(OutputGateState &state, float peak, std::uint32_t frames, float rampFrames,
-                         std::uint32_t silenceHoldFrames, float &multiplier) noexcept {
-    if (state.phase > 2 || !std::isfinite(state.progress) || state.progress < 0 ||
-        state.progress > 1 || state.silentFrames < 0 || !std::isfinite(peak) || peak < 0 ||
-        !std::isfinite(rampFrames) || rampFrames <= 0 || silenceHoldFrames == 0 ||
-        frames > std::numeric_limits<std::int64_t>::max() - state.silentFrames) {
-        return Status::invalidArgument;
-    }
-    const bool silent = peak <= 0.0001F;
-    switch (state.phase) {
-    case 0:
-        if (!silent) {
-            state.phase = 1;
-            state.progress = 0;
-            state.silentFrames = 0;
-        }
-        multiplier = 0;
-        break;
-    case 1:
-        state.progress = std::min(1.0F, state.progress + static_cast<float>(frames) / rampFrames);
-        if (state.progress >= 1) {
-            state.phase = 2;
-            state.silentFrames = 0;
-            multiplier = 1;
-        } else {
-            multiplier = 0.5F * (1 - std::cos(std::numbers::pi_v<float> * state.progress));
-        }
-        break;
-    case 2:
-        state.silentFrames = silent ? state.silentFrames + frames : 0;
-        if (state.silentFrames >= silenceHoldFrames) {
-            state.phase = 0;
-            state.silentFrames = 0;
-        }
-        multiplier = 1;
-        break;
-    }
     return Status::ok;
 }
 

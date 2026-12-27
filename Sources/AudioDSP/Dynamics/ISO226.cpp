@@ -1,3 +1,4 @@
+#include "../Filters/RBJ.hpp"
 #include "AudioDSP/Dynamics.hpp"
 #include "ISO226Data.hpp"
 
@@ -75,44 +76,12 @@ BandShape bandShape(FilterSpec band, double sampleRate) noexcept {
     return shape;
 }
 
-// Same RBJ expressions and evaluation order as coefficients(), with the shared trig reused.
 BiquadCoefficients shapedCoefficients(FilterType type, float gainDB,
                                       const BandShape &shape) noexcept {
     if (!shape.active) {
         return {1, 0, 0, 0, 0};
     }
-    const double amplitude = std::pow(10.0, static_cast<double>(gainDB) / 40.0);
-    const double cosine = shape.cosine;
-    const double alpha = shape.alpha;
-    double b0, b1, b2, a0, a1, a2;
-    if (type == FilterType::peaking) {
-        b0 = 1 + alpha * amplitude;
-        b1 = -2 * cosine;
-        b2 = 1 - alpha * amplitude;
-        a0 = 1 + alpha / amplitude;
-        a1 = -2 * cosine;
-        a2 = 1 - alpha / amplitude;
-    } else {
-        const double sum = amplitude + 1;
-        const double difference = amplitude - 1;
-        const double width = 2 * std::sqrt(amplitude) * alpha;
-        if (type == FilterType::lowShelf) {
-            b0 = amplitude * (sum - difference * cosine + width);
-            b1 = 2 * amplitude * (difference - sum * cosine);
-            b2 = amplitude * (sum - difference * cosine - width);
-            a0 = sum + difference * cosine + width;
-            a1 = -2 * (difference + sum * cosine);
-            a2 = sum + difference * cosine - width;
-        } else {
-            b0 = amplitude * (sum + difference * cosine + width);
-            b1 = -2 * amplitude * (difference + sum * cosine);
-            b2 = amplitude * (sum + difference * cosine - width);
-            a0 = sum - difference * cosine + width;
-            a1 = 2 * (difference - sum * cosine);
-            a2 = sum - difference * cosine - width;
-        }
-    }
-    return {b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0};
+    return detail::rbjCoefficients(type, gainDB, shape.cosine, shape.alpha);
 }
 
 double sectionResponseDB(const BiquadCoefficients &c, double c1, double c2, double s1,

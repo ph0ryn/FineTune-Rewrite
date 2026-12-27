@@ -7,16 +7,19 @@ common_flags=(
 )
 
 dsp_sources=(
-  Sources/AudioDSP/AudioDSP.cpp
   Sources/AudioDSP/Filters/Biquad.cpp
   Sources/AudioDSP/Filters/AutoEQ.cpp
   Sources/AudioDSP/Dynamics/Loudness.cpp
   Sources/AudioDSP/Dynamics/ISO226.cpp
   Sources/AudioDSP/Dynamics/SoftLimiter.cpp
   Sources/AudioDSP/Graph/Pipeline.cpp
-  Sources/NativeAudio/BiquadBridge.cpp
-  Sources/NativeAudio/DynamicsBridge.cpp
-  Sources/NativeAudio/PipelineBridge.cpp
+)
+
+runtime_sources=(
+  Sources/NativeAudio/Runtime/RenderEngine.cpp
+  Sources/NativeAudio/Runtime/RoutePreparation.cpp
+  Sources/NativeAudio/Runtime/RouteRetirement.cpp
+  Sources/NativeAudio/Runtime/NativeRuntimeAPI.cpp
 )
 
 verify_fake_hal() {
