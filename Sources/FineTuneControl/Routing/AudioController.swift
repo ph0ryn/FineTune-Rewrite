@@ -136,6 +136,7 @@ public final class AudioController: AudioCommandHandling {
     if let failure {
       applicationObservationFailure = AudioRouteFailure(
         kind: .unavailable, stage: "applications", message: failure)
+      cancelUnverifiedHandoffs()
       return
     }
     guard Set(values.map(\.identifier)).count == values.count,
@@ -144,6 +145,7 @@ public final class AudioController: AudioCommandHandling {
       applicationObservationFailure = AudioRouteFailure(
         kind: .unsupported, stage: "applications",
         message: "Invalid canonical application observation.")
+      cancelUnverifiedHandoffs()
       return
     }
     let previous = applications
@@ -180,6 +182,7 @@ public final class AudioController: AudioCommandHandling {
     if let failure {
       outputObservationFailure = AudioRouteFailure(
         kind: .unavailable, stage: "outputs", message: failure)
+      cancelUnverifiedHandoffs()
       return
     }
     guard Set(values.map(\.uid)).count == values.count,
@@ -190,6 +193,7 @@ public final class AudioController: AudioCommandHandling {
     else {
       outputObservationFailure = AudioRouteFailure(
         kind: .unsupported, stage: "outputs", message: "Invalid output observation.")
+      cancelUnverifiedHandoffs()
       return
     }
     if hasOutputs, outputs == values, defaultOutputUID == defaultUID,

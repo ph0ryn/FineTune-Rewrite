@@ -40,6 +40,71 @@ struct AudioControllerLifecycleTests {
   }
 
   @Test(
+    "Discovery loss stops a pending handoff without retiring the working output",
+    arguments: [false, true])
+  func observationFailureDuringHandoff(processes: Bool) async throws {
+    let runtime = ControlledRoutingRuntime()
+    let controller = makeController(
+      settings: InMemoryControlSettingsStore(explicitUserCaptureEnabled: true), runtime: runtime)
+    defer { runtime.releaseAllHeldGates() }
+    controller.observeApplications([application])
+    controller.observeOutputs([a, b], defaultUID: "A")
+    await controller.waitForCurrentWork()
+    let original = try #require(runtime.handle("A"))
+    runtime.holdPreparation = ["B"]
+    controller.observeOutputs([a, b], defaultUID: "B")
+    try await runtime.wait("prepare:B")
+    if processes {
+      controller.observeApplications([], failure: "Processes unavailable")
+    } else {
+      controller.observeOutputs([], defaultUID: nil, failure: "Devices unavailable")
+    }
+    runtime.releasePreparation("B")
+    await controller.waitForCurrentWork()
+    #expect(original.rendering && !original.retired)
+    #expect(runtime.handle("B")?.commits.isEmpty == true)
+    #expect(controller.routeFailure == nil)
+
+    controller.observeApplications([application])
+    controller.observeOutputs([a, b], defaultUID: "B")
+    await controller.waitForCurrentWork()
+    #expect(original.retired && runtime.handle("B")?.rendering == true)
+    #expect(controller.lastFailure == nil)
+    await controller.shutdown()
+  }
+
+  @Test(
+    "A rejected replacement cannot keep the old route alive after outputs disappear or processing ends",
+    arguments: [false, true])
+  func rejectedSwitchStillReleasesUnusedRoute(idle: Bool) async throws {
+    let runtime = ControlledRoutingRuntime()
+    let controller = makeController(
+      settings: InMemoryControlSettingsStore(explicitUserCaptureEnabled: true), runtime: runtime)
+    controller.observeApplications([application])
+    controller.observeOutputs([a, b], defaultUID: "A")
+    await controller.waitForCurrentWork()
+    let original = try #require(runtime.handle("A"))
+    runtime.prepareFailure = AudioRouteFailure(
+      kind: .unsupported, stage: "certifyFormat", message: "Rejected", scope: .outputBinding)
+    controller.observeOutputs([a, b], defaultUID: "B")
+    await controller.waitForCurrentWork()
+    #expect(original.rendering)
+    if idle {
+      controller.observeApplications([
+        AudioApplicationDescriptor(
+          identifier: application.identifier, processID: application.processID,
+          processRevision: application.processRevision, displayName: "Player",
+          bundleID: application.bundleID, isRunning: false)
+      ])
+    } else {
+      controller.observeOutputs([], defaultUID: nil)
+    }
+    #expect(original.cancelled)
+    await controller.shutdown()
+    #expect(original.retirementAttempts == 1 && runtime.requests.count == 2)
+  }
+
+  @Test(
     "A failed capture attempt is not reopened by passive observations",
     arguments: [false, true])
   func failedPreparationDoesNotRetryFromPassiveObservations(readTapFailure: Bool) async {

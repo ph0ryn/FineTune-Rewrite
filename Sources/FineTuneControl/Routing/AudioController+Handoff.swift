@@ -87,10 +87,6 @@ extension AudioController {
     let (followsDefault, chosen) = planner.targetOutputs(
       for: identifier, available: outputsByUID,
       defaultRoutingUID: defaultRoutingUID(), observedDefaultUID: defaultOutputUID)
-    if let failure = captureRetryFailures[identifier], chosen.isEmpty || failure.blocks(chosen) {
-      scheduleRecovery(identifier)
-      return
-    }
     guard !chosen.isEmpty else {
       stopRoutes(for: identifier, cancelPending: false)
       if application.isRunning {
@@ -107,6 +103,10 @@ extension AudioController {
         boost: boost(for: identifier))
     {
       stopRoutes(for: identifier, cancelPending: false)
+      return
+    }
+    if let failure = captureRetryFailures[identifier], failure.blocks(chosen) {
+      scheduleRecovery(identifier)
       return
     }
     let plan = AudioRoutePlan(
@@ -634,6 +634,15 @@ extension AudioController {
   func scheduleRetirement(_ record: ManagedAudioRoute) {
     guard owned[record.key] != nil, observationStore[record.key]?.phase != .retired else { return }
     _ = retirement(record)
+  }
+
+  // A failed enumeration invalidates unfinished work, including candidates waiting to arm.
+  // Keep committed owners until a healthy observation can resolve the next target.
+  func cancelUnverifiedHandoffs() {
+    for identifier in Array(routingTasks.keys) {
+      generations[identifier, default: 0] &+= 1
+      cancelPreparation(for: identifier)
+    }
   }
 
   func cancelPreparation(for identifier: String) {
