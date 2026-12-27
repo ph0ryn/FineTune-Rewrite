@@ -25,6 +25,7 @@ final class NativePreparedAudioRoute: PreparedAudioRoute {
   private var deliveredSequence: UInt64 = 0
   private var latestFullRevision: UInt64
   private var lastObservation: AudioRouteObservation?
+  private var transportArmed = false
   private var lastPollUptime: TimeInterval = 0
   private var lastPublishedCadence: PollingCadence = .fast
   private static let fastPollInterval: TimeInterval = 0.020
@@ -165,7 +166,7 @@ final class NativePreparedAudioRoute: PreparedAudioRoute {
     }
     let observation = nativeRouteObservation(
       key: key, snapshot: result.snapshot, phase: action == .update ? .accepted : nil)
-    emit(observation, sequence: operationSequence)
+    emit(observation, sequence: operationSequence, armed: result.snapshot.transport_armed)
     return observation
   }
 
@@ -195,10 +196,16 @@ final class NativePreparedAudioRoute: PreparedAudioRoute {
   private var stateCadence: PollingCadence {
     if retired { return .stopped }
     if cancelled && !retiring { return .stopped }
-    let settled =
-      !retiring && lastObservation?.phase == .firstApplied
-      && lastObservation?.failure == nil && lastObservation?.cleanupFailure == nil
-    return settled ? .idle : .fast
+    guard !retiring, let lastObservation, lastObservation.failure == nil,
+      lastObservation.cleanupFailure == nil
+    else { return .fast }
+    // A prewarmed app can stay silent indefinitely after its output clock starts.
+    if lastObservation.phase == .firstApplied
+      || (lastObservation.phase == .committed && transportArmed)
+    {
+      return .idle
+    }
+    return .fast
   }
 
   /// Called synchronously from the runtime's single main-queue timer; no per-tick actor hop.
@@ -225,7 +232,7 @@ final class NativePreparedAudioRoute: PreparedAudioRoute {
         } else if !self.cancelled {
           self.emit(
             nativeRouteObservation(key: self.key, snapshot: result.snapshot),
-            sequence: operationSequence)
+            sequence: operationSequence, armed: result.snapshot.transport_armed)
         }
         self.publishCadenceIfNeeded()
       }
@@ -315,11 +322,12 @@ final class NativePreparedAudioRoute: PreparedAudioRoute {
     return sequence
   }
 
-  private func emit(_ observation: AudioRouteObservation, sequence: UInt64) {
+  private func emit(_ observation: AudioRouteObservation, sequence: UInt64, armed: Bool = false) {
     // Each caller takes a fresh, strictly increasing sequence. Drop late or repeated
     // deliveries so an older snapshot cannot overwrite a newer observation.
     guard sequence > deliveredSequence else { return }
     deliveredSequence = sequence
+    if armed { transportArmed = true }
     if observation != lastObservation {
       lastObservation = observation
       onObservation?(observation)

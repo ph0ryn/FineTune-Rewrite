@@ -95,6 +95,7 @@ inline FTNativeInvalidationSnapshot invalidationSnapshot(const RenderState &stat
 }
 
 inline void copyStats(const RenderState &state, FTNativeRouteSnapshot &snapshot) noexcept {
+    snapshot.transport_armed = state.realtime.armed.load(std::memory_order_acquire);
     snapshot.applied_revision = state.realtime.appliedRevision.load(std::memory_order_acquire);
     snapshot.levels_revision = state.realtime.levelsRevision.load(std::memory_order_acquire);
     snapshot.processing_revision =

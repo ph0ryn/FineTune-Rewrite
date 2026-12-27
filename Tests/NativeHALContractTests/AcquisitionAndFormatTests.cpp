@@ -295,6 +295,13 @@ void idleTransportCanHandoffWithoutSourceSamples() {
     auto old = prepare(request(initial));
     REQUIRE(old);
     commit(old, initial);
+    CHECK(snapshot(old).phase == FT_NATIVE_COMMITTED && !snapshot(old).transport_armed);
+    Signal prewarmed;
+    prewarmed.in.mBuffers[0].mData = nullptr;
+    prewarmed.render(hal.ios.back());
+    const auto ready = snapshot(old);
+    CHECK(ready.phase == FT_NATIVE_COMMITTED && ready.transport_armed);
+    CHECK(ready.applied_revision == 0 && prewarmed.zero());
     auto candidate = prepare(request(initial, "fixture-b"));
     REQUIRE(candidate);
     const auto io = hal.ios.back();
@@ -305,12 +312,14 @@ void idleTransportCanHandoffWithoutSourceSamples() {
     empty.in.mBuffers[0].mDataByteSize = empty.out.mBuffers[0].mDataByteSize = 0;
     empty.render(io);
     CHECK(snapshot(candidate).phase == FT_NATIVE_STARTED);
+    CHECK(!snapshot(candidate).transport_armed);
     // A certified output callback with absent source payload is ordinary idle transport.
     Signal idle;
     idle.in.mBuffers[0].mData = nullptr;
     idle.render(io);
     const auto armed = snapshot(candidate);
     CHECK(idle.zero() && armed.phase == FT_NATIVE_ARMED);
+    CHECK(armed.transport_armed);
     CHECK(armed.failure.kind == FT_NATIVE_NO_FAILURE && armed.callback_error_count == 0);
     CHECK(armed.processing_revision == 0 && armed.levels_revision == 0 &&
           armed.applied_revision == 0);
@@ -323,6 +332,7 @@ void idleTransportCanHandoffWithoutSourceSamples() {
     stillIdle.render(io);
     CHECK(stillIdle.zero() && snapshot(candidate).applied_revision == 0);
     CHECK(snapshot(candidate).phase == FT_NATIVE_COMMITTED);
+    CHECK(snapshot(candidate).transport_armed);
     Signal resumed;
     resumed.render(io);
     // Preserve the replacement's existing per-frame gain ramp; idle never advanced its history.
@@ -333,6 +343,9 @@ void idleTransportCanHandoffWithoutSourceSamples() {
     CHECK(resumed.output[1] / resumed.input[1] == firstGain);
     CHECK(snapshot(candidate).phase == FT_NATIVE_FIRST_APPLIED);
     CHECK(snapshot(candidate).applied_revision == latest.revision);
+    CHECK(snapshot(candidate).transport_armed);
+    CHECK(ft_native_route_retire(candidate.get(), &error) == FT_NATIVE_OK);
+    CHECK(snapshot(candidate).transport_armed);
     candidate.reset();
     CHECK(hal.resources() == 0);
 }

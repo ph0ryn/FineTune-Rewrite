@@ -158,6 +158,7 @@ typedef enum FTNativePhase {
 
 typedef struct FTNativeRouteSnapshot {
     FTNativePhase phase;
+    bool transport_armed; // A certified positive-frame output callback, including idle transport.
     uint64_t accepted_revision; // Full processing state only; zero means not accepted.
     uint64_t applied_revision;  // Conservative full-state coverage, not fast levels alone.
     uint64_t levels_revision;

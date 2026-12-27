@@ -101,7 +101,6 @@ extern "C" FTNativeResult ft_native_route_snapshot(const FTNativeRoute *route,
         const bool invalidated = route->render->control.invalidated.load(std::memory_order_acquire);
         const bool firstApplied =
             route->render->realtime.firstApplied.load(std::memory_order_acquire);
-        const bool armed = route->render->realtime.armed.load(std::memory_order_acquire);
         copyStats(*route->render,
                   *snapshot); // Acquiring firstApplied precedes its revision/stat reads.
         if (route->phase != FT_NATIVE_RETIRING && route->phase != FT_NATIVE_RETIRED &&
@@ -110,7 +109,7 @@ extern "C" FTNativeResult ft_native_route_snapshot(const FTNativeRoute *route,
                 snapshot->phase = FT_NATIVE_ROUTE_FAILED;
             else if (firstApplied)
                 snapshot->phase = FT_NATIVE_FIRST_APPLIED;
-            else if (route->phase != FT_NATIVE_COMMITTED && armed)
+            else if (route->phase != FT_NATIVE_COMMITTED && snapshot->transport_armed)
                 snapshot->phase = FT_NATIVE_ARMED;
         }
     }

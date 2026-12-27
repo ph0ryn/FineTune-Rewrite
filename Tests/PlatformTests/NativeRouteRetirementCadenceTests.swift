@@ -77,6 +77,34 @@ struct NativeRouteRetirementCadenceTests {
     #expect(owner.pollCount == 2)
   }
 
+  @Test("Certified idle transport settles a committed route without claiming first audio")
+  @MainActor
+  func committedIdleTransport() throws {
+    let meterActive = MeterObservationFlag(isActive: false)
+    let owner = ScriptedRouteOwner(
+      pointer: try #require(OpaquePointer(bitPattern: 0x9003)),
+      attemptResults: [], pollResults: [FT_NATIVE_OK], snapshotPhases: [FT_NATIVE_COMMITTED])
+    let route = NativePreparedAudioRoute(
+      key: key, owner: owner, initialRevision: 1,
+      readMeterObservationActive: { meterActive.isActive })
+    var changes = 0
+    var observations: [AudioRouteObservation] = []
+    route.onPollingCadenceChange = { changes += 1 }
+    route.onObservation = { observations.append($0) }
+    route.tick(now: 1)
+    #expect(route.pollingCadence == .fast)
+    owner.transportArmed = true
+    route.tick(now: 1.03)
+    #expect(route.pollingCadence == .idle && changes == 1)
+    route.tick(now: 1.06)
+    #expect(owner.pollCount == 2)
+    meterActive.isActive = true
+    route.tick(now: 1.09)
+    #expect(route.pollingCadence == .fast && owner.pollCount == 3)
+    #expect(observations.map(\.phase) == [.committed])
+    #expect(observations.last?.appliedRevision == nil && observations.last?.peakLevel == nil)
+  }
+
   @Test("A settled route still publishes a cadence change after a flip to hidden")
   @MainActor
   func settledRoutePublishesWhenUnsettledAfterVisibilityFlip() throws {
@@ -129,6 +157,7 @@ private final class ScriptedRouteOwner: NativeRouteOwning, @unchecked Sendable {
   private var attemptResults: [FTNativeResult]
   private var pollResults: [FTNativeResult]
   private var snapshotPhases: [FTNativePhase]
+  var transportArmed = false
   private(set) var pollCount = 0
   private(set) var retirementPolls: [Bool] = []
 
@@ -161,6 +190,7 @@ private final class ScriptedRouteOwner: NativeRouteOwning, @unchecked Sendable {
     retirementPolls.append(retire)
     var snapshot = FTNativeRouteSnapshot()
     snapshot.phase = nextPhase(&snapshotPhases)
+    snapshot.transport_armed = transportArmed
     let result = nextResult(&pollResults)
     completion(
       NativeRouteResult(
