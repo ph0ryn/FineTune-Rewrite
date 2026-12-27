@@ -218,6 +218,34 @@ struct DDCDeviceBackendTests {
     await rig.backend.stop()
   }
 
+  @Test("Screen changes revalidate DDC bindings even when the audio inventory is unchanged")
+  func displayChangeRebindsSameAudioUID() async throws {
+    let rig = DDCTestRig()
+    try await withFailureCleanup(
+      operation: {
+        await rig.ready()
+        let initialCalls = await rig.transport.discoverCalls
+        rig.backend.devicesDidChange()
+        #expect(!rig.backend.isProbing && rig.backend.states["unit"]?.observedPercent == 75)
+        await rig.transport.setMaximum(255)
+        let changed = try #require(rig.notifications.callbacks.first)
+        changed()
+        try #require(rig.backend.isProbing)
+        #expect(rig.backend.states["unit"]?.observedPercent == nil)
+        #expect(throws: DeviceBackendError.self) {
+          try rig.backend.requestVolume(forUID: "unit", to: 0.4)
+        }
+        try await rig.clock.waitForSleepCount(1)
+        await rig.clock.advance(by: .seconds(3))
+        await rig.backend.scheduledProbe?.value
+        #expect(await rig.transport.discoverCalls == initialCalls + 1)
+        #expect(rig.backend.unavailableReasons["unit"] != nil)
+        #expect(await rig.transport.writes.isEmpty)
+        await rig.backend.stop()
+      },
+      cleanup: { await rig.cleanUp() })
+  }
+
   @Test("An unsupported reprobe loses write capability, not the saved desired volume")
   func unavailableReprobe() async throws {
     let rig = DDCTestRig(storedVolume: 75)

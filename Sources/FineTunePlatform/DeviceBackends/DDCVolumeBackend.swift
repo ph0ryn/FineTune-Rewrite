@@ -21,7 +21,7 @@ public final class DDCVolumeBackend: DDCVolumeControlling {
   @ObservationIgnored private var generation: UInt64 = 0
   @ObservationIgnored private var probeGeneration: UInt64 = 0
   @ObservationIgnored private var lastErrorUID: String?
-  /// Eligible candidate identity from the last probe; an unchanged set needs no re-probe.
+  /// Only redundant CoreAudio notifications can reuse the last probe.
   @ObservationIgnored private var lastCandidates: [DDCAudioCandidate]?
 
   public init(
@@ -43,12 +43,13 @@ public final class DDCVolumeBackend: DDCVolumeControlling {
     let epoch = generation
     observation = displayChanges.observe { [weak self] in
       guard let self, self.isRunning, self.generation == epoch else { return }
-      self.devicesDidChange()
+      // A new display service can replace the old one without changing its audio UID.
+      self.scheduleProbe(after: .seconds(3))
     }
     scheduleProbe(after: .zero)
   }
 
-  /// CoreAudio topology and screen-parameter changes invalidate old identity bindings immediately.
+  /// A change to eligible CoreAudio devices invalidates old identity bindings immediately.
   public func devicesDidChange() {
     guard isRunning else { return }
     // Display hotplugs still arrive through `SystemDisplayParameterObserver`; repeated CoreAudio
