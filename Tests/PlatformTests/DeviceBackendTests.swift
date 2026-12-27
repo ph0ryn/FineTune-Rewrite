@@ -84,6 +84,54 @@ struct DeviceBackendTests {
     #expect(backend.states["bad"]?.error != nil)
   }
 
+  @Test("Input and system-sound controls publish changes made during listener registration")
+  func controlsReadAfterRegistration() {
+    let provider = BackendDeviceProvider()
+    provider.inputDevices = [backendDevice("mic", id: 105)]
+    provider.outputDevices = [backendDevice("main", id: 201), backendDevice("alerts", id: 202)]
+    let hal = BackendHAL()
+    hal.set(105, kAudioHardwareServiceDeviceProperty_VirtualMainVolume, .input, Float(0.2))
+    hal.set(105, kAudioDevicePropertyMute, .input, UInt32(0))
+    hal.set(.system, kAudioHardwarePropertyDefaultSystemOutputDevice, .global, AudioDeviceID(201))
+    hal.onObserve = { [unowned hal] key in
+      switch key.selector {
+      case kAudioDevicePropertyMute: hal.values[key] = UInt32(1)
+      case kAudioHardwarePropertyDefaultSystemOutputDevice: hal.values[key] = AudioDeviceID(202)
+      default: hal.values[key] = Float(0.6)
+      }
+    }
+    let input = InputDeviceBackend(
+      deviceProvider: provider, reader: hal, writer: hal, observer: hal)
+    let system = SystemSoundBackend(
+      deviceProvider: provider, reader: hal, writer: hal, observer: hal)
+    input.start()
+    system.start()
+    #expect(input.states["mic"]?.volume == 0.6 && input.states["mic"]?.isMuted == true)
+    #expect(system.outputUID == "alerts")
+    #expect(hal.reads == 3)
+    input.stop()
+    system.stop()
+  }
+
+  @Test("A temporarily unreadable input retains its listener and clears the recovered error")
+  func inputReadRecovery() throws {
+    let provider = BackendDeviceProvider()
+    provider.inputDevices = [backendDevice("mic", id: 106)]
+    let hal = BackendHAL()
+    hal.set(106, kAudioHardwareServiceDeviceProperty_VirtualMainVolume, .input, Float.infinity)
+    let input = InputDeviceBackend(
+      deviceProvider: provider, reader: hal, writer: hal, observer: hal)
+    input.start()
+    defer { input.stop() }
+    #expect(input.lastError != nil && input.states["mic"]?.volume == nil)
+    let changed = try #require(hal.callbacks.first)
+    hal.set(106, kAudioHardwareServiceDeviceProperty_VirtualMainVolume, .input, Float(0.7))
+    changed()
+    #expect(input.states["mic"]?.volume == 0.7)
+    #expect(input.states["mic"]?.error == nil && input.lastError == nil)
+    #expect(hal.activeObservations == 1)
+  }
+
   @Test("System sounds select the system-output property without changing regular default")
   func systemSoundsAreIndependent() throws {
     let provider = BackendDeviceProvider()
@@ -295,6 +343,7 @@ nonisolated private final class BackendHAL: AudioDevicePropertyReading, AudioDev
   var quantize = false
   @MainActor var callbacks: [@MainActor @Sendable () -> Void] = []
   @MainActor var activeObservations = 0
+  var onObserve: (@MainActor (Key) -> Void)?
 
   func set<Value>(
     _ object: AudioObjectID, _ selector: AudioObjectPropertySelector,
@@ -352,6 +401,7 @@ nonisolated private final class BackendHAL: AudioDevicePropertyReading, AudioDev
     scope: AudioObjectPropertyScope, onChange: @escaping @MainActor @Sendable () -> Void
   ) throws -> DevicePropertyObservation {
     activeObservations += 1
+    onObserve?(Key(object: object, selector: selector, scope: scope))
     callbacks.append(onChange)
     return DevicePropertyObservation { [weak self] in self?.activeObservations -= 1 }
   }

@@ -140,8 +140,8 @@ final class DeviceControlModel {
       setSystemOutput: { [weak self] uid in
         self?.attempt {
           guard let self else { return }
-          self.settings.setSystemSoundsFollowDefault(false)
           try self.systemSounds.setOutput(forUID: uid)
+          self.settings.setSystemSoundsFollowDefault(false)
         }
       },
       setSystemFollowDefault: { [weak self] in

@@ -23,6 +23,7 @@ public final class InputDeviceBackend {
   private let observer: any AudioDevicePropertyObserving
   private var generation: UInt64 = 0
   private var observations: [PropertyKey: DevicePropertyObservation] = [:]
+  private var failures: [String: any Error] = [:]
 
   private struct PropertyKey: Hashable {
     let device: AudioDeviceID
@@ -58,15 +59,18 @@ public final class InputDeviceBackend {
   public func refresh() {
     var next: [String: InputDeviceState] = [:]
     var wanted: Set<PropertyKey> = []
-    var firstFailure: (any Error)?
+    var errors: [String: any Error] = [:]
     for device in devices.inputDevices {
       let result = readState(for: device, wanted: &wanted)
-      if let error = result.error { firstFailure = firstFailure ?? error }
+      errors[device.uid] = result.error
       next[device.uid] = result.state
     }
     states = next
-    lastError = firstFailure
-    if isRunning { reconcileObservations(wanted) }
+    failures = errors
+    lastError = errors.values.first
+    for key in Set(observations.keys).subtracting(wanted) {
+      observations.removeValue(forKey: key)?.cancel()
+    }
   }
 
   /// One device only: HAL callbacks and local write confirmation never rescan the input list.
@@ -74,7 +78,8 @@ public final class InputDeviceBackend {
     var wanted: Set<PropertyKey> = []
     let result = readState(for: device, wanted: &wanted)
     states[device.uid] = result.state
-    if let error = result.error { lastError = error }
+    failures[device.uid] = result.error
+    lastError = result.error ?? failures.values.first
   }
 
   /// One `hasProperty`/`isPropertySettable` pass per property, shared by full and single refresh.
@@ -84,8 +89,19 @@ public final class InputDeviceBackend {
     var state = InputDeviceState(
       volume: nil, isMuted: nil, canSetVolume: false, canSetMute: false, error: nil)
     var failure: (any Error)?
+    let volumeProperty = volumeSelector(for: device.id)
+    let hasMute = reader.hasProperty(
+      device.id, selector: kAudioDevicePropertyMute, scope: kAudioObjectPropertyScopeInput)
+    // Listen before sampling. Even an unreadable property may signal its own recovery.
+    if isRunning {
+      for case let selector? in [volumeProperty, hasMute ? kAudioDevicePropertyMute : nil] {
+        let key = PropertyKey(device: device.id, selector: selector)
+        wanted.insert(key)
+        do { try observeIfNeeded(key) } catch { failure = failure ?? error }
+      }
+    }
     do {
-      if let selector = volumeSelector(for: device.id) {
+      if let selector = volumeProperty {
         let volume = try reader.readScalar(
           device.id, selector: selector, scope: kAudioObjectPropertyScopeInput, initial: Float(0))
         guard volume.isFinite, (0...1).contains(volume) else {
@@ -98,28 +114,23 @@ public final class InputDeviceBackend {
           state.canSetVolume = try reader.isPropertySettable(
             device.id, selector: selector, scope: kAudioObjectPropertyScopeInput)
         }
-        wanted.insert(PropertyKey(device: device.id, selector: selector))
       }
     } catch {
-      state.error = error.localizedDescription
-      failure = error
+      failure = failure ?? error
     }
     do {
-      if reader.hasProperty(
-        device.id, selector: kAudioDevicePropertyMute, scope: kAudioObjectPropertyScopeInput)
-      {
+      if hasMute {
         let raw = try reader.readScalar(
           device.id, selector: kAudioDevicePropertyMute, scope: kAudioObjectPropertyScopeInput,
           initial: UInt32(0))
         state.isMuted = raw != 0
         state.canSetMute = try reader.isPropertySettable(
           device.id, selector: kAudioDevicePropertyMute, scope: kAudioObjectPropertyScopeInput)
-        wanted.insert(PropertyKey(device: device.id, selector: kAudioDevicePropertyMute))
       }
     } catch {
-      state.error = state.error ?? error.localizedDescription
       failure = failure ?? error
     }
+    state.error = failure?.localizedDescription
     return (state, failure)
   }
 
@@ -158,6 +169,7 @@ public final class InputDeviceBackend {
       try work()
     } catch {
       lastError = error
+      failures[uid] = error
       states[uid]?.error = error.localizedDescription
       throw error
     }
@@ -187,26 +199,14 @@ public final class InputDeviceBackend {
       id, selector: selector, scope: kAudioObjectPropertyScopeInput)
   }
 
-  private func reconcileObservations(_ wanted: Set<PropertyKey>) {
-    for key in Set(observations.keys).subtracting(wanted) {
-      observations.removeValue(forKey: key)?.cancel()
-    }
+  private func observeIfNeeded(_ key: PropertyKey) throws {
+    guard observations[key] == nil else { return }
     let epoch = generation
-    for key in wanted where observations[key] == nil {
-      do {
-        let observedKey = key
-        observations[key] = try observer.observe(
-          key.device, selector: key.selector, scope: kAudioObjectPropertyScopeInput
-        ) { [weak self] in
-          guard let self, self.isRunning, self.generation == epoch else { return }
-          self.handleObservationChange(observedKey)
-        }
-      } catch {
-        lastError = error
-        if let uid = devices.inputDevices.first(where: { $0.id == key.device })?.uid {
-          states[uid]?.error = error.localizedDescription
-        }
-      }
+    observations[key] = try observer.observe(
+      key.device, selector: key.selector, scope: kAudioObjectPropertyScopeInput
+    ) { [weak self] in
+      guard let self, self.isRunning, self.generation == epoch else { return }
+      self.handleObservationChange(key)
     }
   }
 

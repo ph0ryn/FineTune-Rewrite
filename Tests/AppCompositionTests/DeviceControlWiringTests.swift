@@ -290,6 +290,20 @@ struct DeviceControlWiringTests {
     await rig.stop()
   }
 
+  @Test("A rejected system-sound selection preserves the active follow-default preference")
+  func rejectedSystemSoundSelection() async {
+    let rig = DeviceWiringFixture()
+    defer { rig.cleanUp() }
+    rig.settings.setSystemSoundsFollowDefault(true)
+    rig.start()
+    rig.hal.failWrites = true
+    rig.model.backendActions.setSystemOutput("other")
+    #expect(rig.model.lastError != nil)
+    #expect(rig.settings.isSystemSoundsFollowingDefault)
+    #expect(rig.model.backend.systemOutputUID == "speaker")
+    await rig.stop()
+  }
+
   @Test("Device recovery re-probes DDC even when the output device list is unchanged")
   func ddcRecoversAfterDiscoveryFailureWithUnchangedDevices() async throws {
     let rig = DeviceWiringFixture()

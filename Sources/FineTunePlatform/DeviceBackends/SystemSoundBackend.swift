@@ -33,18 +33,17 @@ public final class SystemSoundBackend {
     running = true
     generation &+= 1
     refresh()
-    guard hasProperty else { return }
+  }
+
+  private func observeIfNeeded() throws {
+    guard running, observation == nil else { return }
     let epoch = generation
-    do {
-      observation = try observer.observe(
-        .system, selector: kAudioHardwarePropertyDefaultSystemOutputDevice,
-        scope: kAudioObjectPropertyScopeGlobal
-      ) { [weak self] in
-        guard let self, self.running, self.generation == epoch else { return }
-        self.refresh()
-      }
-    } catch {
-      lastError = error
+    observation = try observer.observe(
+      .system, selector: kAudioHardwarePropertyDefaultSystemOutputDevice,
+      scope: kAudioObjectPropertyScopeGlobal
+    ) { [weak self] in
+      guard let self, self.running, self.generation == epoch else { return }
+      self.refresh()
     }
   }
 
@@ -60,6 +59,8 @@ public final class SystemSoundBackend {
   public func refresh() {
     do {
       guard hasProperty else { throw DeviceBackendError.unsupported("System sound output") }
+      var observerFailure: (any Error)?
+      do { try observeIfNeeded() } catch { observerFailure = error }
       let id = try reader.readScalar(
         AudioObjectID.system, selector: kAudioHardwarePropertyDefaultSystemOutputDevice,
         scope: kAudioObjectPropertyScopeGlobal, initial: AudioDeviceID.unknown)
@@ -69,7 +70,7 @@ public final class SystemSoundBackend {
         scope: kAudioObjectPropertyScopeGlobal)
       let previous = outputUID
       outputUID = observed
-      lastError = nil
+      lastError = observerFailure
       if previous != observed { onOutputChanged?(observed) }
     } catch {
       canSetOutput = false
