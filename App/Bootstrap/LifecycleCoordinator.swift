@@ -9,10 +9,13 @@ final class LifecycleCoordinator {
   private let settings: SettingsManager
   private let ports: LifecyclePorts
   @ObservationIgnored private var startupTask: Task<Void, Never>?
+  @ObservationIgnored private var powerTransition: Task<Void, Never>?
+  private var sessionActive = true
   @ObservationIgnored private var generation: UInt64 = 0
 
   private(set) var phase: LifecyclePhase = .idle
   private(set) var lastError: String?
+  var acceptsInput: Bool { sessionActive && (phase == .running || phase == .starting) }
 
   init(settings: SettingsManager, ports: LifecyclePorts) {
     self.settings = settings
@@ -27,6 +30,7 @@ final class LifecycleCoordinator {
     guard phase == .idle || phase == .stopped || phase == .failed else { return }
     generation += 1
     let current = generation
+    sessionActive = true
     phase = .starting
     lastError = nil
     let work = Task { @MainActor in
@@ -63,6 +67,8 @@ final class LifecycleCoordinator {
     startupTask?.cancel()
     await startupTask?.value
     startupTask = nil
+    await powerTransition?.value
+    powerTransition = nil
     do {
       try await ports.shutdown()
       phase = .stopped
@@ -102,24 +108,42 @@ final class LifecycleCoordinator {
 
   func handle(_ event: LifecycleEvent) async {
     guard phase == .running || phase == .suspended else { return }
+    switch event {
+    case .sessionResigned:
+      sessionActive = false
+      ports.suspendInput()
+    case .sessionBecameActive:
+      sessionActive = true
+      if phase == .running { ports.resumeInput() }
+    case .systemWillSleep, .systemDidWake:
+      // Wake can arrive while native retirement is still pending. Preserve notification
+      // order across the await, while session changes can still stop input immediately.
+      let previous = powerTransition
+      let current = generation
+      let task = Task {
+        await previous?.value
+        guard generation == current else { return }
+        await setSuspended(event == .systemWillSleep)
+      }
+      powerTransition = task
+      await task.value
+    }
+  }
+
+  private func setSuspended(_ suspended: Bool) async {
     let current = generation
     do {
-      switch event {
-      case .sessionResigned:
-        ports.suspendInput()
-      case .sessionBecameActive:
-        if phase == .running { ports.resumeInput() }
-      case .systemWillSleep:
+      if suspended {
         guard phase == .running else { return }
+        phase = .suspended
         ports.suspendInput()
         try await ports.suspendAudio()
+      } else {
+        guard phase == .suspended else { return }
+        try await ports.resumeAudio()
         guard generation == current else { return }
-        phase = .suspended
-      case .systemDidWake:
-        if phase == .suspended { try await ports.resumeAudio() }
-        guard generation == current else { return }
-        ports.resumeInput()
         phase = .running
+        if sessionActive { ports.resumeInput() }
         lastError = nil
       }
     } catch {

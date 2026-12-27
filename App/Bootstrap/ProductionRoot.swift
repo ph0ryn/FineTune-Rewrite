@@ -478,7 +478,7 @@ final class ProductionRoot {
 
   func refreshAccessibility() {
     accessibility.refresh()
-    mediaKeys.reconcile()
+    if lifecycle.acceptsInput { mediaKeys.reconcile() }
     presentation.invalidate()
   }
 
@@ -493,7 +493,7 @@ final class ProductionRoot {
   private func settingsDidChange() {
     // The actual model forwards both required policy settings callbacks; Root owns no policy branch.
     deviceControl.settingsDidChange()
-    mediaKeys.reconcile()
+    if lifecycle.acceptsInput { mediaKeys.reconcile() }
     updateMenuBarIcon()
     presentation.invalidate()
   }
@@ -509,7 +509,7 @@ final class ProductionRoot {
         settings.customShortcuts[action.rawValue] = shortcut
         graph.bindings.updateSettings(settings)
         shortcuts.stop()
-        shortcuts.start()
+        if lifecycle.acceptsInput { shortcuts.start() }
         settingsDidChange()
       },
       requestAccessibility: { [unowned self] in
@@ -523,7 +523,7 @@ final class ProductionRoot {
         graph.bindings.resetAllSettings()
         shortcuts.stop()
         for action in ShortcutAction.allCases { keyboard.setShortcut(nil, for: action.stableID) }
-        shortcuts.start()
+        if lifecycle.acceptsInput { shortcuts.start() }
         settingsDidChange()
       }, device: deviceControl.backendActions)
   }

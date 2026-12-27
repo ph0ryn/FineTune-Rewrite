@@ -160,6 +160,62 @@ struct LifecycleCoordinatorTests {
     #expect(fixture.settings.appSettings.explicitUserCaptureEnabled)
   }
 
+  @Test("Wake arriving while audio shutdown is pending resumes after retirement")
+  func wakeDuringSuspension() async throws {
+    let fixture = try LifecycleFixture()
+    defer { fixture.cleanUp() }
+    let probe = LifecycleServiceProbe()
+    let base = probe.ports
+    let entered = AsyncStream<Void>.makeStream()
+    let release = AsyncStream<Void>.makeStream()
+    defer {
+      entered.continuation.finish()
+      release.continuation.finish()
+    }
+    let coordinator = LifecycleCoordinator(
+      settings: fixture.settings,
+      ports: LifecyclePorts(
+        start: base.start, shutdown: base.shutdown,
+        suspendAudio: {
+          entered.continuation.yield(())
+          _ = try await waitForTestStreamElement(
+            of: release.stream, finishing: release.continuation, waitedFor: "suspension release")
+          try await base.suspendAudio()
+        },
+        resumeAudio: base.resumeAudio, suspendInput: base.suspendInput,
+        resumeInput: base.resumeInput))
+    await coordinator.start()
+    let sleeping = Task { await coordinator.handle(.systemWillSleep) }
+    _ = try await waitForTestStreamElement(
+      of: entered.stream, finishing: entered.continuation, waitedFor: "suspension entry")
+    var deliveredWhileSleeping = false
+    coordinator.callbackWhileRunning { deliveredWhileSleeping = true }()
+    #expect(!deliveredWhileSleeping)
+    let unlock = Task { _ = release.continuation.yield(()) }
+    await coordinator.handle(.systemDidWake)
+    await unlock.value
+    await sleeping.value
+    #expect(coordinator.phase == .running)
+    #expect(probe.audioActive && probe.inputActive)
+    await coordinator.stop()
+  }
+
+  @Test("Wake does not restart input for an inactive user session")
+  func inactiveSessionSurvivesWake() async throws {
+    let fixture = try LifecycleFixture()
+    defer { fixture.cleanUp() }
+    let probe = LifecycleServiceProbe()
+    let coordinator = LifecycleCoordinator(settings: fixture.settings, ports: probe.ports)
+    await coordinator.start()
+    await coordinator.handle(.sessionResigned)
+    await coordinator.handle(.systemWillSleep)
+    await coordinator.handle(.systemDidWake)
+    #expect(probe.audioActive && !probe.inputActive)
+    await coordinator.handle(.sessionBecameActive)
+    #expect(probe.inputActive)
+    await coordinator.stop()
+  }
+
   @Test("Retained callbacks cannot mutate persisted wishes after stop or restart")
   func staleCallbackCannotSubmitCommands() async throws {
     let fixture = try LifecycleFixture()
