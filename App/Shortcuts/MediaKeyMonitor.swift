@@ -37,7 +37,7 @@ final class MediaKeyMonitor {
   private let writeMute: (AudioDeviceID, Bool) -> Bool
   private let now: () -> UInt64
   private var planner = VolumeKeyPlanner()
-  private var installed = false
+  private var installation: UUID?
   private var watchdogTask: Task<Void, Never>?
 
   private(set) var watchdogOpen = false
@@ -69,13 +69,20 @@ final class MediaKeyMonitor {
   }
 
   func start() {
-    guard !installed, settingsManager.appSettings.mediaKeyControlEnabled, accessibility.isTrusted
+    guard installation == nil, settingsManager.appSettings.mediaKeyControlEnabled,
+      accessibility.isTrusted
     else { return }
-    installed = tapInstaller.install(
+    let token = UUID()
+    let installed = tapInstaller.install(
       onData: { [weak self] data, shift, option in
-        self?.process(data1: data, shiftHeld: shift, optionHeld: option) ?? false
+        guard let self, self.installation == token else { return false }
+        return self.process(data1: data, shiftHeld: shift, optionHeld: option)
       },
-      onDisabled: { [weak self] in self?.handleTapDisabled() })
+      onDisabled: { [weak self] in
+        guard let self, self.installation == token else { return }
+        self.handleTapDisabled()
+      })
+    installation = installed ? token : nil
     mediaKeyStatus.isOffline = !installed
   }
 
@@ -88,11 +95,11 @@ final class MediaKeyMonitor {
   }
 
   func stop() {
+    installation = nil
     watchdogTask?.cancel()
     watchdogTask = nil
     watchdogOpen = false
     if tapInstaller.stop() { onRunLoopSourceRemoved?() }
-    installed = false
   }
 
   func handleTapDisabled() {
@@ -118,7 +125,7 @@ final class MediaKeyMonitor {
   }
 
   private func process(data1: Int, shiftHeld: Bool, optionHeld: Bool) -> Bool {
-    guard installed, settingsManager.appSettings.mediaKeyControlEnabled,
+    guard settingsManager.appSettings.mediaKeyControlEnabled,
       let event = decoder.decode(data1: data1),
       let device = readDevice(), device.id != kAudioObjectUnknown, device.supports(event)
     else { return false }

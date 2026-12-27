@@ -666,6 +666,14 @@ struct UpstreamMediaKeyMonitorHandlerCompatibilityTests {
     #expect(!afterStop)
     #expect(hud.showCallCount == 1)
 
+    monitor.start()
+    #expect(!onData(0, true, false))
+    #expect(hud.showCallCount == 1)
+    let current = try #require(tap.onDataHandler)
+    #expect(current(0, true, false))
+    #expect(hud.showCallCount == 2)
+    monitor.stop()
+
     // Failed install marks status offline
     let failStatus = MediaKeyStatus()
     let failMonitor = MediaKeyMonitor(
@@ -788,6 +796,11 @@ struct UpstreamMediaKeyLifecycleCompatibilityTests {
     monitor.reconcile()
     #expect(!status.isOffline && tap.installed)
     #expect(tap.events.filter { $0 == "install" }.count == 2)
+    disabled()
+    #expect(!monitor.watchdogOpen)
+    let current = try #require(tap.onDisabledHandler)
+    current()
+    #expect(monitor.watchdogOpen && tap.installed)
     monitor.stop()
   }
 

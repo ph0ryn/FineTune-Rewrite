@@ -121,6 +121,9 @@ struct RootWiringTests {
     }
     #expect(mediaKeysActive)
     #expect(keyboard.registrations == ShortcutAction.allCases.count * 2)
+    heldDown()
+    #expect(graph.controller.gain(for: "unit.player") == suspendedGain)
+    #expect(hud.volumeCalls == suspendedHUDCount)
     let beforeFreshKey = graph.controller.gain(for: "unit.player")
     let freshDown = try #require(keyboard.keyDown[identifier])
     freshDown()

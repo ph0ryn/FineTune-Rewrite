@@ -14,7 +14,7 @@ final class ShortcutsRegistry {
   private let hud: any PerAppHUDPresenting
   private let keyboard: any ShortcutRegistering
   private var planner = VolumeKeyPlanner()
-  private var started = false
+  private var registration: UUID?
   private var repeats: [ShortcutAction: Task<Void, Never>] = [:]
 
   init(
@@ -38,8 +38,9 @@ final class ShortcutsRegistry {
   }
 
   func start() {
-    guard !started else { return }
-    started = true
+    guard registration == nil else { return }
+    let token = UUID()
+    registration = token
     for action in ShortcutAction.allCases {
       if let saved = settings.appSettings.customShortcuts[action.rawValue] {
         keyboard.setShortcut(saved, for: action.stableID)
@@ -47,17 +48,20 @@ final class ShortcutsRegistry {
       keyboard.register(
         identifier: action.stableID,
         onKeyDown: { [weak self] in
-          guard let self, self.started else { return }
+          guard let self, self.registration == token else { return }
           self.dispatch(action)
-          self.beginRepeating(action)
+          if self.registration == token { self.beginRepeating(action) }
         },
-        onKeyUp: { [weak self] in self?.endRepeating(action) })
+        onKeyUp: { [weak self] in
+          guard let self, self.registration == token else { return }
+          self.endRepeating(action)
+        })
     }
   }
 
   func stop() {
-    guard started else { return }
-    started = false
+    guard registration != nil else { return }
+    registration = nil
     for action in ShortcutAction.allCases {
       endRepeating(action)
       keyboard.unregister(identifier: action.stableID)
@@ -122,7 +126,7 @@ final class ShortcutsRegistry {
     repeats[action] = Task { @MainActor [weak self] in
       do { try await Task.sleep(for: .milliseconds(450)) } catch { return }
       while !Task.isCancelled {
-        guard let self, self.started else { return }
+        guard let self, self.registration != nil else { return }
         self.dispatch(action)
         do { try await Task.sleep(for: .milliseconds(60)) } catch { return }
       }
@@ -136,7 +140,7 @@ final class ShortcutsRegistry {
 
   isolated deinit {
     for task in repeats.values { task.cancel() }
-    if started {
+    if registration != nil {
       for action in ShortcutAction.allCases { keyboard.unregister(identifier: action.stableID) }
     }
   }
