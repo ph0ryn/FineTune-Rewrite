@@ -304,6 +304,32 @@ struct DeviceControlWiringTests {
     await rig.stop()
   }
 
+  @Test("A stale system destination cannot mute alerts or trigger a follow-default write")
+  func unreadableAlertDestination() async {
+    let rig = DeviceWiringFixture()
+    defer { rig.cleanUp() }
+    rig.settings.setSystemSoundsFollowDefault(true)
+    rig.settings.setDeviceVolumeTierOverride(for: "speaker", to: .software)
+    rig.start()
+    await rig.model.awaitAlertSilencing()
+    let key = WiringHAL.Key(
+      object: .system, selector: kAudioHardwarePropertyDefaultSystemOutputDevice,
+      scope: kAudioObjectPropertyScopeGlobal)
+    rig.hal.failedReads.insert(key)
+    rig.hal.writes.removeAll()
+    rig.model.devicesDidChange()
+    rig.controller.perform(.setDeviceMuted(scope: .output, uid: "speaker", muted: true))
+    await rig.model.awaitAlertSilencing()
+    #expect(
+      !rig.model.backend.alertVolumeSilenced && rig.settings.alertVolumeBeforeMuteSilencing == nil)
+    #expect(!rig.hal.writes.contains(key))
+    rig.hal.failedReads.remove(key)
+    rig.model.devicesDidChange()
+    await rig.model.awaitAlertSilencing()
+    #expect(rig.model.backend.alertVolumeSilenced)
+    await rig.stop()
+  }
+
   @Test("Device recovery re-probes DDC even when the output device list is unchanged")
   func ddcRecoversAfterDiscoveryFailureWithUnchangedDevices() async throws {
     let rig = DeviceWiringFixture()

@@ -153,6 +153,29 @@ struct DeviceBackendTests {
     backend.stop()
   }
 
+  @Test("Unreadable system output invalidates the old target and notifies same-UID recovery")
+  func systemSoundObservationRecovery() throws {
+    let provider = BackendDeviceProvider()
+    provider.outputDevices = [backendDevice("alerts", id: 202)]
+    let hal = BackendHAL()
+    let selector = kAudioHardwarePropertyDefaultSystemOutputDevice
+    hal.set(.system, selector, .global, AudioDeviceID(202))
+    let backend = SystemSoundBackend(
+      deviceProvider: provider, reader: hal, writer: hal, observer: hal)
+    var observations: [String?] = []
+    backend.onOutputChanged = { observations.append($0) }
+    backend.start()
+    defer { backend.stop() }
+    let changed = try #require(hal.callbacks.first)
+    hal.set(.system, selector, .global, "read error")
+    changed()
+    #expect(backend.outputUID == nil && backend.lastError != nil && !backend.canSetOutput)
+    hal.set(.system, selector, .global, AudioDeviceID(202))
+    changed()
+    #expect(backend.outputUID == "alerts" && backend.lastError == nil)
+    #expect(observations == ["alerts", nil, "alerts"])
+  }
+
   @Test("Unsupported or failed system-output writes remain observable and do not fake a selection")
   func systemSoundFailure() throws {
     let provider = BackendDeviceProvider()

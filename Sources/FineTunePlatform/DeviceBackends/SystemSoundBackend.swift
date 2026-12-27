@@ -65,6 +65,9 @@ public final class SystemSoundBackend {
         AudioObjectID.system, selector: kAudioHardwarePropertyDefaultSystemOutputDevice,
         scope: kAudioObjectPropertyScopeGlobal, initial: AudioDeviceID.unknown)
       let observed = devices.outputDevices.first { $0.id == id }?.uid
+      guard !id.isValid || observed != nil else {
+        throw DeviceBackendError.unavailableDevice("Current system sound output")
+      }
       canSetOutput = try reader.isPropertySettable(
         .system, selector: kAudioHardwarePropertyDefaultSystemOutputDevice,
         scope: kAudioObjectPropertyScopeGlobal)
@@ -75,6 +78,10 @@ public final class SystemSoundBackend {
     } catch {
       canSetOutput = false
       lastError = error
+      if outputUID != nil {
+        outputUID = nil
+        onOutputChanged?(nil)
+      }
     }
   }
 

@@ -356,6 +356,7 @@ final class DeviceControlModel {
   }
   private func followDefaultIfNeeded() throws {
     guard settings.isSystemSoundsFollowingDefault, output.hasCurrentDefaultOutput,
+      systemSounds.outputUID != nil || systemSounds.lastError == nil,
       let uid = output.defaultDeviceUID,
       systemSounds.outputUID != uid
     else { return }
