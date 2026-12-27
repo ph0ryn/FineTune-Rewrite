@@ -443,6 +443,23 @@ struct AutoEQAutomationTests {
     #expect(fixture.automation.presentation(for: "origin").catalogState == .ready)
   }
 
+  @Test("A broken import reports a diagnostic without disabling a healthy device correction")
+  func partialStartupRestoration() async throws {
+    let fixture = try await fixture()
+    defer { fixture.cleanUp() }
+    try fixture.files.writeImportedProfile(text: "No filters", name: "Bad", id: "bad")
+    try fixture.files.writeFetchedText(text, id: "A")
+    fixture.preferences.selections["origin"] = AutoEQSelection(profileID: "A", isEnabled: true)
+
+    let task = fixture.automation.start()
+    let view = fixture.automation.presentation(for: "origin")
+    #expect(task == nil)
+    #expect(fixture.automation.lastError != nil)
+    #expect(!view.isMissing && view.selectionError == nil)
+    #expect(fixture.commands.commands == [.profileAvailabilityChanged(profileID: "A")])
+    #expect(await fixture.http.requestedURLs.isEmpty)
+  }
+
   @Test("Startup without an unresolved selection releases the catalog instead of loading it")
   func startWithoutUnresolvedSelectionKeepsCatalogReleased() async throws {
     let fixture = try await fixture()

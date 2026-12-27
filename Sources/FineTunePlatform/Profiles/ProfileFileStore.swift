@@ -29,7 +29,8 @@ public protocol ProfileFileStoring: AnyObject, Sendable {
   func writeCatalog(_ entries: [AutoEQCatalogEntry]) throws
   func readFetchedText(id: String) throws -> String?
   func writeFetchedText(_ text: String, id: String) throws
-  func readImportedProfiles() throws -> [ImportedProfileText]
+  func importedProfileIDs() throws -> [String]
+  func readImportedProfile(id: String) throws -> ImportedProfileText
   func readImportText(from url: URL) throws -> String
   func writeImportedProfile(text: String, name: String, id: String) throws
   func removeImportedProfile(id: String) throws
@@ -85,24 +86,25 @@ public final class ProfileFileStore: ProfileFileStoring {
     try text.write(to: url, atomically: true, encoding: .utf8)
   }
 
-  public func readImportedProfiles() throws -> [ImportedProfileText] {
+  public func importedProfileIDs() throws -> [String] {
     guard
       let contents = try allowingMissingFile({
         try FileManager.default.contentsOfDirectory(
           at: importsDirectory, includingPropertiesForKeys: nil)
       })
     else { return [] }
-    let files = contents.filter { $0.pathExtension == "txt" }
-      .sorted { $0.lastPathComponent < $1.lastPathComponent }
-    return try files.map { file in
-      let id = file.deletingPathExtension().lastPathComponent
-      let nameURL = try profileURL(directory: importsDirectory, id: id, extension: "name")
-      let text = try String(contentsOf: file, encoding: .utf8)
-      let name =
-        try allowingMissingFile { try String(contentsOf: nameURL, encoding: .utf8) }?
-        .trimmingCharacters(in: .whitespacesAndNewlines) ?? id
-      return ImportedProfileText(id: id, name: name, text: text)
-    }
+    return contents.filter { $0.pathExtension == "txt" }
+      .map { $0.deletingPathExtension().lastPathComponent }.sorted()
+  }
+
+  public func readImportedProfile(id: String) throws -> ImportedProfileText {
+    let textURL = try profileURL(directory: importsDirectory, id: id, extension: "txt")
+    let nameURL = try profileURL(directory: importsDirectory, id: id, extension: "name")
+    let text = try String(contentsOf: textURL, encoding: .utf8)
+    let name =
+      try allowingMissingFile { try String(contentsOf: nameURL, encoding: .utf8) }?
+      .trimmingCharacters(in: .whitespacesAndNewlines) ?? id
+    return ImportedProfileText(id: id, name: name, text: text)
   }
 
   public func readImportText(from url: URL) throws -> String {

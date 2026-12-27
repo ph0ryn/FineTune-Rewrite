@@ -100,27 +100,48 @@ public final class AutoEQProfileRepository {
     return cache.profile(for: id)
   }
 
+  /// Restore independent files before reporting the first failure. A corrupt import must not
+  /// prevent another device's correction from being ready for the first audio callback.
   @discardableResult
   public func loadLocalProfiles(selectedProfileIDs: Set<String> = []) throws -> [String] {
-    let records = try files.readImportedProfiles()
-    let parsed = try records.map { record in
-      try ProfileFileStore.validateIdentifier(record.id)
-      return try ParametricEQTextParser.parse(
-        text: record.text, name: record.name, source: .imported, id: record.id)
+    var loadedIDs: [String] = []
+    var firstFailure: (any Error)?
+    func restore(_ load: () throws -> ParsedAutoEQProfile?) {
+      do {
+        guard let result = try load() else { return }
+        publish(result)
+        loadedIDs.append(result.profile.id)
+      } catch {
+        if firstFailure == nil { firstFailure = error }
+      }
     }
-    let ids = Set(parsed.map { $0.profile.id })
-    for old in importedEntries where !ids.contains(old.id) {
-      cache.remove(id: old.id)
-      cacheRevision += 1
-      parseDiagnostics[old.id] = nil
+
+    do {
+      let ids = try files.importedProfileIDs()
+      let present = Set(ids)
+      for old in importedEntries where !present.contains(old.id) {
+        cache.remove(id: old.id)
+        cacheRevision += 1
+        parseDiagnostics[old.id] = nil
+      }
+      for id in ids {
+        restore {
+          try ProfileFileStore.validateIdentifier(id)
+          let record = try files.readImportedProfile(id: id)
+          return try ParametricEQTextParser.parse(
+            text: record.text, name: record.name, source: .imported, id: id)
+        }
+      }
+      importedEntries = ids.compactMap { id in
+        guard let profile = cache.profile(for: id), profile.source == .imported else { return nil }
+        return importedEntry(profile)
+      }
+      invalidateSearchIndex()
+    } catch {
+      // A directory failure says nothing about whether previously loaded imports still exist.
+      firstFailure = error
     }
-    importedEntries = []
-    for result in parsed {
-      publish(result)
-      importedEntries.append(importedEntry(result.profile))
-    }
-    invalidateSearchIndex()
-    var loadedIDs = parsed.map { $0.profile.id }
+
     if !selectedProfileIDs.isEmpty {
       do {
         _ = try loadCachedCatalog()
@@ -128,17 +149,17 @@ public final class AutoEQProfileRepository {
         status = .failed(error)
         throw error
       }
-      // Per-profile read/parse failure does not invalidate otherwise usable catalog metadata.
-      for id in selectedProfileIDs.sorted() {
-        try ProfileFileStore.validateIdentifier(id)
-        if cache.profile(for: id) != nil { continue }
-        guard let entry = catalogByID[id].map({ catalog[$0] }),
-          let text = try files.readFetchedText(id: id)
-        else { continue }
-        publish(try parseFetched(text, entry: entry))
-        loadedIDs.append(id)
+      for id in selectedProfileIDs.sorted() where cache.profile(for: id) == nil {
+        restore {
+          try ProfileFileStore.validateIdentifier(id)
+          guard let entry = catalogByID[id].map({ catalog[$0] }),
+            let text = try files.readFetchedText(id: id)
+          else { return nil }
+          return try parseFetched(text, entry: entry)
+        }
       }
     }
+    if let firstFailure { throw firstFailure }
     return loadedIDs
   }
 

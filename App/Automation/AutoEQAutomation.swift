@@ -56,13 +56,15 @@ final class AutoEQAutomation {
     startupError = nil
     let ids = Set(
       connectedDeviceUIDs().compactMap { preferences.getAutoEQSelection(for: $0)?.profileID })
+    let loadedIDs: [String]
     do {
-      let loadedIDs = try repository.loadLocalProfiles(selectedProfileIDs: ids)
-      for id in loadedIDs { commands.perform(.profileAvailabilityChanged(profileID: id)) }
+      loadedIDs = try repository.loadLocalProfiles(selectedProfileIDs: ids)
     } catch {
       lastError = error
       startupError = "Saved profile data could not be loaded. \(Self.message(for: error))"
+      loadedIDs = ids.filter { repository.profile(for: $0) != nil }.sorted()
     }
+    for id in loadedIDs { commands.perform(.profileAvailabilityChanged(profileID: id)) }
     // Restoring the selected local profiles above may have read the cached catalog; it stays
     // resident only when a wish is still unresolved.
     guard hasUnresolvedSelection() else {
@@ -266,7 +268,8 @@ final class AutoEQAutomation {
       catalogState: catalogState, selection: selection, profileName: name,
       isMissing: selection != nil && profile == nil,
       isResolving: !isStopped && selection.map { pendingProfiles[uid] == $0.profileID } == true,
-      selectionError: failure ?? startupError, favoriteIDs: preferences.favoriteAutoEQProfileIDs,
+      selectionError: failure ?? (profile == nil ? startupError : nil),
+      favoriteIDs: preferences.favoriteAutoEQProfileIDs,
       preampEnabled: preferences.autoEQPreampEnabled, profileDetail: detail)
   }
 

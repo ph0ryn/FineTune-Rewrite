@@ -79,7 +79,7 @@ struct ProfileFileStoreTests {
     let directory = uniqueDirectory()
     let store = try ProfileFileStore(directory: directory)
     #expect(try store.readCatalog() == nil)
-    #expect(try store.readImportedProfiles().isEmpty)
+    #expect(try store.importedProfileIDs().isEmpty)
     #expect(!FileManager.default.fileExists(atPath: directory.path))
   }
 
@@ -90,7 +90,10 @@ struct ProfileFileStoreTests {
     let store = try ProfileFileStore(directory: directory)
     let text = "Preamp: -2 dB\nFilter 1: ON PK Fc 500 Hz Gain 3 dB Q 0.7"
     try store.writeImportedProfile(text: text, name: "Unit Display Name", id: "fixed-import")
-    let reloaded = try ProfileFileStore(directory: directory).readImportedProfiles()
+    let reopened = try ProfileFileStore(directory: directory)
+    let reloaded = try reopened.importedProfileIDs().map {
+      try reopened.readImportedProfile(id: $0)
+    }
     #expect(reloaded.count == 1)
     #expect(reloaded.first?.id == "fixed-import")
     #expect(reloaded.first?.name == "Unit Display Name")
@@ -120,7 +123,7 @@ struct ProfileFileStoreTests {
     try Data("A regular file blocks the configured storage directory".utf8).write(to: directory)
     let store = try ProfileFileStore(directory: directory)
     #expect(throws: (any Error).self) { try store.readCatalog() }
-    #expect(throws: (any Error).self) { try store.readImportedProfiles() }
+    #expect(throws: (any Error).self) { try store.importedProfileIDs() }
     #expect(throws: (any Error).self) { try store.readFetchedText(id: "unit") }
     #expect(throws: (any Error).self) { try store.removeImportedProfile(id: "unit") }
   }
@@ -183,13 +186,17 @@ private final class ThreadRecordingProfileFiles: ProfileFileStoring, @unchecked 
   }
   func readFetchedText(id: String) throws -> String? { nil }
   func writeFetchedText(_ text: String, id: String) throws {}
-  func readImportedProfiles() throws -> [ImportedProfileText] {
+  func importedProfileIDs() throws -> [String] {
     if Thread.isMainThread {
       lock.lock()
       importMainThreadAccesses += 1
       lock.unlock()
     }
-    return imported
+    return imported.map { $0.id }
+  }
+  func readImportedProfile(id: String) throws -> ImportedProfileText {
+    guard let record = imported.first(where: { $0.id == id }) else { throw ProfileTestFailure.io }
+    return record
   }
   func readImportText(from url: URL) throws -> String { "" }
   func writeImportedProfile(text: String, name: String, id: String) throws {}
@@ -279,11 +286,15 @@ private final class ProfileFilesStub: ProfileFileStoring, @unchecked Sendable {
       storage.fetched[id] = text
     }
   }
-  func readImportedProfiles() throws -> [ImportedProfileText] {
+  func importedProfileIDs() throws -> [String] {
     withLock { storage in
       storage.reads += 1
-      return storage.imported
+      return storage.imported.map { $0.id }
     }
+  }
+  func readImportedProfile(id: String) throws -> ImportedProfileText {
+    guard let record = imported.first(where: { $0.id == id }) else { throw ProfileTestFailure.io }
+    return record
   }
   func readImportText(from url: URL) throws -> String {
     withLock { storage in
@@ -609,6 +620,50 @@ struct ProfileRepositoryTests {
     #expect(loadedIDs.contains(entry.id))
     #expect(cache.profile(for: entry.id)?.name == entry.name)
     #expect(cache.profile(for: entry.id)?.measuredBy == entry.measuredBy)
+    #expect(await http.requestedURLs.isEmpty)
+  }
+
+  @Test(
+    "One bad import cannot hide another import or an offline device profile",
+    arguments: [Data([0xff]), Data("no filters".utf8)])
+  func independentImportRestoration(bad: Data) async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let files = try ProfileFileStore(directory: directory)
+    try files.writeCatalog([entry])
+    try files.writeFetchedText(text, id: entry.id)
+    try files.writeImportedProfile(text: text, name: "Healthy", id: "good")
+    let badFile = directory.appendingPathComponent("AutoEQ/bad.txt")
+    try bad.write(to: badFile)
+    let http = ProfileHTTPStub()
+    let repo = AutoEQProfileRepository(cache: AutoEQProfileCache(), files: files, transport: http)
+
+    #expect(throws: (any Error).self) {
+      try repo.loadLocalProfiles(selectedProfileIDs: [entry.id, "good"])
+    }
+    #expect(repo.profile(for: "bad") == nil)
+    #expect(try Data(contentsOf: badFile) == bad)
+    #expect(repo.profile(for: "good")?.source == .imported)
+    #expect(repo.catalogEntry(for: "good")?.name == "Healthy")
+    #expect(repo.profile(for: entry.id)?.source == .fetched)
+    #expect(repo.catalogState == .ready && repo.catalogError == nil)
+    #expect(await http.requestedURLs.isEmpty)
+  }
+
+  @Test("A corrupt downloaded profile cannot stop the next selected profile from loading")
+  func independentFetchedRestoration() async throws {
+    let bad = AutoEQCatalogEntry(
+      id: "bad", name: "Bad", measuredBy: "unit", relativePath: "unit/Bad")
+    let files = files(entries: [bad, entry])
+    files.fetched = [bad.id: "No filters", entry.id: text]
+    let http = ProfileHTTPStub()
+    let repo = repository(files: files, http: http)
+    #expect(throws: ProfileRepositoryError.noValidFilters) {
+      try repo.loadLocalProfiles(selectedProfileIDs: [bad.id, entry.id])
+    }
+    #expect(repo.catalogState == .ready && repo.catalogError == nil)
+    #expect(repo.profile(for: bad.id) == nil)
+    #expect(repo.profile(for: entry.id)?.name == entry.name)
     #expect(await http.requestedURLs.isEmpty)
   }
 
