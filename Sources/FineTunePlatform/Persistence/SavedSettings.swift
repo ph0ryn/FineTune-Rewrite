@@ -66,7 +66,7 @@ public struct SavedSettings: Codable, Equatable, Sendable {
     }
     version = try read(.version, default: 9)
     appSettings = try read(.appSettings, default: AppSettings())
-    if !appSettings.defaultNewAppVolume.isFinite || appSettings.defaultNewAppVolume < 0 {
+    if !(0...1).contains(appSettings.defaultNewAppVolume) {
       appSettings.defaultNewAppVolume = 1
     }
     appVolumes = Self.decodedGains(try read(.appVolumes, default: [:]))

@@ -122,10 +122,10 @@ struct UpstreamSettingsJSONTests {
     }
   }
 
-  @Test("Invalid defaultNewAppVolume is reset to 1.0 on decode")
-  func invalidDefaultVolumeReset() throws {
+  @Test("Invalid defaultNewAppVolume is reset to 1.0 on decode", arguments: [-5.0, 1.25, 100])
+  func invalidDefaultVolumeReset(value: Double) throws {
     let json = """
-      {"appSettings": {"launchAtLogin": false, "menuBarIconStyle": "Default", "defaultNewAppVolume": -5.0, "lockInputDevice": true, "showDeviceDisconnectAlerts": true}}
+      {"appSettings": {"launchAtLogin": false, "menuBarIconStyle": "Default", "defaultNewAppVolume": \(value), "lockInputDevice": true, "showDeviceDisconnectAlerts": true}}
       """
     let decoded = try JSONDecoder().decode(SettingsManager.Settings.self, from: Data(json.utf8))
     #expect(decoded.appSettings.defaultNewAppVolume == 1.0)

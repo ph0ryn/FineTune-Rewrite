@@ -63,6 +63,21 @@ struct AudioCommandTests {
     #expect(store.getSelectedDeviceUIDs(for: inactive) == ["A", "B"])
   }
 
+  @Test("Invalid default gain cannot change new apps or start capture")
+  func invalidDefaultGain() {
+    for value in [Float(-1), 1.1, .nan, .infinity] {
+      let store = InMemoryControlSettingsStore()
+      let controller = makeController(store: store)
+      var change = store.appSettings
+      change.defaultNewAppVolume = value
+      change.explicitUserCaptureEnabled = true
+      controller.perform(.updateAppSettings(change))
+      #expect(controller.commandFailure != nil)
+      #expect(store.appSettings.defaultNewAppVolume == 1)
+      #expect(!store.appSettings.explicitUserCaptureEnabled)
+    }
+  }
+
   @Test("Consecutive settings updates preserve earlier fields and capture wish")
   func consecutiveSettingsSnapshots() {
     let store = InMemoryControlSettingsStore()

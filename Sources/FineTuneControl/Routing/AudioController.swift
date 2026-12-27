@@ -291,6 +291,9 @@ public final class AudioController: AudioCommandHandling {
         for application in applications { restore(application) }
         revision &+= 1
       case .updateAppSettings(let settings):
+        guard (0...1).contains(settings.defaultNewAppVolume) else {
+          throw invalidCommand("Default app gain must be finite and within 0...1.")
+        }
         let oldWish = settingsStore.appSettings.explicitUserCaptureEnabled
         settingsStore.updateAppSettings(settings)
         if oldWish != settings.explicitUserCaptureEnabled {
