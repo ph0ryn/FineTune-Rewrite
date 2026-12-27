@@ -79,7 +79,7 @@ Do not conflate UI percentages, PCM gain multipliers, dB adjustments, and hardwa
 
 ## Product Composition
 
-[ProductionRoot](<../App/Bootstrap/productionRoot.swift>) owns a single `SettingsManager`, device/process producer, device control model, input/output policy, and Native runtime, passing the same dependencies into [ApplicationGraph](<../App/Bootstrap/applicationGraph.swift>). The Engine and Controller share these observations, as well as the AutoEQ repository and cache.
+[ProductionRoot](<../App/Bootstrap/ProductionRoot.swift>) owns a single `SettingsManager`, device/process producer, device control model, input/output policy, and Native runtime, passing the same dependencies into [ApplicationGraph](<../App/Bootstrap/ApplicationGraph.swift>). The Engine and Controller share these observations, as well as the AutoEQ repository and cache.
 Mixer and Settings reads/actions, keyboard input, and URL handling all connect to this same Control and store. Settings read closures reference the same presentation model rather than creating a second copy in Root.
 Presentation snapshots are pure projections; Root must not hold a second route planner, settings collection, or download registry.
 
@@ -92,8 +92,8 @@ Externally observable contracts are maintained in the [specification](spec.md).
 
 ### Lifecycle and Construction Side Effects
 
-[LifecycleCoordinator](<../App/Bootstrap/lifecycleCoordinator.swift>) owns start/stop, sleep/wake, session state, and shutdown input stop/flush.
-On termination notification from [ApplicationHost](<../App/Bootstrap/applicationHost.swift>), input monitoring stops and settings flush synchronously, and Root dismisses the HUD.
+[LifecycleCoordinator](<../App/Bootstrap/LifecycleCoordinator.swift>) owns start/stop, sleep/wake, session state, and shutdown input stop/flush.
+On termination notification from [ApplicationHost](<../App/Bootstrap/ApplicationHost.swift>), input monitoring stops and settings flush synchronously, and Root dismisses the HUD.
 External termination contracts live in the [specification](spec.md). Treat OS process-exit reclamation separately from the Native reclamation results returned by normal stop.
 One-shot observations re-register under the same generation while suspended, but run normal effects only while running.
 On wake, ingest current default-read health and Engine observations first, rebase policy, and resume capture last.
