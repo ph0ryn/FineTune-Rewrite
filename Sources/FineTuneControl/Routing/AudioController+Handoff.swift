@@ -203,9 +203,7 @@ extension AudioController {
   }
 
   func defaultRoutingUID() -> String? {
-    let decision = readDefaultRoutingDecision()
-    if observedRoutingDecision != decision { observedRoutingDecision = decision }
-    return switch decision {
+    switch readDefaultRoutingDecision() {
     case .followObserved: defaultOutputUID
     case .routeToApprovedUID(let uid): uid
     }
@@ -218,7 +216,10 @@ extension AudioController {
   func defaultPlanIsCurrent(_ identifier: String) -> Bool {
     guard settingsStore.isFollowingDefault(for: identifier) else { return true }
     guard let plan = plans[identifier] else { return false }
-    return plan.outputs.map(\.uid) == (defaultRoutingUID().map { [$0] } ?? [])
+    if plan.outputs.map(\.uid) == (defaultRoutingUID().map { [$0] } ?? []) { return true }
+    // The policy changed between notifications. Even an identical next snapshot must replan.
+    observedRoutingDecision = nil
+    return false
   }
 
   func usableActiveRoutes(_ identifier: String, plan: AudioRoutePlan) -> [String: AudioRouteKey] {

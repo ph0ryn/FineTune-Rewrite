@@ -154,6 +154,7 @@ public final class AudioController: AudioCommandHandling {
     {
       return
     }
+    observedRoutingDecision = readDefaultRoutingDecision()
     let previousByID = applicationsByID
     applications = values
     applicationsByID = Dictionary(uniqueKeysWithValues: values.map { ($0.identifier, $0) })
@@ -201,6 +202,7 @@ public final class AudioController: AudioCommandHandling {
     {
       return
     }
+    observedRoutingDecision = readDefaultRoutingDecision()
     outputs = values
     outputsByUID = Dictionary(uniqueKeysWithValues: values.map { ($0.uid, $0) })
     defaultOutputUID = defaultUID

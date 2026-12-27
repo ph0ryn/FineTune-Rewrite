@@ -321,6 +321,37 @@ struct RootWiringTests {
     await graph.controller.shutdown()
   }
 
+  @Test("Priority changes reach following apps before the physical default is acknowledged")
+  func policyOnlyChangeReplansFollowingApps() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "FineTunePolicyChange-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let settings = SettingsManager(directory: directory, launchAtLoginService: RootWiringLogin())
+    let policy = OutputDevicePolicyController(settings: settings, setDefaultOutput: { _ in })
+    defer { policy.suspend() }
+    policy.observe(availableUIDs: ["A", "B"], defaultUID: "A", bluetoothUIDs: [])
+    let graph = ApplicationGraph(
+      settings: settings,
+      profiles: try AutoEQProfileRepository(directory: directory, cache: AutoEQProfileCache()),
+      devices: RootWiringDevices(extraUID: "B"), processes: RootWiringProcesses(),
+      volumes: RootWiringVolumes(), runtime: RoutingProbeRuntime(), readOutputFailure: { nil },
+      readDefaultRoutingDecision: { policy.routingDecision() },
+      deviceCommand: { _ in Issue.record("Passive observations should not send commands") })
+    graph.engine.ingestObservations()
+    graph.controller.perform(.requestCaptureStart)
+    await graph.controller.waitForCurrentWork()
+    #expect(graph.controller.activeDeviceUIDs(for: "unit.player") == ["A"])
+
+    settings.setDevicePriorityOrder(["B", "A"])
+    policy.settingsDidChange()
+    #expect(policy.pendingDefaultUID == "B")
+    graph.engine.refreshDeviceLevels()
+    await graph.controller.waitForCurrentWork()
+    #expect(graph.controller.defaultOutputUID == "A")
+    #expect(graph.controller.activeDeviceUIDs(for: "unit.player") == ["B"])
+    await graph.controller.shutdown()
+  }
+
   @Test("Identical output observations are not republished and re-planned")
   func identicalOutputObservationIsNotRepublished() throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(

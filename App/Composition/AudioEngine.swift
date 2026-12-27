@@ -13,11 +13,6 @@ final class AudioEngine {
   private let deviceObservations: any AudioDeviceObservationProviding
   private let processObservations: any AudioProcessObservationProviding
   private let readOutputFailure: @MainActor () -> String?
-  /// Last values actually published to Control; repeating identical observations re-plans every
-  /// route for no state change.
-  @ObservationIgnored private var publishedOutputs: [AudioOutputDescriptor]?
-  @ObservationIgnored private var publishedDefaultOutputUID: String?
-  @ObservationIgnored private var publishedOutputFailure: String?
 
   init(
     controller: AudioController, settingsManager: SettingsManager,
@@ -98,15 +93,15 @@ final class AudioEngine {
 
   func refreshDeviceLevels() {
     if let failure = readOutputFailure() {
-      publishOutputs([], defaultUID: nil, failure: failure)
+      controller.observeOutputs([], defaultUID: nil, failure: failure)
       return
     }
     let snapshot = deviceObservations.observation
     switch snapshot.health {
     case .notStarted: return
-    case .failed(let message): publishOutputs([], defaultUID: nil, failure: message)
+    case .failed(let message): controller.observeOutputs([], defaultUID: nil, failure: message)
     case .healthy:
-      publishOutputs(
+      controller.observeOutputs(
         snapshot.outputDevices.map { device in
           AudioOutputDescriptor(
             uid: device.uid, bindingRevision: device.bindingRevision,
@@ -118,20 +113,6 @@ final class AudioEngine {
               == .hardware)
         }, defaultUID: deviceVolumeMonitor.defaultDeviceUID, failure: nil)
     }
-  }
-
-  /// Publishes only a changed observation; equal values would re-plan every route for nothing.
-  private func publishOutputs(
-    _ values: [AudioOutputDescriptor], defaultUID: String?, failure: String?
-  ) {
-    guard
-      publishedOutputs != values || publishedDefaultOutputUID != defaultUID
-        || publishedOutputFailure != failure
-    else { return }
-    publishedOutputs = values
-    publishedDefaultOutputUID = defaultUID
-    publishedOutputFailure = failure
-    controller.observeOutputs(values, defaultUID: defaultUID, failure: failure)
   }
 
   func shutdown() async { await controller.shutdown() }
