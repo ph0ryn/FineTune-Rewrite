@@ -104,38 +104,28 @@ struct AudioObservationTests {
     }
   }
 
-  @Test("Complete new inventory is visible in every connection, rate and observation callback")
+  @Test("Complete new inventory is visible in every observation callback")
   func publicationOrder() {
     let source = DeviceObservationFixture()
-    source.monitor.onDeviceConnected = { uid, _ in
-      #expect(source.monitor.outputDevices.contains { $0.uid == uid })
-      #expect(source.monitor.observation.health == .healthy)
-      #expect(source.monitor.observation.revision > 0)
-    }
-    source.monitor.onDeviceDisconnected = { uid, _ in
-      #expect(!source.monitor.outputDevices.contains { $0.uid == uid })
-    }
-    source.monitor.onSampleRateChanged = { uid, rate in
-      #expect(uid == "device")
-      #expect(rate == 96_000)
-      #expect(source.monitor.outputDevices[0].formatRevision > 1)
-    }
     var revisions: [UInt64] = []
-    source.monitor.onObservationChanged = { revisions.append(source.monitor.observation.revision) }
+    source.monitor.onObservationChanged = {
+      revisions.append(source.monitor.observation.revision)
+      #expect(source.monitor.observation.health == .healthy)
+    }
     source.monitor.refresh()
+    #expect(source.monitor.outputDevices.contains { $0.uid == "device" })
     source.reader.inventory = observationDevices([observationDevice(rate: 96_000)])
     source.monitor.refresh()
+    #expect(source.monitor.outputDevices[0].formatRevision > 1)
     source.reader.inventory = observationDevices([])
     source.monitor.refresh()
     #expect(revisions == [1, 2, 3])
     #expect(source.monitor.outputDevices.isEmpty)
   }
 
-  @Test("Same UID name/AutoEQ metadata publishes without pretending that the device reconnected")
+  @Test("Same UID name/AutoEQ metadata publishes without advancing binding revisions")
   func metadataAndBindingRevisions() throws {
     let source = DeviceObservationFixture()
-    var connections = 0
-    source.monitor.onDeviceConnected = { _, _ in connections += 1 }
     source.monitor.refresh()
     let first = try #require(source.monitor.outputDevices.first)
     let revision = source.monitor.observation.revision
@@ -150,7 +140,6 @@ struct AudioObservationTests {
     #expect(metadata.bindingRevision == first.bindingRevision)
     #expect(metadata.formatRevision == first.formatRevision)
     #expect(source.monitor.observation.revision > revision)
-    #expect(connections == 1)
     source.reader.inventory = observationDevices([
       observationDevice(id: 12, name: "Renamed", autoEQ: false)
     ])
@@ -200,37 +189,6 @@ struct AudioObservationTests {
     source.monitor.start()
     #expect(source.reader.reads == 2)
     #expect(source.monitor.outputDevices.first?.name == "Second")
-  }
-
-  @Test("A reentrant refresh cannot announce a device from a stale snapshot")
-  func reentrantRefreshDoesNotNotifyStaleDevices() {
-    let source = DeviceObservationFixture()
-    source.reader.inventory = observationDevices([])
-    source.monitor.refresh()
-
-    func record(uid: String, id: AudioDeviceID) -> AudioDeviceRecord {
-      let format = observationDevice().outputStreams[0].format
-      return AudioDeviceRecord(
-        device: AudioDevice(
-          id: id, uid: uid, name: uid, icon: nil, supportsAutoEQ: true),
-        outputStreams: [AudioStreamRecord(id: id + 100, format: format)], inputStreams: [],
-        sampleRate: 48_000)
-    }
-    let a = record(uid: "A", id: 31)
-    let b = record(uid: "B", id: 32)
-    var events: [String] = []
-    source.monitor.onDeviceDisconnected = { uid, _ in events.append("disconnected:\(uid)") }
-    source.monitor.onDeviceConnected = { uid, _ in
-      events.append("connected:\(uid)")
-      guard uid == "A" else { return }
-      source.reader.inventory = observationDevices([a])
-      source.monitor.refresh()
-    }
-
-    source.reader.inventory = observationDevices([a, b])
-    source.monitor.refresh()
-
-    #expect(events == ["connected:A", "disconnected:B"])
   }
 
   @Test("Adding an input stream to an output device advances the output binding")
@@ -295,12 +253,9 @@ struct AudioObservationTests {
   func failedReadAndRegistration() {
     let source = DeviceObservationFixture()
     source.monitor.refresh()
-    var disconnected = 0
-    source.monitor.onDeviceDisconnected = { _, _ in disconnected += 1 }
     source.reader.failure = ObservationTestError.reader
     source.monitor.refresh()
     #expect(source.monitor.outputDevices.map(\.uid) == ["device"])
-    #expect(disconnected == 0)
     if case .failed = source.monitor.observation.health {
     } else {
       Issue.record("Read failure was healthy")

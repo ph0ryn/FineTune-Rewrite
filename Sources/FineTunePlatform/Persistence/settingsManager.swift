@@ -215,7 +215,7 @@ public final class SettingsManager {
     settings.appSelectedDeviceUIDs[identifier].map(Set.init)
   }
   public func setSelectedDeviceUIDs(for identifier: String, to uids: Set<String>) {
-    change { $0.appSelectedDeviceUIDs[identifier] = Array(uids) }
+    change { $0.appSelectedDeviceUIDs[identifier] = uids.sorted() }
   }
 
   public var lockedInputDeviceUID: String? { settings.lockedInputDeviceUID }

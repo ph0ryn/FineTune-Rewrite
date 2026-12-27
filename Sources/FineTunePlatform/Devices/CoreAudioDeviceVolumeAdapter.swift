@@ -29,8 +29,6 @@ public final class CoreAudioDeviceVolumeAdapter: DeviceVolumeProviding {
   public private(set) var lastError: (any Error)?
   public var onVolumeChanged: ((AudioDeviceID, Float) -> Void)?
   public var onMuteChanged: ((AudioDeviceID, Bool) -> Void)?
-  public var onDefaultDeviceChanged: ((String) -> Void)?
-  public var onDefaultInputDeviceChanged: ((String) -> Void)?
   private var automaticTiers: [AudioDeviceID: VolumeControlTier] = [:]
   private var writableVolumes: Set<AudioDeviceID> = []
   private var writableMutes: Set<AudioDeviceID> = []
@@ -250,9 +248,6 @@ public final class CoreAudioDeviceVolumeAdapter: DeviceVolumeProviding {
     _ = try writeDefault(id, input: false)
   }
 
-  @discardableResult public func setDefaultDevice(_ deviceID: AudioDeviceID) -> Bool {
-    setDefault(deviceID, input: false)
-  }
   @discardableResult public func setDefaultInputDevice(_ deviceID: AudioDeviceID) -> Bool {
     setDefault(deviceID, input: true)
   }
@@ -274,8 +269,6 @@ public final class CoreAudioDeviceVolumeAdapter: DeviceVolumeProviding {
   public func refreshOutputDeviceStates() {
     let oldVolumes = volumes
     let oldMutes = muteStates
-    let oldOutput = defaultDeviceUID
-    let oldInput = defaultInputDeviceUID
     readDefaults()
     let devices = deviceProvider.outputDevices
     // One refresh-wide capability answer per device: backend detection, readback and observation
@@ -321,8 +314,6 @@ public final class CoreAudioDeviceVolumeAdapter: DeviceVolumeProviding {
     if running { reconcileObservations(virtualVolumeProbe: virtualVolumeProbe) }
     for (id, value) in nextVolumes where oldVolumes[id] != value { onVolumeChanged?(id, value) }
     for (id, value) in nextMutes where oldMutes[id] != value { onMuteChanged?(id, value) }
-    if let uid = defaultDeviceUID, oldOutput != uid { onDefaultDeviceChanged?(uid) }
-    if let uid = defaultInputDeviceUID, oldInput != uid { onDefaultInputDeviceChanged?(uid) }
   }
 
   /// Single-device readback for HAL volume/mute callbacks and local write confirmation.
@@ -443,9 +434,6 @@ public final class CoreAudioDeviceVolumeAdapter: DeviceVolumeProviding {
     }
     return state
   }
-
-  public func applyTierOverrideChange(for deviceID: AudioDeviceID) { refreshOutputDeviceStates() }
-  public func refreshAfterDDCProbe() { refreshOutputDeviceStates() }
 
   private func currentOutput(_ uid: String) throws -> AudioDevice {
     guard let device = deviceProvider.outputDevices.first(where: { $0.uid == uid }),

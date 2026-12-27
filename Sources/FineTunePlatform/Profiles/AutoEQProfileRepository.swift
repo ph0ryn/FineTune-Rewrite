@@ -59,7 +59,7 @@ public final class AutoEQProfileRepository {
   /// Catalog parse/decode/encode and disk work are CPU and I/O, never UI work.
   private static let catalogQueue = DispatchQueue(
     label: "com.finetune-rewrite.autoeq-catalog", qos: .utility)
-  private static let catalogWrites = CatalogWriteSequencer()
+  private let catalogWrites = CatalogWriteSequencer()
 
   /// Catalog writes stay monotonic when a superseded refresh finishes last.
   private final class CatalogWriteSequencer: @unchecked Sendable {
@@ -166,7 +166,7 @@ public final class AutoEQProfileRepository {
     do {
       let response = try await transport.get(Self.indexURL)
       let files = files
-      let sequencer = Self.catalogWrites
+      let sequencer = catalogWrites
       // Parsing INDEX.md and encoding/writing the catalog cache are the expensive parts of a
       // refresh; only the generation checks and published state stay on the main actor.
       let entries = try await Self.offMain {
@@ -312,15 +312,7 @@ public final class AutoEQProfileRepository {
     case .present(let date): return date
     case .absent: return nil
     case .unread:
-      guard let cached = try files.readCatalog() else {
-        diskCatalog = .absent
-        return nil
-      }
-      applyCatalog(cached.entries)
-      diskCatalog = .present(cached.modifiedAt)
-      invalidateSearchIndex()
-      status = .ready
-      return cached.modifiedAt
+      return applyCachedCatalog(try files.readCatalog())
     }
   }
 
@@ -332,18 +324,23 @@ public final class AutoEQProfileRepository {
     case .absent: return nil
     case .unread:
       let files = files
-      guard let cached = try await Self.offMain({ try files.readCatalog() }) else {
-        diskCatalog = .absent
-        return nil
-      }
+      let cached = try await Self.offMain({ try files.readCatalog() })
       try Task.checkCancellation()
       guard catalogGeneration == generation else { throw CancellationError() }
-      applyCatalog(cached.entries)
-      diskCatalog = .present(cached.modifiedAt)
-      invalidateSearchIndex()
-      status = .ready
-      return cached.modifiedAt
+      return applyCachedCatalog(cached)
     }
+  }
+
+  private func applyCachedCatalog(_ cached: CachedAutoEQCatalog?) -> Date? {
+    guard let cached else {
+      diskCatalog = .absent
+      return nil
+    }
+    applyCatalog(cached.entries)
+    diskCatalog = .present(cached.modifiedAt)
+    invalidateSearchIndex()
+    status = .ready
+    return cached.modifiedAt
   }
 
   /// Runs one synchronous catalog operation on the utility lane and resumes the caller's actor.

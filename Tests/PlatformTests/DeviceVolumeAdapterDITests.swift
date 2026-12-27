@@ -86,12 +86,12 @@ struct DeviceVolumeAdapterDITests {
     #expect(rig.adapter.volumes[10] == 0.5 && rig.adapter.outputProcessingGain(for: 10) == 1)
     rig.ddc.states["speaker"] = DDCVolumeState(
       observedPercent: 0, requestedPercent: 75, isMuted: true, isApplying: false, error: nil)
-    rig.adapter.refreshAfterDDCProbe()
+    rig.adapter.refreshOutputDeviceStates()
     #expect(rig.adapter.volumes[10] == 0.75 && rig.adapter.muteStates[10] == true)
     rig.ddc.states["speaker"] = DDCVolumeState(
       observedPercent: nil, requestedPercent: 80, isMuted: false, isApplying: false,
       error: "Unavailable")
-    rig.adapter.refreshAfterDDCProbe()
+    rig.adapter.refreshOutputDeviceStates()
     #expect(rig.adapter.volumes[10] == nil && !rig.adapter.canSetVolume(for: 10))
     rig.ddc.onChange?()
     #expect(callbackCount == 1)
@@ -107,7 +107,7 @@ struct DeviceVolumeAdapterDITests {
     #expect(rig.adapter.outputProcessingGain(for: 10) == 0.0039)
     #expect(rig.hal.writes.isEmpty)
     rig.settings.setDeviceVolumeTierOverride(for: "speaker", to: .hardware)
-    rig.adapter.applyTierOverrideChange(for: 10)
+    rig.adapter.refreshOutputDeviceStates()
     #expect(rig.adapter.outputProcessingGain(for: 10) == 1)
   }
 
@@ -156,16 +156,16 @@ struct DeviceVolumeAdapterDITests {
     #expect(rig.hal.writes.count == 1)
   }
 
-  @Test("Default writes use global scope and success requires actual target readback")
+  @Test("Default input writes use global scope and success requires actual target readback")
   func defaultReadback() {
     let rig = OutputAdapterFixture()
-    rig.provider.outputDevices.append(OutputProvider.device(11, "other"))
+    rig.provider.inputDevices.append(OutputProvider.device(21, "other-mic"))
     rig.adapter.start()
     rig.hal.ignoreWrites = true
-    #expect(!rig.adapter.setDefaultDevice(11))
-    #expect(rig.adapter.defaultDeviceUID == "speaker")
+    #expect(!rig.adapter.setDefaultInputDevice(21))
+    #expect(rig.adapter.defaultInputDeviceUID == "microphone")
     #expect(
-      rig.hal.writes.last?.key == OutputHAL.Key(.system, kAudioHardwarePropertyDefaultOutputDevice))
+      rig.hal.writes.last?.key == OutputHAL.Key(.system, kAudioHardwarePropertyDefaultInputDevice))
   }
   @Test("One refresh probes VirtualMainVolume once for detection, readback, and observations")
   func virtualMainVolumeProbeIsDeduplicated() {

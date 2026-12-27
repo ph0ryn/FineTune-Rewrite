@@ -4,7 +4,7 @@ import Darwin
 import FineTuneDomain
 import Observation
 
-/// Read-only device discovery. The observation is the single source of its legacy array getters.
+/// Read-only device discovery publishing immutable observation snapshots.
 @Observable @MainActor
 public final class AudioDeviceMonitor: AudioDeviceObservationProviding {
   public private(set) var observation = AudioDeviceObservationSnapshot()
@@ -12,15 +12,9 @@ public final class AudioDeviceMonitor: AudioDeviceObservationProviding {
   public var inputDevices: [AudioDevice] { observation.inputDevices }
   public var lastError: (any Error)? { observation.health.error }
   public var onObservationChanged: (() -> Void)?
-  public var onDeviceDisconnected: ((String, String) -> Void)?
-  public var onDeviceConnected: ((String, String) -> Void)?
-  public var onInputDeviceDisconnected: ((String, String) -> Void)?
-  public var onInputDeviceConnected: ((String, String) -> Void)?
-  public var onSampleRateChanged: ((String, Double) -> Void)?
   private let inventory: any AudioDeviceInventoryReading
   private let subscriptions: AudioObservationSubscriptions
   private var projection = DeviceObservationProjection()
-  private var rates: [String: Double] = [:]
   private var refreshPending = false
   private var running = false
   private var generation: UInt64 = 0
@@ -36,9 +30,6 @@ public final class AudioDeviceMonitor: AudioDeviceObservationProviding {
 
   public func device(for uid: String) -> AudioDevice? { outputDevices.first { $0.uid == uid } }
   public func inputDevice(for uid: String) -> AudioDevice? { inputDevices.first { $0.uid == uid } }
-  nonisolated public static func isMeaningfulRateChange(oldRate: Double, newRate: Double) -> Bool {
-    newRate > 0 && oldRate != newRate
-  }
 
   public func start() {
     guard !running else { return }
@@ -87,13 +78,7 @@ public final class AudioDeviceMonitor: AudioDeviceObservationProviding {
       let devices = try nextProjection.project(raw.devices)
       let oldOutputs = outputDevices
       let oldInputs = inputDevices
-      let oldRates = rates
-      var nextRates: [String: Double] = [:]
-      for row in raw.devices where devices.outputs.contains(where: { $0.uid == row.device.uid }) {
-        nextRates[row.device.uid] = row.sampleRate
-      }
       projection = nextProjection
-      rates = nextRates
       guard
         observation.health != .healthy || !sameDeviceObservation(oldOutputs, devices.outputs)
           || !sameDeviceObservation(oldInputs, devices.inputs)
@@ -101,25 +86,7 @@ public final class AudioDeviceMonitor: AudioDeviceObservationProviding {
       observation = AudioDeviceObservationSnapshot(
         outputDevices: devices.outputs, inputDevices: devices.inputs, health: .healthy,
         revision: observation.revision + 1)
-      let publishedRevision = observation.revision
       onObservationChanged?()
-      guard generation == currentGeneration, observation.revision == publishedRevision else {
-        return
-      }
-      notify(
-        oldOutputs, new: devices.outputs, removed: onDeviceDisconnected, added: onDeviceConnected,
-        generation: currentGeneration, revision: publishedRevision)
-      notify(
-        oldInputs, new: devices.inputs, removed: onInputDeviceDisconnected,
-        added: onInputDeviceConnected, generation: currentGeneration, revision: publishedRevision)
-      for (uid, rate) in nextRates {
-        guard generation == currentGeneration, observation.revision == publishedRevision else {
-          return
-        }
-        if let old = oldRates[uid], Self.isMeaningfulRateChange(oldRate: old, newRate: rate) {
-          onSampleRateChanged?(uid, rate)
-        }
-      }
     } catch { fail(error) }
   }
 
@@ -131,24 +98,6 @@ public final class AudioDeviceMonitor: AudioDeviceObservationProviding {
       revision: observation.revision + 1)
     onObservationChanged?()
   }
-
-  private func notify(
-    _ old: [AudioDevice], new: [AudioDevice], removed: ((String, String) -> Void)?,
-    added: ((String, String) -> Void)?, generation: UInt64, revision: UInt64
-  ) {
-    let oldUIDs = Set(old.map(\.uid))
-    let newUIDs = Set(new.map(\.uid))
-    // A callback may synchronously cause another refresh. Each notification must still belong to
-    // the snapshot it describes, not to a newer one published while the loop was running.
-    for row in old where !newUIDs.contains(row.uid) {
-      guard self.generation == generation, observation.revision == revision else { return }
-      removed?(row.uid, row.name)
-    }
-    for row in new where !oldUIDs.contains(row.uid) {
-      guard self.generation == generation, observation.revision == revision else { return }
-      added?(row.uid, row.name)
-    }
-  }
 }
 
 /// Grouped process observation never constructs taps, asks for TCC or registers in its initializer.
@@ -157,7 +106,6 @@ public final class AudioProcessMonitor: AudioProcessObservationProviding {
   public private(set) var observation = AudioProcessObservationSnapshot()
   public var activeApps: [AudioApp] { observation.activeApps }
   public var lastError: (any Error)? { observation.health.error }
-  public var onAppsChanged: (([AudioApp]) -> Void)?
   public var onObservationChanged: (() -> Void)?
   private let inventory: any AudioProcessInventoryReading
   private let metadata: any AudioProcessMetadataReading
@@ -289,14 +237,7 @@ public final class AudioProcessMonitor: AudioProcessObservationProviding {
       observation = AudioProcessObservationSnapshot(
         activeApps: active, presentApps: present, health: .healthy,
         revision: observation.revision + 1)
-      let publishedRevision = observation.revision
       onObservationChanged?()
-      guard generation == currentGeneration, observation.revision == publishedRevision else {
-        return
-      }
-      if becameHealthy || activeChanged {
-        onAppsChanged?(active)
-      }
     } catch { fail(error) }
   }
 

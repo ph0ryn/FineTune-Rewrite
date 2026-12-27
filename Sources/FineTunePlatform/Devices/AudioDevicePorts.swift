@@ -1,15 +1,10 @@
 import AudioToolbox
-import FineTuneControl
 import FineTuneDomain
 
 @MainActor
 public protocol AudioDeviceProviding: AnyObject {
   var outputDevices: [AudioDevice] { get }
   var inputDevices: [AudioDevice] { get }
-  var onDeviceDisconnected: ((String, String) -> Void)? { get set }
-  var onDeviceConnected: ((String, String) -> Void)? { get set }
-  var onInputDeviceDisconnected: ((String, String) -> Void)? { get set }
-  var onInputDeviceConnected: ((String, String) -> Void)? { get set }
   func device(for uid: String) -> AudioDevice?
   func inputDevice(for uid: String) -> AudioDevice?
   func start()
@@ -19,7 +14,6 @@ public protocol AudioDeviceProviding: AnyObject {
 @MainActor
 public protocol AudioProcessMonitoring: AnyObject {
   var activeApps: [AudioApp] { get }
-  var onAppsChanged: (([AudioApp]) -> Void)? { get set }
   func start()
   func stop()
 }
@@ -33,9 +27,6 @@ public protocol DeviceVolumeProviding: AnyObject {
   var muteStates: [AudioDeviceID: Bool] { get }
   var onVolumeChanged: ((AudioDeviceID, Float) -> Void)? { get set }
   var onMuteChanged: ((AudioDeviceID, Bool) -> Void)? { get set }
-  var onDefaultDeviceChanged: ((String) -> Void)? { get set }
-  var onDefaultInputDeviceChanged: ((String) -> Void)? { get set }
-  @discardableResult func setDefaultDevice(_ deviceID: AudioDeviceID) -> Bool
   @discardableResult func setDefaultInputDevice(_ deviceID: AudioDeviceID) -> Bool
   func setVolume(for deviceID: AudioDeviceID, to volume: Float)
   func setMute(for deviceID: AudioDeviceID, to muted: Bool)
@@ -43,10 +34,8 @@ public protocol DeviceVolumeProviding: AnyObject {
   func autoDetectedOutputVolumeBackend(for deviceID: AudioDeviceID) -> VolumeControlTier
   func outputProcessingGain(for deviceID: AudioDeviceID) -> Float
   func refreshOutputDeviceStates()
-  func applyTierOverrideChange(for deviceID: AudioDeviceID)
   func start()
   func stop()
-  func refreshAfterDDCProbe()
 }
 
 extension DeviceVolumeProviding {
@@ -57,6 +46,4 @@ extension DeviceVolumeProviding {
     outputVolumeBackend(for: deviceID) == .software ? volumes[deviceID] ?? 1 : 1
   }
   public func refreshOutputDeviceStates() {}
-  public func applyTierOverrideChange(for deviceID: AudioDeviceID) { refreshOutputDeviceStates() }
-  public func refreshAfterDDCProbe() { refreshOutputDeviceStates() }
 }

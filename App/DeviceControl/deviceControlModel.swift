@@ -310,7 +310,7 @@ final class DeviceControlModel {
       case .setDeviceIcon(let uid, let symbol): settings.setDeviceIconOverride(for: uid, to: symbol)
       case .setDeviceVolumeOverride(let uid, let tier):
         settings.setDeviceVolumeTierOverride(for: uid, to: tier)
-        if let device = devices.device(for: uid) { output.applyTierOverrideChange(for: device.id) }
+        if devices.device(for: uid) != nil { output.refreshOutputDeviceStates() }
       default: throw DeviceBackendError.unsupported("This device command")
       }
       reconcileAlertSilencing()

@@ -490,9 +490,6 @@ struct AudioProcessGroupingTests {
     let source = ProcessObservationFixture()
     var published = [UInt64]()
     source.monitor.onObservationChanged = { published.append(source.monitor.observation.revision) }
-    source.monitor.onAppsChanged = { apps in
-      #expect(source.monitor.observation.activeApps.map(\.id) == apps.map(\.id))
-    }
     source.monitor.start()
     #expect(published == [1])
     #expect(source.clock.schedules == 1)

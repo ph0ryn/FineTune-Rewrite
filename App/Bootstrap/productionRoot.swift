@@ -311,7 +311,7 @@ final class ProductionRoot {
     output.onVolumeChanged = { _, _ in levels() }
     output.onMuteChanged = { _, _ in levels() }
     let ddcChanged = lifecycle.callbackWhileRunning { [weak self] in
-      self?.output.refreshAfterDDCProbe()
+      self?.output.refreshOutputDeviceStates()
       self?.presentation.invalidate()
     }
     ddc.onChange = ddcChanged

@@ -14,17 +14,13 @@ public final class NativeAudioRoutingRuntime: AudioRoutingRuntime {
   private let retirementPool: NativeRetirementPool
   private let executePrepare: NativePrepareExecutor
   private var cleanupRetry: Task<Void, Never>?
-  private var isPreparingNative = false
-  private var preparationWaiters: [(id: UUID, continuation: CheckedContinuation<Void, Never>)] = []
+  private let preparationGate = AsyncSerialGate()
   private var activeRoutes: [WeakPreparedRoute] = []
   /// One main-queue timer for every route; per-route `DispatchSourceTimer`s previously duplicated
   /// the wakeup and each tick allocated a `Task` just to re-enter the MainActor.
   private var pollTimer: DispatchSourceTimer?
   private var pollInterval: DispatchTimeInterval = .milliseconds(250)
   private var pollLeeway: DispatchTimeInterval = .milliseconds(50)
-  /// One environment read per process, not one per prepared route.
-  private static let diagnosticsEnabled =
-    ProcessInfo.processInfo.environment["FINETUNE_AUDIO_DIAGNOSTICS"] == "1"
   /// Enables 50Hz peak-meter polling when the mixer UI is visible; steady routes poll at 4Hz when hidden.
   public var isMeterObservationActive = false {
     didSet {
@@ -32,8 +28,6 @@ public final class NativeAudioRoutingRuntime: AudioRoutingRuntime {
       refreshPollTimer()
     }
   }
-  private static let diagnosticLogger = Logger(
-    subsystem: "com.finetune-rewrite", category: "AudioRoute")
   /// Historical cleanup diagnostic, not evidence of currently unresolved cleanup debt.
   public private(set) var lastCleanupFailure: AudioRouteObservation?
   /// Current cleanup debt, removed only after that route's native release succeeds.
@@ -103,7 +97,7 @@ public final class NativeAudioRoutingRuntime: AudioRoutingRuntime {
     }
     guard !Task.isCancelled else { throw cancelledPreparation() }
     let lane = DispatchQueue(label: "FineTune.NativeAudio.Route", qos: .userInitiated)
-    let diagnosticsEnabled = Self.diagnosticsEnabled
+    let diagnosticsEnabled = NativeAudioDiagnostics.isEnabled
     let reportCleanup: @Sendable (FTNativeError) -> Void = { [weak self] error in
       let failure = nativeRouteFailure(error)
       Task { @MainActor [weak self] in self?.recordCleanup(request.key, failure: failure) }
@@ -120,18 +114,18 @@ public final class NativeAudioRoutingRuntime: AudioRoutingRuntime {
       if packet.result != FT_NATIVE_OK {
         let error = packet.failure
         if diagnosticsEnabled {
-          Self.diagnosticLogger.notice(
+          NativeAudioDiagnostics.logger.notice(
             "prepare failed app=\(request.key.appIdentifier, privacy: .public) output=\(request.key.deviceUID, privacy: .public) generation=\(request.key.generation) failure=\(error.kind.rawValue)/\(error.operation.rawValue)/\(error.code)"
           )
         } else {
-          Self.diagnosticLogger.error(
+          NativeAudioDiagnostics.logger.error(
             "prepare failed app=\(request.key.appIdentifier, privacy: .private) output=\(request.key.deviceUID, privacy: .private) generation=\(request.key.generation) failure=\(error.kind.rawValue)/\(error.operation.rawValue)/\(error.code)"
           )
         }
       }
       if let invalidation = packet.invalidation {
         let detail = nativeInvalidationDescription(invalidation)
-        Self.diagnosticLogger.notice(
+        NativeAudioDiagnostics.logger.notice(
           "invalidation app=\(request.key.appIdentifier, privacy: .public) output=\(request.key.deviceUID, privacy: .public) generation=\(request.key.generation) operation=prepare \(detail, privacy: .public)"
         )
       }
@@ -229,7 +223,7 @@ public final class NativeAudioRoutingRuntime: AudioRoutingRuntime {
     let changed = unresolvedCleanupFailures[key] != observation
     unresolvedCleanupFailures[key] = observation
     if changed {
-      Self.diagnosticLogger.error(
+      NativeAudioDiagnostics.logger.error(
         "cleanup failed app=\(key.appIdentifier, privacy: .private) output=\(key.deviceUID, privacy: .private) generation=\(key.generation) stage=\(failure.stage, privacy: .public) code=\(failure.code ?? 0)"
       )
     }
@@ -247,45 +241,11 @@ public final class NativeAudioRoutingRuntime: AudioRoutingRuntime {
   }
 
   private func acquirePreparationSlot() async throws {
-    while isPreparingNative {
-      guard !Task.isCancelled else { throw cancelledPreparation() }
-      let waiterID = UUID()
-      await withTaskCancellationHandler {
-        await withCheckedContinuation { continuation in
-          if !isPreparingNative || Task.isCancelled {
-            continuation.resume()
-          } else {
-            preparationWaiters.append((id: waiterID, continuation: continuation))
-          }
-        }
-      } onCancel: {
-        Task { @MainActor [weak self] in
-          self?.cancelPreparationWaiter(waiterID)
-        }
-      }
-    }
-    guard !Task.isCancelled else {
-      wakeNextPreparationWaiterIfIdle()
-      throw cancelledPreparation()
-    }
-    isPreparingNative = true
-  }
-
-  private func cancelPreparationWaiter(_ id: UUID) {
-    guard let index = preparationWaiters.firstIndex(where: { $0.id == id }) else { return }
-    let waiter = preparationWaiters.remove(at: index)
-    waiter.continuation.resume()
+    try await preparationGate.acquire(onCancel: cancelledPreparation)
   }
 
   private func releasePreparationSlot() {
-    isPreparingNative = false
-    wakeNextPreparationWaiterIfIdle()
-  }
-
-  private func wakeNextPreparationWaiterIfIdle() {
-    guard !isPreparingNative, !preparationWaiters.isEmpty else { return }
-    let next = preparationWaiters.removeFirst()
-    next.continuation.resume()
+    preparationGate.release()
   }
 
   private static func defaultExecutePrepare(

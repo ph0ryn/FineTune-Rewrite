@@ -254,10 +254,6 @@ private func backendDevice(_ uid: String, id: AudioDeviceID) -> AudioDevice {
 private final class BackendDeviceProvider: AudioDeviceProviding {
   var outputDevices: [AudioDevice] = []
   var inputDevices: [AudioDevice] = []
-  var onDeviceDisconnected: ((String, String) -> Void)?
-  var onDeviceConnected: ((String, String) -> Void)?
-  var onInputDeviceDisconnected: ((String, String) -> Void)?
-  var onInputDeviceConnected: ((String, String) -> Void)?
   func device(for uid: String) -> AudioDevice? { outputDevices.first { $0.uid == uid } }
   func inputDevice(for uid: String) -> AudioDevice? { inputDevices.first { $0.uid == uid } }
   func start() {}

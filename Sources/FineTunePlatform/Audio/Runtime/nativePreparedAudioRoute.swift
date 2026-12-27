@@ -31,11 +31,6 @@ final class NativePreparedAudioRoute: PreparedAudioRoute {
   private static let idlePollInterval: TimeInterval = 0.250
   /// Absorbs timer leeway without polling twice in one scheduled period.
   private static let pollSlop: TimeInterval = 0.004
-  nonisolated private static let diagnosticLogger = Logger(
-    subsystem: "com.finetune-rewrite", category: "AudioRoute")
-  /// One environment read per process instead of one per route per tick.
-  private static let diagnosticsEnabled =
-    ProcessInfo.processInfo.environment["FINETUNE_AUDIO_DIAGNOSTICS"] == "1"
   private var lastDiagnosticTime: TimeInterval?
   private var lastDiagnosticPhase: FTNativePhase?
   private var didTraceInvalidation = false
@@ -94,7 +89,7 @@ final class NativePreparedAudioRoute: PreparedAudioRoute {
     retiring = true
     publishCadenceIfNeeded()
     let operationSequence = nextSequence()
-    let diagnostics = Self.diagnosticsEnabled
+    let diagnostics = NativeAudioDiagnostics.isEnabled
     let routeKey = key
     let result = await owner.perform { pointer in
       var error = FTNativeError()
@@ -118,8 +113,8 @@ final class NativePreparedAudioRoute: PreparedAudioRoute {
       throw cancellationFailure()
     }
     latestFullRevision = state.revision
-    if Self.diagnosticsEnabled {
-      Self.diagnosticLogger.notice(
+    if NativeAudioDiagnostics.isEnabled {
+      NativeAudioDiagnostics.logger.notice(
         "request app=\(self.key.appIdentifier, privacy: .public) output=\(self.key.deviceUID, privacy: .public) generation=\(self.key.generation) action=\(String(describing: action), privacy: .public) revision=\(state.revision) gain=\(state.effectiveGain) muted=\(state.isMuted)"
       )
     }
@@ -130,7 +125,7 @@ final class NativePreparedAudioRoute: PreparedAudioRoute {
         revision: state.revision, effectiveGain: state.effectiveGain, isMuted: state.isMuted,
         effectiveLoudnessVolume: state.processing.loudnessVolume))
     let operationSequence = nextSequence()
-    let diagnostics = Self.diagnosticsEnabled
+    let diagnostics = NativeAudioDiagnostics.isEnabled
     let routeKey = key
     let result = await owner.perform { pointer in
       withNativeRuntimeState(state) { native in
@@ -179,7 +174,7 @@ final class NativePreparedAudioRoute: PreparedAudioRoute {
   ) {
     var hal = FTNativeHALObservation()
     guard ft_native_route_observe_hal(pointer, &hal) == FT_NATIVE_OK else { return }
-    diagnosticLogger.notice(
+    NativeAudioDiagnostics.logger.notice(
       "hal app=\(key.appIdentifier, privacy: .public) output=\(key.deviceUID, privacy: .public) generation=\(key.generation) operation=\(operation, privacy: .public) aggregate=\(hal.aggregate_id) tap=\(hal.tap_id) subTap=\(hal.sub_tap_id) physical=\(hal.physical_id) tapStatus=\(hal.tap_status) aggregateStatus=\(hal.aggregate_status) activeOutputStatus=\(hal.active_output_status) configuredClockMatches=\(hal.configured_clock_matches) effectiveClockMatches=\(hal.effective_clock_matches) activeOutputMatches=\(hal.active_output_matches) drift=\(hal.drift_compensation) driftQuality=\(hal.drift_quality) bufferCapacity=\(hal.buffer_capacity) tapRate=\(hal.tap_rate) inputRate=\(hal.input_rate) outputRate=\(hal.output_rate)"
     )
   }
@@ -218,7 +213,7 @@ final class NativePreparedAudioRoute: PreparedAudioRoute {
     let pollEpoch = epoch
     let operationSequence = nextSequence()
     let shouldRetire = retiring
-    owner.fetchSnapshot(retire: shouldRetire, diagnostics: Self.diagnosticsEnabled) {
+    owner.fetchSnapshot(retire: shouldRetire, diagnostics: NativeAudioDiagnostics.isEnabled) {
       [weak self] result in
       MainActor.assumeIsolated {
         guard let self else { return }
@@ -276,9 +271,9 @@ final class NativePreparedAudioRoute: PreparedAudioRoute {
     if let invalidation = result.invalidation, !didTraceInvalidation {
       didTraceInvalidation = true
       let detail = nativeInvalidationDescription(invalidation)
-      let app = Self.diagnosticsEnabled ? key.appIdentifier : "<private>"
-      let output = Self.diagnosticsEnabled ? key.deviceUID : "<private>"
-      Self.diagnosticLogger.notice(
+      let app = NativeAudioDiagnostics.isEnabled ? key.appIdentifier : "<private>"
+      let output = NativeAudioDiagnostics.isEnabled ? key.deviceUID : "<private>"
+      NativeAudioDiagnostics.logger.notice(
         "invalidation app=\(app, privacy: .public) output=\(output, privacy: .public) generation=\(self.key.generation) \(detail, privacy: .public)"
       )
     }
@@ -287,11 +282,11 @@ final class NativePreparedAudioRoute: PreparedAudioRoute {
       result.result == FT_NATIVE_FAILED || (!didTraceFailure && error.kind != FT_NATIVE_NO_FAILURE)
     {
       didTraceFailure = true
-      Self.diagnosticLogger.error(
+      NativeAudioDiagnostics.logger.error(
         "route failed app=\(self.key.appIdentifier, privacy: .private) output=\(self.key.deviceUID, privacy: .private) generation=\(self.key.generation) operation=\(operation, privacy: .public) failure=\(error.kind.rawValue)/\(error.operation.rawValue)/\(error.code)"
       )
     }
-    guard Self.diagnosticsEnabled else { return }
+    guard NativeAudioDiagnostics.isEnabled else { return }
     let now = ProcessInfo.processInfo.systemUptime
     let snapshot = result.snapshot
     if !force, snapshot.phase == lastDiagnosticPhase,
@@ -301,16 +296,16 @@ final class NativePreparedAudioRoute: PreparedAudioRoute {
     }
     lastDiagnosticTime = now
     lastDiagnosticPhase = snapshot.phase
-    Self.diagnosticLogger.notice(
+    NativeAudioDiagnostics.logger.notice(
       "route app=\(self.key.appIdentifier, privacy: .public) output=\(self.key.deviceUID, privacy: .public) generation=\(self.key.generation) operation=\(operation, privacy: .public) result=\(result.result.rawValue) phase=\(snapshot.phase.rawValue) callbacks=\(snapshot.callback_count) callbackErrors=\(snapshot.callback_error_count) accepted=\(snapshot.accepted_revision) applied=\(snapshot.applied_revision) peak=\(snapshot.peak) failure=\(snapshot.failure.kind.rawValue)/\(snapshot.failure.operation.rawValue)/\(snapshot.failure.code) cleanup=\(snapshot.cleanup_failure.kind.rawValue)/\(snapshot.cleanup_failure.operation.rawValue)/\(snapshot.cleanup_failure.code)"
     )
     guard let timing = result.timing else {
-      Self.diagnosticLogger.error(
+      NativeAudioDiagnostics.logger.error(
         "timing unavailable app=\(self.key.appIdentifier, privacy: .public) output=\(self.key.deviceUID, privacy: .public) generation=\(self.key.generation)"
       )
       return
     }
-    Self.diagnosticLogger.notice(
+    NativeAudioDiagnostics.logger.notice(
       "timing app=\(self.key.appIdentifier, privacy: .public) output=\(self.key.deviceUID, privacy: .public) generation=\(self.key.generation) enabled=\(timing.enabled) rate=\(timing.sample_rate) validMask=\(timing.last_valid_mask) observed=\(timing.observed_callbacks) idle=\(timing.idle_callbacks) zeroInput=\(timing.zero_input_callbacks) zeroFrames=\(timing.zero_input_frames) lastNonzeroTicks=\(timing.last_nonzero_host_ticks) missingHost=\(timing.missing_now_host) missingInput=\(timing.missing_input_sample) missingOutput=\(timing.missing_output_sample) hostNonincreasing=\(timing.nonincreasing_now_host) hostGapsOver2Periods=\(timing.host_gaps_over_two_periods) inputJumps=\(timing.input_sample_jumps) outputJumps=\(timing.output_sample_jumps) processingOverPeriod=\(timing.callbacks_over_nominal_period) maxEntryGapNs=\(timing.max_callback_gap_ns) maxProcessingNs=\(timing.max_callback_duration_ns) maxHostGapNs=\(timing.max_now_host_gap_ns) maxInputStepErrorFrames=\(timing.max_input_step_error_frames) maxOutputStepErrorFrames=\(timing.max_output_step_error_frames) lastInputSample=\(timing.last_input_sample_time) lastOutputSample=\(timing.last_output_sample_time) lastIOOffsetFrames=\(timing.last_io_offset_frames) maxIOOffsetChangeFrames=\(timing.max_io_offset_change_frames) maxOutputDelta=\(timing.max_output_sample_delta) maxInputDelta=\(timing.max_input_sample_delta) outputDiscontinuities=\(timing.output_discontinuities) inputDiscontinuities=\(timing.input_discontinuities) inputOutputMismatches=\(timing.input_output_mismatches)"
     )
   }

@@ -252,28 +252,3 @@ struct UpstreamProcessNameLookupTests {
     #expect(ProcessNameLookup.name(for: 999_999_999) == nil)
   }
 }
-
-@Suite("Compat: BT rate-change detection")
-struct UpstreamBTCallModeTransitionTests {
-  @Test("Fires on any change to a different valid rate")
-  func firesOnChange() {
-    #expect(AudioDeviceMonitor.isMeaningfulRateChange(oldRate: 48_000, newRate: 24_000))
-    #expect(AudioDeviceMonitor.isMeaningfulRateChange(oldRate: 24_000, newRate: 48_000))
-    #expect(AudioDeviceMonitor.isMeaningfulRateChange(oldRate: 44_100, newRate: 48_000))
-    #expect(AudioDeviceMonitor.isMeaningfulRateChange(oldRate: 24_000, newRate: 16_000))
-    #expect(AudioDeviceMonitor.isMeaningfulRateChange(oldRate: 0, newRate: 48_000))
-  }
-
-  @Test("Does not fire when the rate is unchanged")
-  func noFireOnSameRate() {
-    #expect(!AudioDeviceMonitor.isMeaningfulRateChange(oldRate: 48_000, newRate: 48_000))
-    #expect(!AudioDeviceMonitor.isMeaningfulRateChange(oldRate: 24_000, newRate: 24_000))
-  }
-
-  @Test("Transient/failed read (rate 0) never fires")
-  func transientZeroNeverFires() {
-    #expect(!AudioDeviceMonitor.isMeaningfulRateChange(oldRate: 48_000, newRate: 0))
-    #expect(!AudioDeviceMonitor.isMeaningfulRateChange(oldRate: 24_000, newRate: 0))
-    #expect(!AudioDeviceMonitor.isMeaningfulRateChange(oldRate: 0, newRate: 0))
-  }
-}
