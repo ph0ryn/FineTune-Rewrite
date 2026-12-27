@@ -84,23 +84,9 @@ extension AudioController {
     guard hasApplications, hasOutputs, applicationObservationFailure == nil,
       outputObservationFailure == nil, !knownPermissionDenied
     else { return }
-    let available = outputsByUID
-    let wanted: Set<String>
-    let followsDefault = settingsStore.isFollowingDefault(for: identifier)
-    if followsDefault {
-      wanted = Set(defaultRoutingUID().map { [$0] } ?? [])
-    } else {
-      wanted =
-        settingsStore.getSelectedDeviceUIDs(for: identifier)
-        ?? Set(settingsStore.getDeviceRouting(for: identifier).map { [$0] } ?? [])
-    }
-    var chosen = orderedUIDs(wanted).compactMap { available[$0] }
-    if settingsStore.getDeviceSelectionMode(for: identifier) != .multi {
-      chosen = Array(chosen.prefix(1))
-    }
-    if chosen.isEmpty, !followsDefault, let fallback = defaultOutputUID.flatMap({ available[$0] }) {
-      chosen = [fallback]
-    }
+    let (followsDefault, chosen) = planner.targetOutputs(
+      for: identifier, available: outputsByUID,
+      defaultRoutingUID: defaultRoutingUID(), observedDefaultUID: defaultOutputUID)
     if let failure = captureRetryFailures[identifier], chosen.isEmpty || failure.blocks(chosen) {
       scheduleRecovery(identifier)
       return
@@ -115,7 +101,10 @@ extension AudioController {
       return
     }
     if !application.isRunning,
-      !shouldPrewarm(identifier: identifier, followsDefault: followsDefault, outputs: chosen)
+      !planner.shouldPrewarm(
+        identifier: identifier, followsDefault: followsDefault, outputs: chosen,
+        gain: gain(for: identifier), isMuted: isMuted(for: identifier),
+        boost: boost(for: identifier))
     {
       stopRoutes(for: identifier, cancelPending: false)
       return
@@ -149,8 +138,6 @@ extension AudioController {
       return
     }
     if !explicitRetry, inFlightPreparations.contains(where: { $0.identifier == identifier }) {
-      // Task cancellation cannot cancel an OS permission call. Keep its actual result and only
-      // invalidate stale activation; the latest observed binding replaces one pending plan.
       generations[identifier] = (generations[identifier] ?? 0) &+ 1
       plans[identifier] = plan
       pendingReconciliations[identifier] = force || pendingReconciliations[identifier] == true
@@ -180,7 +167,6 @@ extension AudioController {
       }
       guard let bindingFailure, self.generations[identifier] == generation else { return }
       if retryOnBindingChange {
-        // The native binding may stabilize without another inventory notification.
         self.reconcile(identifier, force: force, retryOnBindingChange: false)
       } else {
         self.exhaustedBindingPlans[identifier] = plan
@@ -225,8 +211,6 @@ extension AudioController {
     }
   }
 
-  /// A passive snapshot may arrive after the approved target changed without an output change;
-  /// that snapshot is the only re-evaluation point, so it must not be skipped.
   func routingDecisionChanged() -> Bool {
     observedRoutingDecision != readDefaultRoutingDecision()
   }
@@ -239,7 +223,7 @@ extension AudioController {
 
   func usableActiveRoutes(_ identifier: String, plan: AudioRoutePlan) -> [String: AudioRouteKey] {
     (active[identifier] ?? [:]).filter { uid, key in
-      guard let record = owned[key], !record.isClosing, let state = routeObservations[key],
+      guard let record = owned[key], !record.isClosing, let state = observationStore[key],
         state.phase == .committed || state.phase == .firstApplied,
         state.failure == nil, state.cleanupFailure == nil,
         let output = plan.outputs.first(where: { $0.uid == uid })
@@ -260,8 +244,6 @@ extension AudioController {
     var operationSessionID = plan.sessionID
     let reusable = force ? [:] : usableActiveRoutes(identifier, plan: plan)
     let retained = Set(reusable.values)
-    // An early retired ACK can remove ownership before retire() returns its receipt. Capture
-    // those settlement tasks before preparation suspends so their current errors cannot be lost.
     let previousRetirements = retirementTasks.filter { $0.key.appIdentifier == identifier }
     let previous = owned.values.filter {
       $0.key.appIdentifier == identifier && !retained.contains($0.key)
@@ -290,15 +272,14 @@ extension AudioController {
           output: output)
         candidates.append(record)
         owned[key] = record
-        setRouteObservation(AudioRouteObservation(key: key, phase: .prepared), for: key)
+        observationStore.set(AudioRouteObservation(key: key, phase: .prepared), for: key)
         handle.onObservation = { [weak self] observation in self?.receive(observation) }
         try current(identifier, generation: generation)
       }
-      // A binding-invalidated owner is already retiring and provides no playback to preserve.
-      if previous.contains(where: { routeObservations[$0.key]?.failure?.kind != .bindingChanged }) {
+      if previous.contains(where: { observationStore[$0.key]?.failure?.kind != .bindingChanged }) {
         for record in candidates {
           operationOutput = record.output
-          if let observation = routeObservations[record.key] { try receiptSucceeded(observation) }
+          if let observation = observationStore[record.key] { try receiptSucceeded(observation) }
           let receipt = try await record.handle.startMuted(state: makeState(record))
           receive(receipt)
           try receiptSucceeded(receipt)
@@ -321,12 +302,12 @@ extension AudioController {
       var committed = reusable
       for record in candidates {
         operationOutput = record.output
-        if let observation = routeObservations[record.key] { try receiptSucceeded(observation) }
+        if let observation = observationStore[record.key] { try receiptSucceeded(observation) }
         let receipt = try await record.handle.commit(state: makeState(record))
         receive(receipt)
         try receiptSucceeded(receipt)
         try current(identifier, generation: generation)
-        guard let phase = routeObservations[record.key]?.phase,
+        guard let phase = observationStore[record.key]?.phase,
           phase == .committed || phase == .firstApplied
         else {
           throw AudioRouteFailure(
@@ -336,26 +317,23 @@ extension AudioController {
         deliverLevels(record)
         enqueueUpdate(record)
       }
-      // A candidate can invalidate while another output is being committed.
       for record in candidates {
         operationOutput = record.output
-        if let observation = routeObservations[record.key] { try receiptSucceeded(observation) }
+        if let observation = observationStore[record.key] { try receiptSucceeded(observation) }
       }
       active[identifier] = committed
       captureRetryFailures[identifier] = nil
-      // Reused owners can fail while a new output commits; partial success is not recovery.
       if usableActiveRoutes(identifier, plan: plan).count == plan.outputs.count {
         routeFailures[identifier] = nil
         recoveryTasks.removeValue(forKey: identifier)?.cancel()
       }
     } catch {
       let isCurrent = generations[identifier] == generation && captureIntent != .none
-      var reason = failure(error, stage: "route")
+      var reason = AudioRouteFailure.wrapping(error, stage: "route")
       if reason.kind == .cancelled, !Task.isCancelled,
-        let invalidation = candidates.compactMap({ routeObservations[$0.key]?.failure })
+        let invalidation = candidates.compactMap({ observationStore[$0.key]?.failure })
           .first(where: { $0.kind == .bindingChanged })
       {
-        // An observation can cancel admission before the operation returns its receipt.
         reason = invalidation
       }
       if routeRebuildDiagnosticsEnabled, reason.kind != .cancelled {
@@ -371,8 +349,6 @@ extension AudioController {
         reason.kind != .bindingChanged,
         reason.kind != .permissionDenied || operationSessionID == plan.sessionID
       {
-        // Preserve the actual failure even if it arrived late. Output rejection only blocks
-        // another attempt on the failed physical binding; capture/cleanup failures stay latched.
         let output = reason.scope == .outputBinding ? operationOutput : nil
         captureRetryFailures[identifier] = AudioCaptureRetryFailure(
           failure: reason, output: output.map { ($0.uid, $0.bindingRevision) })
@@ -390,8 +366,6 @@ extension AudioController {
           knownPermissionDenied = true
         }
       }
-      // Callback-closed candidates cannot provide continuity: their OS IO still runs and their
-      // taps still mute the source. Retire them without waiting for the next app to produce data.
       for record in candidates {
         record.cancel()
         scheduleRetirement(record)
@@ -421,71 +395,22 @@ extension AudioController {
     try makeState(identifier: record.key.appIdentifier, output: currentOutput(record.output))
   }
 
-  /// Prewarm an idle app only when raw audio would differ from FineTune's configured output.
-  func shouldPrewarm(
-    identifier: String, followsDefault: Bool, outputs: [AudioOutputDescriptor]
-  ) -> Bool {
-    if !followsDefault { return true }
-    if isMuted(for: identifier) || gain(for: identifier) != 1 || boost(for: identifier) != .x1 {
-      return true
-    }
-    let eq = settingsStore.getEQSettings(for: identifier)
-    if eq.isEnabled && !eq.isFlat { return true }
-    let settings = settingsStore.appSettings
-    if settings.loudnessCompensationEnabled || settings.loudnessEqualizationEnabled { return true }
-    return outputs.contains { output in
-      if output.processingGain != 1 || (output.isMuted == true && !output.muteHandledByHardware) {
-        return true
-      }
-      guard output.supportsAutoEQ,
-        let selection = settingsStore.getAutoEQSelection(for: output.uid), selection.isEnabled
-      else { return false }
-      return profileLookup(selection.profileID) != nil
-    }
-  }
-
   func makeState(identifier: String, output: AudioOutputDescriptor) throws -> AudioOutputState {
-    let appGain = gain(for: identifier)
-    let profile: AutoEQProfile?
-    if output.supportsAutoEQ, let selection = settingsStore.getAutoEQSelection(for: output.uid),
-      selection.isEnabled
-    {
-      profile = profileLookup(selection.profileID)
-    } else {
-      profile = nil
-    }
-    let settings = settingsStore.appSettings
-    if settings.loudnessCompensationEnabled && output.volume == nil {
-      throw AudioRouteFailure(
-        kind: .unavailable, stage: "loudness",
-        message: "The unboosted device volume is unavailable for \(output.uid).")
-    }
-    var loudness = LoudnessEqualizerSettings()
-    loudness.enabled = settings.loudnessEqualizationEnabled
-    return AudioOutputState(
-      revision: appRevisions[identifier] ?? revision,
-      effectiveGain: appGain * boost(for: identifier).rawValue * output.processingGain,
-      isMuted: isMuted(for: identifier) || output.isMuted == true,
-      processing: TapInitialState(
-        eqSettings: settingsStore.getEQSettings(for: identifier), autoEQProfile: profile,
-        autoEQPreampEnabled: settingsStore.autoEQPreampEnabled,
-        // Unity is only an unused input while loudness is disabled, never an observed scalar.
-        loudnessVolume: appGain * (output.volume ?? 1),
-        loudnessCompensationEnabled: settings.loudnessCompensationEnabled,
-        loudnessEqualizerSettings: loudness))
+    try planner.makeOutputState(
+      identifier: identifier, output: output, revision: appRevisions[identifier] ?? revision,
+      gain: gain(for: identifier), isMuted: isMuted(for: identifier),
+      boost: boost(for: identifier))
   }
 
   func deliverLevels(_ record: ManagedAudioRoute) {
     let output = currentOutput(record.output)
     let identifier = record.key.appIdentifier
     record.handle.requestLevels(
-      AudioOutputLevels(
+      planner.makeLevels(
+        output: output, fallbackVolume: record.output.volume,
         revision: appRevisions[identifier] ?? revision,
-        effectiveGain: gain(for: identifier) * boost(for: identifier).rawValue
-          * output.processingGain,
-        isMuted: isMuted(for: identifier) || output.isMuted == true,
-        effectiveLoudnessVolume: gain(for: identifier)
-          * (output.volume ?? record.output.volume ?? 1)))
+        gain: gain(for: identifier), isMuted: isMuted(for: identifier),
+        boost: boost(for: identifier)))
   }
 
   func enqueueUpdate(_ record: ManagedAudioRoute) {
@@ -504,7 +429,7 @@ extension AudioController {
           }
         }
       } catch {
-        let reason = self.failure(error, stage: "update")
+        let reason = AudioRouteFailure.wrapping(error, stage: "update")
         if self.owned[record.key] != nil && !(error is CancellationError)
           && !(record.isClosing && reason.kind == .cancelled)
         {
@@ -523,7 +448,7 @@ extension AudioController {
 
   func receive(_ incoming: AudioRouteObservation) {
     guard let record = owned[incoming.key] else { return }
-    let prior = routeObservations[incoming.key]
+    let prior = observationStore[incoming.key]
     let phase: AudioRoutePhase
     if let prior, incoming.phase != .failed, prior.phase == .failed, incoming.phase != .retired {
       phase = prior.phase
@@ -548,7 +473,7 @@ extension AudioController {
       appliedRevision: maxRevision(prior?.appliedRevision, incoming.appliedRevision),
       failure: failure, cleanupFailure: cleanupFailure,
       peakLevel: hasPeak ? incoming.peakLevel : nil)
-    setRouteObservation(merged, for: incoming.key)
+    observationStore.set(merged, for: incoming.key)
     if let error = merged.failure ?? merged.cleanupFailure {
       armWaiters.removeValue(forKey: incoming.key)?.resume(throwing: error)
     } else {
@@ -560,8 +485,6 @@ extension AudioController {
       }
     }
     if let attempt = record.retirementAttempt, !attempt.isFinished {
-      // The merged observation is diagnostic history. Only this attempt's incoming events can
-      // introduce a new teardown failure; success must not replay an earlier failed attempt.
       if let error = retirementFailure(incoming, priorFailure: attempt.priorFailure) {
         attempt.failure = attempt.failure ?? error
       }
@@ -586,19 +509,14 @@ extension AudioController {
           phase != .retiring, phase != .retired, retirementTasks[incoming.key] == nil,
           captureIntent != .none
         {
-          // An invalidated route cannot render, but its tap can still mute the source.
           record.cancel()
           scheduleRetirement(record)
-          // In-flight candidates report through the handoff's bounded retry.
           if isActive { reconcile(record.key.appIdentifier, supersedeHandoff: true) }
         }
       }
     }
-    // A retired acknowledgement releases ownership even when the same observation reports an error.
     if phase == .retired {
       owned[incoming.key] = nil
-      // An acknowledgement can precede the retire() receipt. Keep joining that in-flight task
-      // until its result is checked, including any error attached to the same acknowledgement.
       if record.retirementAttempt?.isFinished != false { retirementTasks[incoming.key] = nil }
       unresolvedRetirementFailures[incoming.key] = nil
       if active[incoming.key.appIdentifier]?[incoming.key.deviceUID] == incoming.key {
@@ -610,12 +528,15 @@ extension AudioController {
         || ((phase == .committed || phase == .firstApplied) && merged.failure == nil
           && merged.cleanupFailure == nil)
     {
-      pruneRetiredRouteObservations(for: incoming.key.appIdentifier, preserving: incoming.key)
+      observationStore.pruneRetired(
+        for: incoming.key.appIdentifier, preserving: incoming.key,
+        ownedKeys: Set(owned.keys), activeAppIDs: Set(applicationsByID.keys),
+        routeFailureIDs: Set(routeFailures.keys))
     }
   }
 
   func receiptSucceeded(_ value: AudioRouteObservation) throws {
-    let observed = routeObservations[value.key]
+    let observed = observationStore[value.key]
     if let error = observed?.failure ?? observed?.cleanupFailure ?? value.failure
       ?? value.cleanupFailure
     {
@@ -624,7 +545,7 @@ extension AudioController {
   }
 
   func waitUntilArmed(_ key: AudioRouteKey) async throws {
-    if let value = routeObservations[key] {
+    if let value = observationStore[key] {
       try receiptSucceeded(value)
       if value.phase == .armed || value.phase == .committed || value.phase == .firstApplied {
         return
@@ -636,8 +557,6 @@ extension AudioController {
   func retirementFailure(
     _ value: AudioRouteObservation, priorFailure: AudioRouteFailure?
   ) -> AudioRouteFailure? {
-    // Closing admission may make an in-flight start/commit record cancellation after the baseline.
-    // Neither that cancellation nor the historical primary fault is a teardown failure.
     if let error = value.cleanupFailure { return error }
     guard let error = value.failure, error != priorFailure, error.kind != .cancelled else {
       return nil
@@ -650,7 +569,7 @@ extension AudioController {
       try await existing.value
       return
     }
-    if let value = routeObservations[record.key], value.phase == .retired {
+    if let value = observationStore[record.key], value.phase == .retired {
       if let attempt = record.retirementAttempt {
         if let error = attempt.failure { throw error }
       } else if let error = value.cleanupFailure {
@@ -661,8 +580,6 @@ extension AudioController {
     try await retirement(record).value
   }
 
-  /// Recovery replaces only completed failed tasks. In-flight/PENDING work
-  /// is still joined, and unresolved warnings stay until the owner's actual retirement ACK.
   func retryFailedRetirements(for identifier: String? = nil) {
     for record in owned.values {
       if let identifier, record.key.appIdentifier != identifier { continue }
@@ -673,19 +590,16 @@ extension AudioController {
     }
   }
 
-  /// Register before the first await: handoff, stop and shutdown join one native retirement.
   func retirement(_ record: ManagedAudioRoute, explicitRetry: Bool = false) -> Task<Void, any Error>
   {
     record.isClosing = true
     if let existing = retirementTasks[record.key] { return existing }
-    let previous = routeObservations[record.key]
+    let previous = observationStore[record.key]
     let attempt = AudioRetirementAttempt(
       priorFailure: previous?.failure,
       cleanupFailure: explicitRetry ? nil : previous?.cleanupFailure)
     record.retirementAttempt = attempt
     let task = Task<Void, any Error> {
-      // A terminal failure is retained for passive handoffs, but not confused with errors from
-      // the next explicitly requested operation on the same still-owned native route.
       defer {
         attempt.isFinished = true
         if self.owned[record.key] == nil { self.retirementTasks[record.key] = nil }
@@ -697,14 +611,14 @@ extension AudioController {
         case .failed(let error): throw error
         case .pending:
           if let error = attempt.failure { throw error }
-          if self.routeObservations[record.key]?.phase == .retired { return }
+          if self.observationStore[record.key]?.phase == .retired { return }
           try await withCheckedThrowingContinuation {
             self.retirementWaiters[record.key] = $0
           }
         }
         if let error = attempt.failure { throw error }
       } catch {
-        let failure = self.failure(error, stage: "retire")
+        let failure = AudioRouteFailure.wrapping(error, stage: "retire")
         attempt.failure = failure
         self.routeFailures[record.key.appIdentifier] = failure
         if self.owned[record.key] != nil {
@@ -718,7 +632,7 @@ extension AudioController {
   }
 
   func scheduleRetirement(_ record: ManagedAudioRoute) {
-    guard owned[record.key] != nil, routeObservations[record.key]?.phase != .retired else { return }
+    guard owned[record.key] != nil, observationStore[record.key]?.phase != .retired else { return }
     _ = retirement(record)
   }
 

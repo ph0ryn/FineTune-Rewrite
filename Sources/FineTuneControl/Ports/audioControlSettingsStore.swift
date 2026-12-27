@@ -7,6 +7,10 @@ public protocol AudioControlSettingsStore: AppAudioSettingsStore, AutoEQPreferen
   func resetAllSettings()
   func getDeviceRouting(for identifier: String) -> String?
   func setDeviceRouting(for identifier: String, deviceUID: String)
+  func getDeviceSelectionMode(for identifier: String) -> DeviceSelectionMode?
+  func setDeviceSelectionMode(for identifier: String, to mode: DeviceSelectionMode)
+  func getSelectedDeviceUIDs(for identifier: String) -> Set<String>?
+  func setSelectedDeviceUIDs(for identifier: String, to uids: Set<String>)
   func isFollowingDefault(for identifier: String) -> Bool
   func setFollowDefault(for identifier: String)
   func getEQSettings(for identifier: String) -> EQSettings

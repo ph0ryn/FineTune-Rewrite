@@ -1,6 +1,8 @@
 import FineTuneControl
 
-extension SettingsManager: AudioControlSettingsStore {
+extension SettingsManager: AudioControlSettingsStore, OutputDevicePolicySettingsStore,
+  InputDevicePolicySettingsStore
+{
   public func setAppPinned(
     _ identifier: String, pinned: Bool, displayName: String?, bundleID: String?
   ) throws {

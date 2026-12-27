@@ -6,7 +6,8 @@ import Observation
 public final class AudioController: AudioCommandHandling {
   let settingsStore: any AudioControlSettingsStore
   let runtime: (any AudioRoutingRuntime)?
-  let profileLookup: @MainActor (String) -> AutoEQProfile?
+  let planner: RoutePlanner
+  let observationStore = RouteObservationStore()
   let readDefaultRoutingDecision: @MainActor () -> ControlDefaultOutputRoutingDecision
   let deviceCommand: (@MainActor (AudioCommand) throws -> Void)?
   public let volumeState: VolumeState
@@ -15,19 +16,6 @@ public final class AudioController: AudioCommandHandling {
   public private(set) var defaultOutputUID: String?
   public private(set) var captureIntent: AudioCaptureIntent = .none
   public internal(set) var knownPermissionDenied = false
-  @ObservationIgnored private var routeObservationStorage: [AudioRouteKey: AudioRouteObservation] =
-    [:]
-  /// Whole-dictionary storage exists for wholesale projections; production mutates one key so the
-  /// dictionary keeps copy-on-write eligibility instead of snapshotting it on every meter tick.
-  @ObservationIgnored public internal(set) var routeObservations:
-    [AudioRouteKey: AudioRouteObservation]
-  {
-    get { routeObservationStorage }
-    set { replaceRouteObservations(with: newValue) }
-  }
-  /// Meter updates are intentionally separate from route lifecycle/failure diagnostics.
-  public private(set) var routePeakLevels: [AudioRouteKey: Float] = [:]
-  public private(set) var routeDiagnosticRevision: UInt64 = 0
   public internal(set) var commandFailure: AudioRouteFailure?
   public internal(set) var applicationObservationFailure: AudioRouteFailure?
   public internal(set) var outputObservationFailure: AudioRouteFailure?
@@ -64,24 +52,17 @@ public final class AudioController: AudioCommandHandling {
   @ObservationIgnored var armWaiters: [AudioRouteKey: CheckedContinuation<Void, any Error>] = [:]
   @ObservationIgnored var retirementWaiters: [AudioRouteKey: CheckedContinuation<Void, any Error>] =
     [:]
-  /// Per-app meters stay outside the controller's observation graph: one app's 50 Hz peak change
-  /// must not invalidate any other app's reader.
-  @ObservationIgnored private var peakMeters: [String: AppPeakMeter] = [:]
-  /// Newest-generation active peaks per app, so retired history is never rescanned.
-  @ObservationIgnored private var peakProjections: [String: AppPeakProjection] = [:]
-  /// Test instrumentation: route observations visited by the peak projection, proving the
-  /// retired-history cost stays out of the hot path.
-  @ObservationIgnored var peakProjectionRouteVisits = 0
 
-  /// The only peaks a meter may publish: the newest generation seen for one app.
-  /// A reference box keeps the 50 Hz update in place instead of copying a dictionary per tick.
-  final class AppPeakProjection {
-    var generation: UInt64
-    var peaks: [AudioRouteKey: Float] = [:]
+  public internal(set) var routeObservations: [AudioRouteKey: AudioRouteObservation] {
+    get { observationStore.observations }
+    set { observationStore.observations = newValue }
+  }
 
-    init(generation: UInt64) { self.generation = generation }
+  public var routeDiagnosticRevision: UInt64 { observationStore.diagnosticRevision }
 
-    var peak: Float? { peaks.values.max() }
+  var peakProjectionRouteVisits: Int {
+    get { observationStore.peakProjectionRouteVisits }
+    set { observationStore.peakProjectionRouteVisits = newValue }
   }
 
   public init(
@@ -92,7 +73,7 @@ public final class AudioController: AudioCommandHandling {
   ) {
     settingsStore = settings
     self.runtime = runtime
-    self.profileLookup = profileLookup
+    planner = RoutePlanner(settingsStore: settings, profileLookup: profileLookup)
     self.readDefaultRoutingDecision = readDefaultRoutingDecision
     self.deviceCommand = deviceCommand
     volumeState = VolumeState(settingsManager: settings)
@@ -101,216 +82,8 @@ public final class AudioController: AudioCommandHandling {
     }
   }
 
-  /// Bound total retained retired diagnostics across long sessions with many ephemeral apps.
-  private static let maxRetiredRouteObservations = 64
-
-  /// One touched route: keep the dictionary copy-on-write buffer and re-project only this key.
-  func setRouteObservation(_ observation: AudioRouteObservation, for key: AudioRouteKey) {
-    let prior = routeObservationStorage[key]
-    guard prior != observation else { return }
-    routeObservationStorage[key] = observation
-    if project(observation, previous: prior) { routeDiagnosticRevision &+= 1 }
-    applyPeakProjection(observation)
-  }
-
-  /// Removes superseded retired observations in place without touching the active peak hot path.
-  func pruneRetiredRouteObservations(for identifier: String, preserving keptKey: AudioRouteKey?) {
-    var latestRetiredGeneration: UInt64?
-    var latestRetiredFailureGeneration: UInt64?
-    var latestRetiredCleanupFailureGeneration: UInt64?
-    var activeCommittedGeneration: UInt64?
-    for (key, observation) in routeObservationStorage where key.appIdentifier == identifier {
-      if observation.phase == .retired, owned[key] == nil {
-        latestRetiredGeneration = max(latestRetiredGeneration ?? 0, key.generation)
-        if observation.cleanupFailure != nil {
-          latestRetiredCleanupFailureGeneration = max(
-            latestRetiredCleanupFailureGeneration ?? 0, key.generation)
-        } else if observation.failure != nil {
-          latestRetiredFailureGeneration = max(latestRetiredFailureGeneration ?? 0, key.generation)
-        }
-      } else if observation.phase == .committed || observation.phase == .firstApplied,
-        observation.failure == nil, observation.cleanupFailure == nil
-      {
-        activeCommittedGeneration = max(activeCommittedGeneration ?? 0, key.generation)
-      }
-    }
-    var toRemove: [AudioRouteKey] = []
-    for (key, observation) in routeObservationStorage
-    where key.appIdentifier == identifier && observation.phase == .retired && owned[key] == nil
-      && key != keptKey
-    {
-      if observation.cleanupFailure != nil {
-        if let latest = latestRetiredCleanupFailureGeneration, key.generation < latest {
-          toRemove.append(key)
-        }
-      } else if observation.failure != nil {
-        if let latest = latestRetiredFailureGeneration, key.generation < latest {
-          toRemove.append(key)
-        }
-      } else if let latest = latestRetiredGeneration, key.generation < latest {
-        toRemove.append(key)
-      } else if let committed = activeCommittedGeneration, key.generation < committed {
-        toRemove.append(key)
-      }
-    }
-    removeRetiredObservations(toRemove)
-
-    var retiredCandidates: [(key: AudioRouteKey, observation: AudioRouteObservation)] = []
-    var totalRetired = 0
-    for (key, observation) in routeObservationStorage
-    where observation.phase == .retired && owned[key] == nil {
-      totalRetired += 1
-      if key != keptKey { retiredCandidates.append((key, observation)) }
-    }
-    guard totalRetired > Self.maxRetiredRouteObservations else { return }
-    retiredCandidates.sort { lhs, rhs in
-      let lhsVanished =
-        applicationsByID[lhs.key.appIdentifier] == nil
-        && routeFailures[lhs.key.appIdentifier] == nil
-      let rhsVanished =
-        applicationsByID[rhs.key.appIdentifier] == nil
-        && routeFailures[rhs.key.appIdentifier] == nil
-      if lhsVanished != rhsVanished { return lhsVanished }
-      let lhsClean = lhs.observation.failure == nil && lhs.observation.cleanupFailure == nil
-      let rhsClean = rhs.observation.failure == nil && rhs.observation.cleanupFailure == nil
-      if lhsClean != rhsClean { return lhsClean }
-      if lhs.key.generation != rhs.key.generation { return lhs.key.generation < rhs.key.generation }
-      if lhs.key.appIdentifier != rhs.key.appIdentifier {
-        return lhs.key.appIdentifier < rhs.key.appIdentifier
-      }
-      return lhs.key.deviceUID < rhs.key.deviceUID
-    }
-    let excess = totalRetired - Self.maxRetiredRouteObservations
-    removeRetiredObservations(retiredCandidates.prefix(excess).map(\.key))
-  }
-
-  private func removeRetiredObservations(_ keys: [AudioRouteKey]) {
-    guard !keys.isEmpty else { return }
-    var touchedApps: Set<String> = []
-    for key in keys {
-      routeObservationStorage.removeValue(forKey: key)
-      if routePeakLevels[key] != nil { routePeakLevels[key] = nil }
-      if let projection = peakProjections[key.appIdentifier] {
-        projection.peaks.removeValue(forKey: key)
-        touchedApps.insert(key.appIdentifier)
-      }
-    }
-    for appIdentifier in touchedApps
-    where applicationsByID[appIdentifier] == nil
-      && !routeObservationStorage.keys.contains(where: { $0.appIdentifier == appIdentifier })
-    {
-      peakProjections.removeValue(forKey: appIdentifier)
-    }
-  }
-
-  /// Wholesale replacement supports projections and tests; production routes mutate one key.
-  private func replaceRouteObservations(
-    with values: [AudioRouteKey: AudioRouteObservation]
-  ) {
-    let previous = routeObservationStorage
-    routeObservationStorage = values
-    var diagnosticsChanged = false
-    for key in previous.keys where values[key] == nil {
-      if routePeakLevels[key] != nil { routePeakLevels[key] = nil }
-      diagnosticsChanged = true
-    }
-    for (key, observation) in values where previous[key] != observation {
-      diagnosticsChanged = project(observation, previous: previous[key]) || diagnosticsChanged
-    }
-    if diagnosticsChanged { routeDiagnosticRevision &+= 1 }
-    rebuildPeakProjections()
-  }
-
-  /// The isolated newest-generation meter for one app. Reading `peakLevel` subscribes only to
-  /// that app; nil means no healthy first-applied route and zero means measured silence.
   public func peakMeter(for appIdentifier: String) -> AppPeakMeter {
-    if let meter = peakMeters[appIdentifier] { return meter }
-    let meter = AppPeakMeter()
-    peakMeters[appIdentifier] = meter
-    meter.publish(peakProjections[appIdentifier]?.peak)
-    return meter
-  }
-
-  /// One observation plus its derived meter in O(active routes for that app), independent of how
-  /// much retired diagnostic history the app keeps.
-  private func applyPeakProjection(_ observation: AudioRouteObservation) {
-    let appIdentifier = observation.key.appIdentifier
-    let generation = observation.key.generation
-    let projection: AppPeakProjection
-    if let existing = peakProjections[appIdentifier] {
-      // A newer generation replaces the whole projection; an older one cannot affect the maximum.
-      guard generation >= existing.generation else { return }
-      if generation > existing.generation {
-        existing.generation = generation
-        existing.peaks.removeAll(keepingCapacity: true)
-      }
-      projection = existing
-    } else {
-      projection = AppPeakProjection(generation: generation)
-      peakProjections[appIdentifier] = projection
-    }
-    projection.peaks[observation.key] = Self.projectedPeak(observation)
-    peakProjectionRouteVisits += projection.peaks.count
-    // A background app has no visible meter, so it never pays for the aggregate maximum.
-    if let meter = peakMeters[appIdentifier] { meter.publish(projection.peak) }
-  }
-
-  /// Wholesale assignment (projections and tests) may remove the newest generation, so the
-  /// per-app projections are rebuilt from the complete value instead of guessed per key.
-  private func rebuildPeakProjections() {
-    peakProjectionRouteVisits += routeObservationStorage.count
-    var next: [String: AppPeakProjection] = [:]
-    for (key, observation) in routeObservationStorage {
-      let projection: AppPeakProjection
-      if let existing = next[key.appIdentifier] {
-        if key.generation > existing.generation {
-          existing.generation = key.generation
-          existing.peaks.removeAll(keepingCapacity: true)
-        }
-        projection = existing
-      } else {
-        projection = AppPeakProjection(generation: key.generation)
-        next[key.appIdentifier] = projection
-      }
-      if key.generation == projection.generation {
-        projection.peaks[key] = Self.projectedPeak(observation)
-      }
-    }
-    peakProjections = next
-    for (appIdentifier, meter) in peakMeters {
-      meter.publish(next[appIdentifier]?.peak)
-    }
-  }
-
-  /// RootPresentation.peakLevel's route-derived predicate, without the App-owned health gates.
-  private static func projectedPeak(_ observation: AudioRouteObservation) -> Float? {
-    guard observation.phase == .firstApplied, observation.failure == nil,
-      observation.cleanupFailure == nil, let peak = observation.peakLevel, peak.isFinite, peak >= 0
-    else { return nil }
-    return peak
-  }
-
-  /// Projects one observation and reports whether its lifecycle diagnostics changed. The caller
-  /// owns the revision bump, so a wholesale assignment invalidates observers once, not once per key.
-  @discardableResult
-  private func project(
-    _ observation: AudioRouteObservation, previous: AudioRouteObservation?
-  ) -> Bool {
-    let projectedPeak = observation.phase == .retired ? nil : observation.peakLevel
-    if routePeakLevels[observation.key] != projectedPeak {
-      routePeakLevels[observation.key] = projectedPeak
-    }
-    return !Self.sameRouteDiagnostics(previous, observation)
-  }
-
-  private static func sameRouteDiagnostics(
-    _ lhs: AudioRouteObservation?, _ rhs: AudioRouteObservation
-  ) -> Bool {
-    guard let lhs else { return false }
-    return lhs.key == rhs.key && lhs.phase == rhs.phase
-      && lhs.acceptedRevision == rhs.acceptedRevision
-      && lhs.appliedRevision == rhs.appliedRevision
-      && lhs.failure == rhs.failure && lhs.cleanupFailure == rhs.cleanupFailure
+    observationStore.peakMeter(for: appIdentifier)
   }
 
   public var lastFailure: AudioRouteFailure? {
@@ -330,14 +103,7 @@ public final class AudioController: AudioCommandHandling {
 
   public var unavailableAutoEQProfiles: [String: String] {
     _ = revision
-    return Dictionary(
-      uniqueKeysWithValues: outputs.compactMap { output in
-        guard output.supportsAutoEQ,
-          let selection = settingsStore.getAutoEQSelection(for: output.uid), selection.isEnabled,
-          profileLookup(selection.profileID) == nil
-        else { return nil }
-        return (output.uid, selection.profileID)
-      })
+    return planner.unavailableAutoEQProfiles(for: outputs)
   }
 
   public func gain(for identifier: String) -> Float {
@@ -358,7 +124,7 @@ public final class AudioController: AudioCommandHandling {
   public func activeDeviceUIDs(for identifier: String) -> Set<String> {
     Set(
       (active[identifier] ?? [:]).compactMap { uid, key in
-        guard let observation = routeObservations[key], observation.failure == nil,
+        guard let observation = observationStore[key], observation.failure == nil,
           observation.phase == .committed || observation.phase == .firstApplied
         else { return nil }
         return uid
@@ -381,8 +147,6 @@ public final class AudioController: AudioCommandHandling {
       return
     }
     let previous = applications
-    // An identical observation cannot change state; a cleared failure or a changed approved
-    // routing target still needs the reconciliation that observation notifications provide.
     if hasApplications, values == previous, applicationObservationFailure == nil,
       !routingDecisionChanged()
     {
@@ -428,8 +192,6 @@ public final class AudioController: AudioCommandHandling {
         kind: .unsupported, stage: "outputs", message: "Invalid output observation.")
       return
     }
-    // An identical observation cannot change state; a cleared failure or a changed approved
-    // routing target still needs the reconciliation that observation notifications provide.
     if hasOutputs, outputs == values, defaultOutputUID == defaultUID,
       outputObservationFailure == nil, !routingDecisionChanged()
     {
@@ -469,7 +231,7 @@ public final class AudioController: AudioCommandHandling {
       case .setRoute(let identifier, let mode, let uids):
         settingsStore.setDeviceSelectionMode(for: identifier, to: mode)
         settingsStore.setSelectedDeviceUIDs(for: identifier, to: uids)
-        if let first = orderedUIDs(uids).first {
+        if let first = planner.orderedUIDs(uids).first {
           settingsStore.setDeviceRouting(for: identifier, deviceUID: first)
         } else {
           settingsStore.setFollowDefault(for: identifier)
@@ -492,8 +254,8 @@ public final class AudioController: AudioCommandHandling {
         }
         changed([identifier])
       case .stepVolume(let identifier, let isUp, let shift):
-        var planner = VolumeKeyPlanner()
-        if let change = planner.plan(
+        var keyPlanner = VolumeKeyPlanner()
+        if let change = keyPlanner.plan(
           event: isUp ? .volumeUp(isRepeat: false) : .volumeDown(isRepeat: false), tier: .software,
           currentGain: gain(for: identifier), currentMute: isMuted(for: identifier),
           step: settingsStore.appSettings.volumeHotkeyStep, nowNanoseconds: 0,
@@ -551,9 +313,6 @@ public final class AudioController: AudioCommandHandling {
         }
         runtime?.requestCleanupRetry()
         retryFailedRetirements()
-        // An explicit retry must also rebuild routes that still look healthy locally: a stale
-        // owner can keep its committed observation while the OS side is broken. Forcing every
-        // app mirrors a device switch, which only recovers because the UID changes.
         reconcileAll(force: true, explicitRetry: true)
       case .stopCapture:
         var settings = settingsStore.appSettings
@@ -568,14 +327,12 @@ public final class AudioController: AudioCommandHandling {
         }
         try deviceCommand(command)
         if case .setDefaultDevice(.output, _) = command {
-          // A successful user selection is an explicit retry only for following apps.
-          // The device policy supplies the approved UID before its OS observation arrives.
           changed(
             applications.map(\.identifier).filter { settingsStore.isFollowingDefault(for: $0) },
             explicitRetry: true)
         }
       }
-    } catch { commandFailure = failure(error, stage: "command") }
+    } catch { commandFailure = .wrapping(error, stage: "command") }
   }
 
   /// Internal lifecycle stop, unlike the explicit user command, preserves the durable wish.
@@ -606,11 +363,10 @@ public final class AudioController: AudioCommandHandling {
 
   public func shutdown() async {
     suspend()
-    // Superseded preparation remains owned too: a late return must retire before shutdown finishes.
     await waitForCurrentWork()
     for (key, task) in Array(retirementTasks) {
       do { try await task.value } catch {
-        routeFailures[key.appIdentifier] = failure(error, stage: "retire")
+        routeFailures[key.appIdentifier] = .wrapping(error, stage: "retire")
       }
     }
   }
@@ -650,24 +406,8 @@ public final class AudioController: AudioCommandHandling {
     }
     changed([identifier])
   }
-  func orderedUIDs(_ values: Set<String>) -> [String] {
-    if values.count <= 1 { return Array(values) }
-    let priority = settingsStore.devicePriorityOrder
-    var ranks: [String: Int] = [:]
-    ranks.reserveCapacity(priority.count)
-    for (index, uid) in priority.enumerated() where ranks[uid] == nil { ranks[uid] = index }
-    return values.sorted {
-      let lhs = ranks[$0] ?? Int.max
-      let rhs = ranks[$1] ?? Int.max
-      return lhs == rhs ? $0 < $1 : lhs < rhs
-    }
-  }
   func invalidCommand(_ message: String) -> AudioRouteFailure {
     AudioRouteFailure(kind: .unsupported, stage: "command", message: message)
-  }
-  func failure(_ error: any Error, stage: String) -> AudioRouteFailure {
-    error as? AudioRouteFailure
-      ?? AudioRouteFailure(stage: stage, message: String(describing: error))
   }
 }
 
@@ -694,8 +434,6 @@ final class ManagedAudioRoute {
   var isClosing = false
   var retirementAttempt: AudioRetirementAttempt?
   func cancel() {
-    // A late start/commit may finish after retirement installed its progress monitor. Repeating
-    // admission cancellation would stop that monitor and strand a PENDING native retirement.
     guard !isClosing else { return }
     isClosing = true
     handle.cancel()

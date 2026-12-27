@@ -7,13 +7,12 @@ import Testing
 /// The same route-derived projection RootPresentation computes, used as the semantic oracle.
 @MainActor
 private func referencePeak(_ controller: AudioController, identifier: String) -> Float? {
-  let peakLevels = controller.routePeakLevels
   let routes = controller.routeObservations.values.filter { $0.key.appIdentifier == identifier }
   guard let generation = routes.map(\.key.generation).max() else { return nil }
   return routes.compactMap { route -> Float? in
     guard route.key.generation == generation, route.phase == .firstApplied,
       route.failure == nil, route.cleanupFailure == nil,
-      let peak = peakLevels[route.key], peak.isFinite, peak >= 0
+      let peak = route.peakLevel, peak.isFinite, peak >= 0
     else { return nil }
     return peak
   }.max()
@@ -126,7 +125,6 @@ struct AudioControllerPeakMeterTests {
     #expect(browserInvalidations.count == 0)
     #expect(browserMeter.peakLevel == 0.2)
     #expect(playerMeter.peakLevel == 0.9)
-    #expect(controller.routePeakLevels[playerRoute.key] == 0.9)
 
     let playerInvalidations = PeakInvalidationCounter()
     withObservationTracking {
@@ -138,17 +136,6 @@ struct AudioControllerPeakMeterTests {
       AudioRouteObservation(key: playerRoute.key, phase: .firstApplied, peakLevel: 0.1))
     #expect(playerInvalidations.count == 1)
     #expect(playerMeter.peakLevel == 0.1)
-
-    // Compatibility: the shared dictionary still reports every app's peak change.
-    let sharedInvalidations = PeakInvalidationCounter()
-    withObservationTracking {
-      _ = controller.routePeakLevels[browserRoute.key]
-    } onChange: {
-      sharedInvalidations.count += 1
-    }
-    playerRoute.onObservation?(
-      AudioRouteObservation(key: playerRoute.key, phase: .firstApplied, peakLevel: 0.3))
-    #expect(sharedInvalidations.count == 1)
     await controller.shutdown()
   }
 
@@ -184,7 +171,6 @@ struct AudioControllerPeakMeterTests {
       AudioRouteObservation(key: route.key, phase: .firstApplied, peakLevel: 0.75))
     #expect(controller.peakProjectionRouteVisits == 1)
     #expect(meter.peakLevel == 0.75)
-    #expect(controller.routePeakLevels[route.key] == 0.75)
     #expect(meter.peakLevel == referencePeak(controller, identifier: player.identifier))
 
     controller.peakProjectionRouteVisits = 0

@@ -656,7 +656,7 @@ struct AudioControllerLifecycleTests {
       let current = try #require(runtime.handle(uid))
       current.onObservation?(
         AudioRouteObservation(key: current.key, phase: .firstApplied, peakLevel: 0.5))
-      #expect(controller.routePeakLevels == [current.key: 0.5])
+      #expect(controller.peakMeter(for: application.identifier).peakLevel == 0.5)
       #expect(controller.routeObservations.count == 1)
       #expect(controller.routeObservations[current.key]?.phase == .firstApplied)
     }
@@ -678,7 +678,7 @@ struct AudioControllerLifecycleTests {
     #expect(controller.routeObservations[retainedFailureKey]?.phase == .retired)
     #expect(controller.routeObservations[retainedFailureKey]?.failure == bindingFailure)
     #expect(controller.routeObservations.count <= 2)
-    #expect(controller.routePeakLevels[retainedFailureKey] == nil)
+    #expect(controller.peakMeter(for: application.identifier).peakLevel == nil)
 
     // 3. Many ephemeral apps vanishing keep global retired history bounded and clear peak levels.
     controller.observeApplications([])
@@ -696,7 +696,6 @@ struct AudioControllerLifecycleTests {
       controller.observeApplications([])
       while !handle.retired { await Task.yield() }
     }
-    #expect(controller.routePeakLevels.isEmpty)
     #expect(controller.routeObservations.count <= 64)
     await controller.shutdown()
   }

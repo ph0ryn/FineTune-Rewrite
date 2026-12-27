@@ -96,14 +96,14 @@ public final class OutputDevicePolicyController {
       if observationFailure != observedFailure { observationFailure = observedFailure }
       return
     }
-    let current = Set(availableUIDs)
-    guard current.count == availableUIDs.count, !current.contains(""),
-      bluetoothUIDs.isSubset(of: current), airPlayUIDs.isSubset(of: current)
-    else {
+    let current: Set<String>
+    switch DeviceTopologyValidation.validate(
+      availableUIDs: availableUIDs, subsets: [bluetoothUIDs, airPlayUIDs],
+      stage: "output-observation", label: "Output")
+    {
+    case .success(let validated): current = validated
+    case .failure(let observedFailure):
       explicitSelection?.canCorrect = false
-      let observedFailure = AudioRouteFailure(
-        kind: .bindingChanged, stage: "output-observation",
-        message: "Output observation contains invalid or inconsistent UID bindings.")
       if observationFailure != observedFailure { observationFailure = observedFailure }
       return
     }
@@ -326,8 +326,6 @@ public final class OutputDevicePolicyController {
 
   private func recordFailure(_ error: any Error) {
     failureRevision &+= 1
-    operationFailure =
-      error as? AudioRouteFailure
-      ?? AudioRouteFailure(stage: "output-write", message: String(describing: error))
+    operationFailure = .wrapping(error, stage: "output-write")
   }
 }

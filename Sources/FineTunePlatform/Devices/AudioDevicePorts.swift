@@ -24,14 +24,6 @@ public protocol AudioProcessMonitoring: AnyObject {
   func stop()
 }
 
-/// Platform-only OS identity around the OS-independent runtime-control port.
-@MainActor
-public protocol ProcessTapControlling: AudioRouteControlling {
-  var app: AudioApp { get }
-  var currentDeviceUIDs: [String] { get }
-  var currentDeviceUID: String? { get }
-}
-
 @MainActor
 public protocol DeviceVolumeProviding: AnyObject {
   var defaultDeviceID: AudioDeviceID { get }

@@ -22,18 +22,18 @@ struct RouteObservationProjectionTests {
   func wholesaleAssignmentBumpsRevisionOnce() {
     let controller = makeController()
     controller.routeObservations = [
-      first: AudioRouteObservation(key: first, phase: .accepted, peakLevel: 0.25),
-      second: AudioRouteObservation(key: second, phase: .accepted, peakLevel: 0.5),
+      first: AudioRouteObservation(key: first, phase: .firstApplied, peakLevel: 0.25),
+      second: AudioRouteObservation(key: second, phase: .firstApplied, peakLevel: 0.5),
     ]
     let revision = controller.routeDiagnosticRevision
-    #expect(controller.routePeakLevels == [first: 0.25, second: 0.5])
+    #expect(controller.peakMeter(for: "fixture.app").peakLevel == 0.5)
 
     // Meter-only updates never change lifecycle diagnostics, so the revision stays put.
     controller.routeObservations = [
-      first: AudioRouteObservation(key: first, phase: .accepted, peakLevel: 0.75),
-      second: AudioRouteObservation(key: second, phase: .accepted, peakLevel: 0.9),
+      first: AudioRouteObservation(key: first, phase: .firstApplied, peakLevel: 0.75),
+      second: AudioRouteObservation(key: second, phase: .firstApplied, peakLevel: 0.9),
     ]
-    #expect(controller.routePeakLevels == [first: 0.75, second: 0.9])
+    #expect(controller.peakMeter(for: "fixture.app").peakLevel == 0.9)
     #expect(controller.routeDiagnosticRevision == revision)
 
     // Two keys changing lifecycle state in one assignment is still a single invalidation.
@@ -54,7 +54,7 @@ struct RouteObservationProjectionTests {
     let revision = controller.routeDiagnosticRevision
 
     controller.routeObservations = [:]
-    #expect(controller.routePeakLevels.isEmpty)
+    #expect(controller.peakMeter(for: "fixture.app").peakLevel == nil)
     #expect(controller.routeDiagnosticRevision == revision &+ 1)
   }
 }

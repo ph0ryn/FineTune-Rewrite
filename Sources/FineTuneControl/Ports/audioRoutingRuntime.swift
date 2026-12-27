@@ -1,5 +1,29 @@
 import FineTuneDomain
 
+/// Fully prepared processing values passed to a runtime before it can start producing audio.
+public struct TapInitialState: Equatable, Sendable {
+  public var eqSettings: EQSettings
+  public var autoEQProfile: AutoEQProfile?
+  public var autoEQPreampEnabled: Bool
+  public var loudnessVolume: Float
+  public var loudnessCompensationEnabled: Bool
+  public var loudnessEqualizerSettings: LoudnessEqualizerSettings
+
+  public init(
+    eqSettings: EQSettings = .flat, autoEQProfile: AutoEQProfile? = nil,
+    autoEQPreampEnabled: Bool = false, loudnessVolume: Float = 1,
+    loudnessCompensationEnabled: Bool = false,
+    loudnessEqualizerSettings: LoudnessEqualizerSettings = .init()
+  ) {
+    self.eqSettings = eqSettings
+    self.autoEQProfile = autoEQProfile
+    self.autoEQPreampEnabled = autoEQPreampEnabled
+    self.loudnessVolume = loudnessVolume
+    self.loudnessCompensationEnabled = loudnessCompensationEnabled
+    self.loudnessEqualizerSettings = loudnessEqualizerSettings
+  }
+}
+
 /// Identity of one independently owned output execution, not an OS object identifier.
 public struct AudioRouteKey: Hashable, Sendable {
   public let appIdentifier: String
@@ -104,6 +128,11 @@ public struct AudioRouteFailure: Error, Equatable, Sendable {
     self.code = code
     self.message = message
     self.scope = scope
+  }
+
+  public static func wrapping(_ error: any Error, stage: String) -> AudioRouteFailure {
+    error as? AudioRouteFailure
+      ?? AudioRouteFailure(stage: stage, message: String(describing: error))
   }
 }
 

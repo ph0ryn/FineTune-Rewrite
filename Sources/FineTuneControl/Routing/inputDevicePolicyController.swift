@@ -55,14 +55,13 @@ public final class InputDevicePolicyController {
       if observationFailure != observedFailure { observationFailure = observedFailure }
       return
     }
-    let current = Set(availableUIDs)
-    guard current.count == availableUIDs.count, !current.contains(""),
-      builtInUIDs.isSubset(of: current), bluetoothUIDs.isSubset(of: current),
-      builtInUIDs.isDisjoint(with: bluetoothUIDs)
-    else {
-      let observedFailure = AudioRouteFailure(
-        kind: .bindingChanged, stage: "input-observation",
-        message: "Input observation contains invalid or inconsistent UID bindings.")
+    let current: Set<String>
+    switch DeviceTopologyValidation.validate(
+      availableUIDs: availableUIDs, subsets: [builtInUIDs, bluetoothUIDs],
+      disjointPair: (builtInUIDs, bluetoothUIDs), stage: "input-observation", label: "Input")
+    {
+    case .success(let validated): current = validated
+    case .failure(let observedFailure):
       if observationFailure != observedFailure { observationFailure = observedFailure }
       return
     }
@@ -227,7 +226,6 @@ public final class InputDevicePolicyController {
   }
 
   private func routeFailure(_ error: any Error) -> AudioRouteFailure {
-    error as? AudioRouteFailure
-      ?? AudioRouteFailure(stage: "input-write", message: String(describing: error))
+    .wrapping(error, stage: "input-write")
   }
 }
