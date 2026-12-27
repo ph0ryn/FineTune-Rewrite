@@ -27,7 +27,7 @@ enum ScrollWheelStep {
   }
 }
 
-private struct ScrollWheelAdjustment<Value: BinaryFloatingPoint>: NSViewRepresentable {
+struct ScrollWheelAdjustment<Value: BinaryFloatingPoint>: NSViewRepresentable {
   @Binding var value: Value
   let range: ClosedRange<Value>
 
@@ -36,18 +36,28 @@ private struct ScrollWheelAdjustment<Value: BinaryFloatingPoint>: NSViewRepresen
   }
 
   func updateNSView(_ nsView: ScrollInputView, context: Context) {
+    guard context.environment.isEnabled else {
+      nsView.adjust = nil
+      return
+    }
     nsView.adjust = { event in
+      let current = value
+      var next = current
       ScrollWheelStep.apply(
-        event: event, value: &value, sensitivity: (range.upperBound - range.lowerBound) / 200,
+        event: event, value: &next, sensitivity: (range.upperBound - range.lowerBound) / 200,
         in: range
       )
+      if next != current { value = next }
     }
   }
 
   /// A local monitor is scoped to this view's hover region and removed with the view.
   final class ScrollInputView: NSView {
-    var adjust: ((NSEvent) -> Void)?
+    var adjust: ((NSEvent) -> Void)? {
+      didSet { updateMonitor() }
+    }
     private var monitor: Any?
+    private var hovered = false
 
     isolated deinit { removeMonitor() }
 
@@ -61,19 +71,34 @@ private struct ScrollWheelAdjustment<Value: BinaryFloatingPoint>: NSViewRepresen
     }
 
     override func mouseEntered(with event: NSEvent) {
+      hovered = true
+      updateMonitor()
+    }
+
+    private func updateMonitor() {
+      guard hovered, adjust != nil else {
+        removeMonitor()
+        return
+      }
       guard monitor == nil else { return }
       monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
-        guard let self, event.window === self.window,
+        guard let self, let adjust = self.adjust, event.window === self.window,
           self.bounds.contains(self.convert(event.locationInWindow, from: nil))
         else { return event }
-        self.adjust?(event)
+        adjust(event)
         return nil
       }
     }
 
-    override func mouseExited(with event: NSEvent) { removeMonitor() }
+    override func mouseExited(with event: NSEvent) {
+      hovered = false
+      removeMonitor()
+    }
     override func viewWillMove(toWindow newWindow: NSWindow?) {
-      if newWindow == nil { removeMonitor() }
+      if newWindow == nil {
+        hovered = false
+        removeMonitor()
+      }
       super.viewWillMove(toWindow: newWindow)
     }
 

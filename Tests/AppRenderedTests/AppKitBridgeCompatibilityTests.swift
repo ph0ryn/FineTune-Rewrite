@@ -97,6 +97,44 @@ struct UpstreamMenuBarPopupControllerCompatibilityTests {
   }
 }
 
+@Suite("Scroll-wheel slider input")
+@MainActor
+struct SliderWheelInputTests {
+  @Test("Wheel events respect disabled controls and never commit unchanged values")
+  func disabledAndClampedWheelEdits() throws {
+    let cgEvent = try #require(
+      CGEvent(
+        scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: 1, wheel2: 0, wheel3: 0))
+    let event = try #require(NSEvent(cgEvent: cgEvent))
+    var value = 0.5
+    var writes = 0
+    let binding = Binding<Double>(
+      get: { value },
+      set: {
+        value = $0
+        writes += 1
+      })
+    for enabled in [false, true] {
+      let fixture = try OffscreenHostFixture(
+        Slider(value: binding, in: 0...1).scrollWheelStep(binding, in: 0...1).disabled(!enabled),
+        width: 140, height: 32)
+      let bridge = try #require(
+        leafDescendants(of: fixture.host).compactMap {
+          $0 as? ScrollWheelAdjustment<Double>.ScrollInputView
+        }.first)
+      bridge.adjust?(event)
+      if enabled {
+        #expect(writes == 1 && value != 0.5)
+        value = value > 0.5 ? 1 : 0
+        bridge.adjust?(event)
+        #expect(writes == 1)
+      } else {
+        #expect(value == 0.5 && writes == 0)
+      }
+    }
+  }
+}
+
 // MARK: - HUDWindowController & HUD Smoke Tests
 
 @Suite("Upstream HUDWindowController AppKit Compatibility")
