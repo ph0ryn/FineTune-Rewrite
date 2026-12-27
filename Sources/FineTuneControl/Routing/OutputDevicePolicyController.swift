@@ -154,7 +154,8 @@ public final class OutputDevicePolicyController {
         now() < selection.deadline
       {
         if selection.didCorrect {
-          failExplicitSelection()
+          // The same snapshot can arrive repeatedly before the correction is acknowledged.
+          if pendingDefaultUID != selection.uid { failExplicitSelection() }
         } else {
           // Reserve the sole correction before the writer, which may acknowledge reentrantly.
           explicitSelection?.didCorrect = true
@@ -195,14 +196,18 @@ public final class OutputDevicePolicyController {
         }
         if priorityUID == uid {
           try request(uid)
+          if defaultUID != uid { restoredThisObserve = true }
         } else if defaultUID == uid, !ownEcho {
           try restoreIntendedDefault()
-          restoredGraceUID = uid
           restoredThisObserve = true
         }
         pendingGrace = (uid, bluetoothUIDs.contains(uid))
       }
-      if let pendingGrace { grace.start(uid: pendingGrace.uid, bluetooth: pendingGrace.bluetooth) }
+      if let pendingGrace {
+        // All devices in this batch share the same one-write allowance.
+        if restoredThisObserve { restoredGraceUID = pendingGrace.uid }
+        grace.start(uid: pendingGrace.uid, bluetooth: pendingGrace.bluetooth)
+      }
       guard defaultChanged, !ownEcho, let defaultUID else { return }
       if let pending = grace.uid, defaultUID == pending, !restoredThisObserve {
         if restoredGraceUID == pending {

@@ -249,6 +249,40 @@ struct OutputDevicePolicyTests {
     #expect(policy.lastFailure == nil && policy.routingDecision() == .routeToApprovedUID("B"))
   }
 
+  @Test("Repeated snapshots while the Bluetooth correction is pending are not another rebound")
+  func duplicateWhileCorrecting() throws {
+    var writes: [String] = []
+    let policy = OutputDevicePolicyController(
+      settings: makeStore(["A", "B"]), setDefaultOutput: { writes.append($0) })
+    defer { policy.suspend() }
+    policy.observe(availableUIDs: ["A", "B"], defaultUID: "B", bluetoothUIDs: ["B"])
+    try policy.selectDefaultOutput(uid: "A")
+    policy.observe(availableUIDs: ["A", "B"], defaultUID: "A", bluetoothUIDs: ["B"])
+    for _ in 0..<3 {
+      policy.observe(availableUIDs: ["A", "B"], defaultUID: "B", bluetoothUIDs: ["B"])
+    }
+    #expect(writes == ["A", "A"])
+    #expect(policy.pendingDefaultUID == "A")
+    #expect(policy.lastFailure == nil)
+    policy.observe(availableUIDs: ["A", "B"], defaultUID: "A", bluetoothUIDs: ["B"])
+    #expect(policy.pendingDefaultUID == nil && policy.lastFailure == nil)
+  }
+
+  @Test("A single connection batch cannot rewrite the default again after priority was applied")
+  func mixedPriorityConnectionBatch() {
+    var writes: [String] = []
+    let policy = OutputDevicePolicyController(
+      settings: makeStore(["high", "current", "low"]), setDefaultOutput: { writes.append($0) })
+    defer { policy.suspend() }
+    policy.observe(availableUIDs: ["current"], defaultUID: "current", bluetoothUIDs: [])
+    let uids = ["current", "low", "high"]
+    for uid in ["current", "high", "low"] {
+      policy.observe(availableUIDs: uids, defaultUID: uid, bluetoothUIDs: ["low"])
+    }
+    #expect(writes == ["high"])
+    #expect(policy.intendedDefaultUID == "low")
+  }
+
   @Test("A rebound correction reserves its own acknowledgement before a reentrant writer")
   func correctiveEchoMayArriveInsideTheWriter() throws {
     let store = makeStore(["A", "B"])
