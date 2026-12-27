@@ -234,8 +234,9 @@ final class ProductionRoot {
       tapInstaller: SystemMediaKeyTap(),
       readDevice: {
         let id = output.defaultDeviceID
-        guard output.hasCurrentDefaultOutput,
+        guard devices.observation.health == .healthy, output.hasCurrentDefaultOutput,
           let device = devices.outputDevices.first(where: { $0.id == id }),
+          device.uid == output.defaultDeviceUID,
           let gain = output.volumes[id], let muted = output.muteStates[id]
         else { return nil }
         return MediaKeyDeviceSnapshot(

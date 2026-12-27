@@ -544,6 +544,38 @@ struct UpstreamMediaKeyMonitorHandlerCompatibilityTests {
     #expect(muteFeedbackCalls == 0)
   }
 
+  @Test("An unavailable or unknown output passes the volume key through without a HUD")
+  func missingDevicePassesThrough() throws {
+    let hud = CompatMediaKeyHUD()
+    let tap = CompatMediaKeyTapInstaller(installSucceeds: true)
+    let decoder = CompatStubDecoder()
+    decoder.nextEvent = .volumeUp(isRepeat: false)
+    var snapshot: MediaKeyDeviceSnapshot?
+    var reads = 0
+    let monitor = MediaKeyMonitor(
+      decoder: decoder, settingsManager: makeCompatSettingsManager(),
+      accessibility: CompatAccessibilityTrust(isTrusted: true), hudController: hud,
+      popupVisibility: PopupVisibilityService(), mediaKeyStatus: MediaKeyStatus(),
+      tapInstaller: tap,
+      readDevice: {
+        reads += 1
+        return snapshot
+      },
+      writeVolume: { _, _ in true }, writeMute: { _, _ in true })
+    monitor.start()
+    defer { monitor.stop() }
+    let handle = try #require(tap.onDataHandler)
+    #expect(!handle(0, false, false))
+    snapshot = MediaKeyDeviceSnapshot(
+      id: kAudioObjectUnknown, tier: .hardware, name: "Unknown", gain: 0.25, muted: false)
+    #expect(!handle(0, false, false))
+    #expect(hud.swallowed == 0 && hud.showCallCount == 0)
+    snapshot = MediaKeyDeviceSnapshot(
+      id: 7, tier: .hardware, name: "Desk", gain: 0.25, muted: false)
+    #expect(handle(0, false, false))
+    #expect(hud.swallowed == 1 && hud.showCallCount == 1 && reads == 3)
+  }
+
   @Test(
     "Installed HID callback applies control plan, stays inert after stop, and marks failed install offline"
   )

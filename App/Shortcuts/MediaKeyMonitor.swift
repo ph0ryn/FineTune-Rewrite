@@ -110,15 +110,10 @@ final class MediaKeyMonitor {
 
   private func process(data1: Int, shiftHeld: Bool, optionHeld: Bool) -> Bool {
     guard installed, settingsManager.appSettings.mediaKeyControlEnabled,
-      let event = decoder.decode(data1: data1)
+      let event = decoder.decode(data1: data1),
+      let device = readDevice(), device.id != kAudioObjectUnknown
     else { return false }
     hudController.swallowObserved()
-    handle(event, shiftHeld: shiftHeld, optionHeld: optionHeld)
-    return true
-  }
-
-  func handle(_ event: MediaKeyEvent, shiftHeld: Bool = false, optionHeld: Bool = false) {
-    guard let device = readDevice(), device.id != kAudioObjectUnknown else { return }
     handleCore(
       event: event, deviceID: device.id, tier: device.tier, deviceName: device.name,
       currentVolume: device.gain, currentMute: device.muted,
@@ -127,6 +122,7 @@ final class MediaKeyMonitor {
         self?.feedbackPlayer?.requestFeedback(
           gain: gain, shiftHeld: shiftHeld, optionHeld: optionHeld)
       })
+    return true
   }
 
   func handleCore(
