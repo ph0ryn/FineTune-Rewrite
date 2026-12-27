@@ -272,6 +272,40 @@ struct AudioObservationTests {
     source.monitor.stop()
   }
 
+  @Test("Failed device discovery recovers without an existing listener", arguments: [true, false])
+  func deviceStartupRetry(readFailure: Bool) throws {
+    let source = DeviceObservationFixture()
+    if readFailure {
+      source.reader.failure = ObservationTestError.reader
+    } else {
+      source.observer.failure = ObservationTestError.registration
+    }
+    source.monitor.start()
+    #expect(source.monitor.lastError != nil && source.observer.registrations.isEmpty)
+    let retry = try #require(source.clock.tick)
+    let revision = source.monitor.observation.revision
+    source.clock.fire()
+    #expect(source.monitor.observation.revision == revision && source.clock.schedules == 1)
+    source.reader.failure = nil
+    source.observer.failure = nil
+    source.clock.fire()
+    #expect(source.monitor.observation.health == .healthy)
+    #expect(source.monitor.outputDevices.map(\.uid) == ["device"])
+    #expect(!source.observer.registrations.isEmpty && source.clock.cancelled == 1)
+    let reads = source.reader.reads
+    retry(.success(()))
+    #expect(source.reader.reads == reads)
+    source.reader.failure = ObservationTestError.reader
+    source.monitor.refresh()
+    let late = try #require(source.clock.tick)
+    #expect(source.clock.schedules == 2)
+    source.monitor.stop()
+    #expect(source.clock.cancelled == 2)
+    let stoppedReads = source.reader.reads
+    late(.success(()))
+    #expect(source.reader.reads == stoppedReads && source.monitor.observation.health == .notStarted)
+  }
+
   @Test("Input physical changes on a duplex UID do not invalidate its unchanged output binding")
   func duplexRoleRevisions() throws {
     let source = DeviceObservationFixture()
@@ -395,6 +429,7 @@ final class ObservationTestDeviceReader: AudioDeviceInventoryReading {
 final class DeviceObservationFixture {
   let reader = ObservationTestDeviceReader()
   let observer = ObservationTestObserver()
+  let clock = ObservationTestClock()
   let monitor: AudioDeviceMonitor
-  init() { monitor = AudioDeviceMonitor(inventory: reader, observer: observer) }
+  init() { monitor = AudioDeviceMonitor(inventory: reader, observer: observer, clock: clock) }
 }
