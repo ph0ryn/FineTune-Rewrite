@@ -363,6 +363,27 @@ struct PersistenceTests {
       })
   }
 
+  @Test("An inaccessible settings path cannot be treated as a new installation")
+  func inaccessibleSettingsPath() throws {
+    let root = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let directory = root.appendingPathComponent("config")
+    // A non-directory parent produces an I/O error even when the test has elevated permissions.
+    try Data().write(to: directory)
+    let manager = SettingsManager(directory: directory, launchAtLoginService: LoginSpy())
+    #expect(manager.lastLoadError != nil)
+
+    try FileManager.default.removeItem(at: directory)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let file = directory.appendingPathComponent("settings.json")
+    let original = Data(#"{"version":12,"appVolumes":{"app":0.25}}"#.utf8)
+    try original.write(to: file)
+    manager.setVolume(for: "another", to: 0.5)
+    manager.flushSync()
+    #expect(manager.lastSaveError != nil)
+    #expect(try Data(contentsOf: file) == original)
+  }
+
   @Test("Missing-file initialization does not create files or call the login service")
   func missingFileHasNoSideEffects() throws {
     let directory = try temporaryDirectory()

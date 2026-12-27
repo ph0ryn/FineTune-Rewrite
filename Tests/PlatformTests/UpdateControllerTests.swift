@@ -468,6 +468,15 @@ struct UpdateControllerTests {
     controller.stop()
   }
 
+  @Test("An inaccessible update state path is a load error")
+  func inaccessibleUpdatePath() throws {
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try Data().write(to: file)
+    defer { try? FileManager.default.removeItem(at: file) }
+    let store = FileUpdateCheckStateStore(directory: file)
+    #expect(throws: CocoaError.self) { try store.load() }
+  }
+
   @Test("The file store round-trips state and defaults to automatic checks")
   func fileStorePersistence() throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(

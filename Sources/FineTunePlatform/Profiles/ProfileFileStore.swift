@@ -129,17 +129,6 @@ public final class ProfileFileStore: ProfileFileStoring {
     }
   }
 
-  /// Only a documented missing-file error means absence; permission/path/I/O failures stay thrown.
-  private func allowingMissingFile<Value>(_ operation: () throws -> Value) throws -> Value? {
-    do {
-      return try operation()
-    } catch let error as CocoaError
-      where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile
-    {
-      return nil
-    }
-  }
-
   private func profileURL(directory: URL, id: String, extension suffix: String) throws -> URL {
     try Self.validateIdentifier(id)
     return directory.appendingPathComponent(id).appendingPathExtension(suffix)

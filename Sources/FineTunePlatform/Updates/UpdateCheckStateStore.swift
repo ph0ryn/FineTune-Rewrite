@@ -35,8 +35,8 @@ public struct FileUpdateCheckStateStore: UpdateCheckStateStore {
   }
 
   public func load() throws -> UpdateCheckState? {
-    guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-    return try JSONDecoder().decode(UpdateCheckState.self, from: Data(contentsOf: url))
+    guard let data = try allowingMissingFile({ try Data(contentsOf: url) }) else { return nil }
+    return try JSONDecoder().decode(UpdateCheckState.self, from: data)
   }
 
   public func save(_ state: UpdateCheckState) throws {

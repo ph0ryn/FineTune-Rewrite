@@ -14,8 +14,8 @@ struct SettingsFileStore: Sendable {
   }
 
   func load() throws -> SavedSettings? {
-    guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-    return try JSONDecoder().decode(SavedSettings.self, from: Data(contentsOf: url))
+    guard let data = try allowingMissingFile({ try Data(contentsOf: url) }) else { return nil }
+    return try JSONDecoder().decode(SavedSettings.self, from: data)
   }
 
   func backupInvalidFile() throws {
