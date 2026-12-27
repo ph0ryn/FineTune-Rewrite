@@ -62,7 +62,7 @@ final class MoveOnlyDragHandleView: NSView, NSDraggingSource {
   }
 
   override func hitTest(_ point: NSPoint) -> NSView? {
-    bounds.contains(point) ? self : nil
+    super.hitTest(point) == nil ? nil : self
   }
 
   override func mouseDown(with event: NSEvent) {

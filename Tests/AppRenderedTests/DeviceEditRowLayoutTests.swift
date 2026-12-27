@@ -12,6 +12,16 @@ import Testing
 @Suite("Priority edit row layout")
 @MainActor
 struct DeviceEditRowLayoutTests {
+  @Test("An offset drag handle accepts only hits in its frame")
+  func dragHandleHitTesting() {
+    let parent = NSView(frame: NSRect(x: 0, y: 0, width: 200, height: 100))
+    let handle = MoveOnlyDragHandleView(frame: NSRect(x: 50, y: 40, width: 24, height: 24))
+    parent.addSubview(handle)
+    parent.layoutSubtreeIfNeeded()
+    #expect(parent.hitTest(NSPoint(x: 62, y: 52)) === handle)
+    #expect(parent.hitTest(NSPoint(x: 12, y: 12)) === parent)
+  }
+
   @Test(
     "Edit rows expose no volume or priority text fields",
     arguments: [MenuBarPopupSize.compact, .comfortable, .spacious])
