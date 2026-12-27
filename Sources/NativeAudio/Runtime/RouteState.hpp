@@ -19,6 +19,9 @@ namespace finetune::runtime {
 
 static_assert(std::atomic<bool>::is_always_lock_free);
 
+enum class RenderAdmission : std::uint8_t { preparing, muted, permitted, closed };
+static_assert(std::atomic<RenderAdmission>::is_always_lock_free);
+
 struct RenderState {
     // Control plane: installed or read by the serialized NRT owner and only read by callbacks
     // (aside from explicit invalidation). Keeping it on separate cache lines stops NRT reads
@@ -32,7 +35,8 @@ struct RenderState {
         std::unique_ptr<float[]> input, output;
         AudioObjectID aggregate = kAudioObjectUnknown;
         float coefficient = 1;
-        std::atomic<bool> ready{false}, permit{false}, invalidated{false};
+        std::atomic<RenderAdmission> admission{RenderAdmission::preparing};
+        std::atomic<bool> invalidated{false};
         std::atomic<std::uint64_t> minimumRevision{0};
         std::atomic<bool> invalidationClaimed{false}, invalidationReady{false};
         // Written once by the claimant, then immutable.
@@ -157,6 +161,7 @@ void releaseOwner(FTNativeRoute *route);
 FTNativeError binding(FTNativeRoute &route);
 FTNativeError updateRoute(FTNativeRoute &route, const FTNativeOutputState &state);
 FTNativeError activeOutputError(FTNativeRoute &route);
+FTNativeError publishAdmission(FTNativeRoute &route, std::uint64_t revision, bool permitted);
 FTNativeError startRoute(FTNativeRoute &route, const FTNativeOutputState &state, bool permitted);
 
 } // namespace finetune::runtime

@@ -116,6 +116,39 @@ void activeMemberChangeBlocksHandoff() {
     CHECK(hal.resources() == 0);
 }
 
+void closedDuringHandoff() {
+    inputs = 2;
+    for (bool cancel : {true, false}) {
+        resetFixture();
+        auto initial = state();
+        auto candidate = prepare(request(initial));
+        REQUIRE(candidate && !hal.listeners.empty() && !hal.ios.empty());
+        FTNativeError error{};
+        CHECK(ft_native_route_start_muted(candidate.get(), &initial, &error) == FT_NATIVE_OK);
+        Signal signal;
+        const auto io = hal.ios.back();
+        signal.render(io);
+        REQUIRE(snapshot(candidate).phase == FT_NATIVE_ARMED);
+        hal.onActiveMembersRead = [&] {
+            if (cancel)
+                ft_native_route_cancel(candidate.get());
+            else {
+                const auto listener = hal.listeners.front();
+                CHECK(listener.callback(listener.object, 1, &listener.property, listener.data) ==
+                      noErr);
+            }
+        };
+        auto latest = state(2);
+        CHECK(ft_native_route_commit(candidate.get(), &latest, &error) == FT_NATIVE_FAILED);
+        CHECK(error.kind == (cancel ? FT_NATIVE_CANCELLED : FT_NATIVE_BINDING_CHANGED));
+        CHECK(snapshot(candidate).phase == FT_NATIVE_ROUTE_FAILED);
+        signal.render(io);
+        CHECK(signal.zero());
+        candidate.reset();
+        CHECK(hal.resources() == 0);
+    }
+}
+
 void capabilityAndCertificate() {
     inputs = 11;
     resetFixture();
@@ -571,11 +604,12 @@ void createTapZeroIDReportsBindingChanged() {
     CHECK(error.code == acquisitionError);
 }
 
-constexpr std::array<CaseUnit, 13> cases{{
+constexpr std::array<CaseUnit, 14> cases{{
     {"Tests/NativeHALContractTests/main.cpp::activeMemberMismatchRejected",
      activeMemberMismatchRejected},
     {"Tests/NativeHALContractTests/main.cpp::activeMemberChangeBlocksHandoff",
      activeMemberChangeBlocksHandoff},
+    {"Tests/NativeHALContractTests/main.cpp::closedDuringHandoff", closedDuringHandoff},
     {"Tests/NativeHALContractTests/main.cpp::latestCommitState", latestCommitState},
     {"Tests/NativeHALContractTests/main.cpp::acquisitionGuards", acquisitionGuards},
     {"Tests/NativeHALContractTests/main.cpp::capabilityAndCertificate", capabilityAndCertificate},

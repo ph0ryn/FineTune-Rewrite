@@ -34,7 +34,7 @@ void invalidate(RenderState &state, CallbackCookie cookie, FTNativeOperation ope
                 const FTNativeInvalidationSnapshot &metadata) noexcept {
     // Close render admission before diagnostics. The existing callback lease protects the
     // record through publication; reclamation still waits for this reader to leave.
-    state.control.permit.store(false, std::memory_order_release);
+    state.control.admission.store(RenderAdmission::closed, std::memory_order_release);
     recordError(state, failure(FT_NATIVE_BINDING_CHANGED, operation, invalidFormat));
     state.control.invalidated.store(true, std::memory_order_release);
     callbackSlots.close(cookie);
@@ -153,8 +153,8 @@ OSStatus audioCallback(AudioObjectID device, const AudioTimeStamp *now,
         return noErr;
     }
     auto &state = *static_cast<RenderState *>(lease.context());
-    if (!state.control.ready.load(std::memory_order_acquire) ||
-        state.control.invalidated.load(std::memory_order_acquire)) {
+    const auto admission = state.control.admission.load(std::memory_order_acquire);
+    if (admission == RenderAdmission::preparing || admission == RenderAdmission::closed) {
         clearOutput(output);
         return noErr;
     }
@@ -285,7 +285,8 @@ OSStatus audioCallback(AudioObjectID device, const AudioTimeStamp *now,
                                             std::memory_order_release);
     }
     arm();
-    const bool permitRequested = state.control.permit.load(std::memory_order_acquire);
+    const bool permitRequested =
+        state.control.admission.load(std::memory_order_acquire) == RenderAdmission::permitted;
     const auto required = state.control.minimumRevision.load(std::memory_order_acquire);
     const bool permitted = permitRequested && state.realtime.installedRevision >= required &&
                            state.realtime.cachedLevels.revision >= required;

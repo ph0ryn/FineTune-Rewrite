@@ -3,6 +3,7 @@
 #include "../../Sources/NativeAudio/Runtime/StreamLayout.hpp"
 #include <algorithm>
 #include <cstring>
+#include <functional>
 #include <string>
 #include <unistd.h>
 #include <vector>
@@ -79,6 +80,7 @@ struct FakeHAL {
     std::uint32_t creates = 0, starts = 0, stops = 0, nextID = 1000, listenerAttempts = 0;
     // Empty activeMembers with activeMembersSet=false models the healthy single-member state.
     bool activeMembersSet = false;
+    std::function<void()> onActiveMembersRead;
     std::vector<AudioObjectID> activeMembers;
     OSStatus activeMembersStatus = noErr;
     std::vector<Tap> taps;
@@ -272,6 +274,8 @@ struct FakeHAL {
         a.activeSubDevices = [](void *c, AudioObjectID device,
                                 std::vector<AudioObjectID> &members) -> OSStatus {
             auto &f = at(c);
+            if (f.onActiveMembersRead)
+                f.onActiveMembersRead();
             if (f.activeMembersStatus != noErr)
                 return f.activeMembersStatus;
             if (f.activeMembersSet) {

@@ -53,12 +53,10 @@ extern "C" FTNativeResult ft_native_route_commit(FTNativeRoute *route,
             // An armed silent route may have survived an unnoticed topology change; verify the
             // active output member read-only instead of rewriting stream usage on running IO.
             problem = activeOutputError(*route);
-        if (problem.kind == FT_NATIVE_NO_FAILURE) {
-            route->render->control.minimumRevision.store(state->revision,
-                                                         std::memory_order_release);
-            route->render->control.permit.store(true, std::memory_order_release);
+        if (problem.kind == FT_NATIVE_NO_FAILURE)
+            problem = publishAdmission(*route, state->revision, true);
+        if (problem.kind == FT_NATIVE_NO_FAILURE)
             route->phase = FT_NATIVE_COMMITTED;
-        }
     }
     if (problem.kind == FT_NATIVE_NO_FAILURE)
         return FT_NATIVE_OK;
@@ -86,7 +84,7 @@ extern "C" void ft_native_route_cancel(FTNativeRoute *route) {
     auto lease = callbackSlots.enter(route->cookie);
     if (lease)
         static_cast<RenderState *>(lease.context())
-            ->control.permit.store(false, std::memory_order_release);
+            ->control.admission.store(RenderAdmission::closed, std::memory_order_release);
     callbackSlots.close(route->cookie);
 }
 

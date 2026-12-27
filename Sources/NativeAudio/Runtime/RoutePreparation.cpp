@@ -166,7 +166,8 @@ FTNativeError binding(FTNativeRoute &route) {
                 failure(FT_NATIVE_BINDING_CHANGED, FT_NATIVE_RESOLVE_PROCESS, status);
             route.primary = error;
             route.phase = FT_NATIVE_ROUTE_FAILED;
-            route.render->control.permit.store(false, std::memory_order_release);
+            route.render->control.admission.store(RenderAdmission::closed,
+                                                  std::memory_order_release);
             route.render->realtime.peak.store(0, std::memory_order_relaxed);
             route.render->control.invalidated.store(true, std::memory_order_release);
             callbackSlots.close(
@@ -222,6 +223,21 @@ FTNativeError activeOutputError(FTNativeRoute &route) {
     return {};
 }
 
+FTNativeError publishAdmission(FTNativeRoute &route, std::uint64_t revision, bool permitted) {
+    auto &control = route.render->control;
+    // The serialized owner can advance admission, but cancellation or a listener can
+    // close it during any HAL read. Never reopen it for an already leased callback.
+    auto current = control.admission.load(std::memory_order_acquire);
+    const auto next = permitted ? RenderAdmission::permitted : RenderAdmission::muted;
+    control.minimumRevision.store(revision, std::memory_order_release);
+    if (current != RenderAdmission::closed &&
+        control.admission.compare_exchange_strong(current, next, std::memory_order_acq_rel))
+        return {};
+    if (route.cancelled.load(std::memory_order_acquire))
+        return failure(FT_NATIVE_CANCELLED, FT_NATIVE_INPUT);
+    return failure(FT_NATIVE_BINDING_CHANGED, FT_NATIVE_CERTIFY_FORMAT);
+}
+
 FTNativeError startRoute(FTNativeRoute &route, const FTNativeOutputState &state, bool permitted) {
     if (route.startAttempted)
         return failure(FT_NATIVE_FAILURE, FT_NATIVE_START, invalidInput);
@@ -238,13 +254,13 @@ FTNativeError startRoute(FTNativeRoute &route, const FTNativeOutputState &state,
     render.control.commands.apply(render.control.pipeline.get(), render.realtime.installedRevision,
                                   render.realtime.cachedFullLevels);
     render.control.commands.collect(); // NRT, before any active audio callback.
-    render.control.minimumRevision.store(state.revision, std::memory_order_release);
-    render.control.permit.store(permitted, std::memory_order_release);
-    render.control.ready.store(true, std::memory_order_release);
+    if (auto error = publishAdmission(route, state.revision, permitted);
+        error.kind != FT_NATIVE_NO_FAILURE)
+        return error;
     route.startAttempted = true;
     const auto status = route.api.start(route.api.context, route.aggregate, route.io);
     if (status != noErr) {
-        render.control.permit.store(false, std::memory_order_release);
+        render.control.admission.store(RenderAdmission::closed, std::memory_order_release);
         return failure(FT_NATIVE_FAILURE, FT_NATIVE_START, status);
     }
     route.phase = permitted ? FT_NATIVE_COMMITTED : FT_NATIVE_STARTED;
