@@ -813,6 +813,10 @@ private actor PresentationTransport: DeviceScriptRunning, BluetoothDeviceTranspo
   DDCDisplayTransport, ProfileHTTPTransport
 {
   private(set) var calls = 0
+  nonisolated func runBlocking(script: String) -> DeviceScriptResult {
+    DeviceScriptResult(status: 0, output: "")
+  }
+
   func run(script: String) async throws -> DeviceScriptResult {
     calls += 1
     throw PresentationFailure.unexpectedIO

@@ -13,6 +13,8 @@ public struct DeviceScriptResult: Equatable, Sendable {
 
 public protocol DeviceScriptRunning: Sendable {
   func run(script: String) async throws -> DeviceScriptResult
+  /// Complete earlier issued scripts before performing the synchronous termination restore.
+  func runBlocking(script: String) throws -> DeviceScriptResult
 }
 
 /// Explicit public-command host. Construction never starts a process or requests permission.
@@ -27,32 +29,7 @@ public final class SystemDeviceScriptRunner: DeviceScriptRunning, Sendable {
     return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { continuation in
         queue.async {
-          let process = Process()
-          let output = Pipe()
-          process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-          process.arguments = ["-e", script]
-          process.standardInput = FileHandle.nullDevice
-          process.standardOutput = output
-          process.standardError = output
-          defer { execution.finish() }
-          do {
-            try execution.prepare(process)
-            try process.run()
-            execution.didStart()
-            // A single stream avoids the stdout/stderr pipe-backpressure deadlock.
-            let data = try output.fileHandleForReading.readToEnd() ?? Data()
-            process.waitUntilExit()
-            try execution.checkCancellation()
-            continuation.resume(
-              returning: DeviceScriptResult(
-                status: process.terminationStatus, output: String(decoding: data, as: UTF8.self)))
-          } catch {
-            if process.isRunning {
-              process.terminate()
-              process.waitUntilExit()
-            }
-            continuation.resume(throwing: error)
-          }
+          continuation.resume(with: Result { try execution.run(script: script) })
         }
       }
     } onCancel: {
@@ -60,20 +37,10 @@ public final class SystemDeviceScriptRunner: DeviceScriptRunning, Sendable {
     }
   }
 
-  /// The AppKit will-terminate turn cannot await; this is the one synchronous execution.
-  public static func runBlocking(script: String) throws -> DeviceScriptResult {
-    let process = Process()
-    let output = Pipe()
-    process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-    process.arguments = ["-e", script]
-    process.standardInput = FileHandle.nullDevice
-    process.standardOutput = output
-    process.standardError = output
-    try process.run()
-    let data = (try? output.fileHandleForReading.readToEnd()) ?? Data()
-    process.waitUntilExit()
-    return DeviceScriptResult(
-      status: process.terminationStatus, output: String(decoding: data, as: UTF8.self))
+  /// The AppKit termination turn cannot await. This queue completes the child process
+  /// independently of the MainActor, including any cancelled write already in flight.
+  public func runBlocking(script: String) throws -> DeviceScriptResult {
+    try queue.sync { try ScriptExecution().run(script: script) }
   }
 }
 
@@ -83,14 +50,42 @@ private final class ScriptExecution: @unchecked Sendable {
   private var cancelled = false
   private var process: Process?
 
-  func prepare(_ process: Process) throws {
+  func run(script: String) throws -> DeviceScriptResult {
+    let child = Process()
+    let output = Pipe()
+    child.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+    child.arguments = ["-e", script]
+    child.standardInput = FileHandle.nullDevice
+    child.standardOutput = output
+    child.standardError = output
+    defer { finish() }
+    do {
+      try prepare(child)
+      try child.run()
+      didStart()
+      // A single stream avoids the stdout/stderr pipe-backpressure deadlock.
+      let data = try output.fileHandleForReading.readToEnd() ?? Data()
+      child.waitUntilExit()
+      try checkCancellation()
+      return DeviceScriptResult(
+        status: child.terminationStatus, output: String(decoding: data, as: UTF8.self))
+    } catch {
+      if child.isRunning {
+        child.terminate()
+        child.waitUntilExit()
+      }
+      throw error
+    }
+  }
+
+  private func prepare(_ process: Process) throws {
     lock.lock()
     defer { lock.unlock() }
     guard !cancelled else { throw CancellationError() }
     self.process = process
   }
 
-  func didStart() {
+  private func didStart() {
     lock.lock()
     defer { lock.unlock() }
     if cancelled, let process, process.isRunning { process.terminate() }
@@ -103,13 +98,13 @@ private final class ScriptExecution: @unchecked Sendable {
     if let process, process.isRunning { process.terminate() }
   }
 
-  func checkCancellation() throws {
+  private func checkCancellation() throws {
     lock.lock()
     defer { lock.unlock() }
     if cancelled { throw CancellationError() }
   }
 
-  func finish() {
+  private func finish() {
     lock.lock()
     defer { lock.unlock() }
     process = nil

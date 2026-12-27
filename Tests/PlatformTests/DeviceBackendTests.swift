@@ -265,8 +265,7 @@ struct DeviceBackendTests {
     let clock = ManualTestClock()
     let scripts = BackendScriptSpy(percent: 80)
     let backend = AlertVolumeBackend(
-      scriptRunner: scripts, clock: DeviceBackendClock { try await clock.sleep(for: $0) },
-      blockingScript: { _ in DeviceScriptResult(status: 0, output: "") })
+      scriptRunner: scripts, clock: DeviceBackendClock { try await clock.sleep(for: $0) })
     let mute = Task { try await backend.setVolume(0) }
     try await withFailureCleanup(
       operation: {
@@ -444,6 +443,10 @@ private actor BackendScriptSpy: DeviceScriptRunning {
     self.ignoreWrites = ignoreWrites
     self.writeStatus = writeStatus
     self.readOverride = readOverride
+  }
+
+  nonisolated func runBlocking(script: String) -> DeviceScriptResult {
+    DeviceScriptResult(status: 0, output: "")
   }
 
   func run(script: String) async throws -> DeviceScriptResult {

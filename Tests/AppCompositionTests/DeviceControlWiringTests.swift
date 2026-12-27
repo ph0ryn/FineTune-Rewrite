@@ -420,8 +420,7 @@ private final class SilencingFixture {
     settings = SettingsManager(
       directory: directory, launchAtLoginService: SilencingLoginService())
     alertVolume = AlertVolumeBackend(
-      scriptRunner: scripts, clock: DeviceBackendClock { _ in },
-      blockingScript: { [scripts] script in scripts.runBlocking(script: script) })
+      scriptRunner: scripts, clock: DeviceBackendClock { _ in })
     silencing = SystemAlertSilencing(alertVolume: alertVolume, settings: settings)
   }
 
@@ -752,6 +751,10 @@ nonisolated private final class WiringHAL: AudioDevicePropertyReading,
 
 private actor WiringAsyncPorts: DeviceScriptRunning, BluetoothDeviceTransport, DDCDisplayTransport {
   var closes = 0
+  nonisolated func runBlocking(script: String) -> DeviceScriptResult {
+    DeviceScriptResult(status: 0, output: "")
+  }
+
   func run(script: String) async throws -> DeviceScriptResult {
     DeviceScriptResult(status: 0, output: "0\n")
   }

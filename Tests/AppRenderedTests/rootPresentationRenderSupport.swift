@@ -184,6 +184,10 @@ nonisolated final class RootRenderHAL: AudioDevicePropertyReading,
 actor RootRenderTransport: DeviceScriptRunning, BluetoothDeviceTransport, DDCDisplayTransport,
   ProfileHTTPTransport
 {
+  nonisolated func runBlocking(script: String) -> DeviceScriptResult {
+    DeviceScriptResult(status: 0, output: "")
+  }
+
   func run(script: String) async throws -> DeviceScriptResult {
     throw RootRenderFailure.unexpectedIO
   }
