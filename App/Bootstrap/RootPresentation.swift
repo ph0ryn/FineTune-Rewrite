@@ -148,9 +148,6 @@ final class RootPresentation {
     diagnostics: DiagnosticMessageProjector
   ) -> MixerAppPresentation {
     let settings = graph.settings
-    let savedUID = settings.getDeviceRouting(for: identifier)
-    let selected =
-      settings.getSelectedDeviceUIDs(for: identifier) ?? Set(savedUID.map { [$0] } ?? [])
     return MixerAppPresentation(
       id: identifier, name: name, icon: icon, isActive: isActive,
       gain: graph.controller.gain(for: identifier),
@@ -158,7 +155,7 @@ final class RootPresentation {
       boost: graph.controller.boost(for: identifier),
       selectionMode: settings.getDeviceSelectionMode(for: identifier) ?? .single,
       isFollowingDefault: settings.isFollowingDefault(for: identifier),
-      selectedDeviceUIDs: selected,
+      selectedDeviceUIDs: graph.controller.selectedDeviceUIDs(for: identifier),
       eqSettings: settings.getEQSettings(for: identifier), isPinned: settings.isPinned(identifier),
       isIgnored: settings.isIgnored(identifier),
       routeStatus: diagnostics.routeStatus(

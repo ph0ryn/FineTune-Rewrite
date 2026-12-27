@@ -6,7 +6,7 @@ struct RoutePlanner {
   let settingsStore: any AudioControlSettingsStore
   let profileLookup: @MainActor (String) -> AutoEQProfile?
 
-  func orderedUIDs(_ values: Set<String>) -> [String] {
+  private func orderedUIDs(_ values: Set<String>) -> [String] {
     if values.count <= 1 { return Array(values) }
     let priority = settingsStore.devicePriorityOrder
     var ranks: [String: Int] = [:]
@@ -19,28 +19,42 @@ struct RoutePlanner {
     }
   }
 
+  func selection(
+    _ values: Set<String>, mode: DeviceSelectionMode,
+    available: [String: AudioOutputDescriptor]
+  ) -> [String] {
+    let ordered = orderedUIDs(values)
+    guard mode == .single, ordered.count > 1 else { return ordered }
+    // Match the output a single route would use. With every choice offline, retain one
+    // explicit UID so reconnecting it still restores the user's selection.
+    return [ordered.first { available[$0] != nil } ?? ordered[0]]
+  }
+
+  /// An absent explicit selection follows the policy-approved default.
+  func savedSelection(
+    for identifier: String, available: [String: AudioOutputDescriptor]
+  ) -> [String]? {
+    guard !settingsStore.isFollowingDefault(for: identifier) else { return nil }
+    let values =
+      settingsStore.getSelectedDeviceUIDs(for: identifier)
+      ?? Set(settingsStore.getDeviceRouting(for: identifier).map { [$0] } ?? [])
+    return selection(
+      values, mode: settingsStore.getDeviceSelectionMode(for: identifier) ?? .single,
+      available: available)
+  }
+
   func targetOutputs(
     for identifier: String, available: [String: AudioOutputDescriptor],
     defaultRoutingUID: String?, observedDefaultUID: String?
   ) -> (followsDefault: Bool, outputs: [AudioOutputDescriptor]) {
-    let followsDefault = settingsStore.isFollowingDefault(for: identifier)
-    let wanted: Set<String>
-    if followsDefault {
-      wanted = Set(defaultRoutingUID.map { [$0] } ?? [])
-    } else {
-      wanted =
-        settingsStore.getSelectedDeviceUIDs(for: identifier)
-        ?? Set(settingsStore.getDeviceRouting(for: identifier).map { [$0] } ?? [])
+    guard let selected = savedSelection(for: identifier, available: available) else {
+      return (true, defaultRoutingUID.flatMap { available[$0] }.map { [$0] } ?? [])
     }
-    var chosen = orderedUIDs(wanted).compactMap { available[$0] }
-    if settingsStore.getDeviceSelectionMode(for: identifier) != .multi {
-      chosen = Array(chosen.prefix(1))
-    }
-    if chosen.isEmpty, !followsDefault, let fallback = observedDefaultUID.flatMap({ available[$0] })
-    {
+    var chosen = selected.compactMap { available[$0] }
+    if chosen.isEmpty, let fallback = observedDefaultUID.flatMap({ available[$0] }) {
       chosen = [fallback]
     }
-    return (followsDefault, chosen)
+    return (false, chosen)
   }
 
   /// Prewarm an idle app only when raw audio would differ from FineTune's configured output.

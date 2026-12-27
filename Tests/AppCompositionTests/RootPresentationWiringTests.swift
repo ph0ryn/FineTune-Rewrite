@@ -244,6 +244,33 @@ struct RootPresentationWiringTests {
     await fixture.expectPassivePorts(halBaseline: halBeforeSnapshot)
   }
 
+  @Test("Single and System Audio never expose extra checked outputs to the next mode change")
+  func routeMenuReflectsSavedIntent() throws {
+    let fixture = try RootPresentationFixture()
+    defer { fixture.cleanUp() }
+    let identifier = "unit.player"
+    fixture.processes.apps = [fixture.app(id: 101, uid: identifier, name: "Player")]
+    fixture.graph.engine.ingestObservations()
+    let presentation = fixture.presentation()
+    let controller = fixture.graph.controller
+    let settings = fixture.settings
+    settings.setDeviceRouting(for: identifier, deviceUID: "gone")
+    settings.setSelectedDeviceUIDs(for: identifier, to: ["gone", "speaker"])
+    settings.setDeviceSelectionMode(for: identifier, to: .single)
+    let single = try #require(presentation.mixerSnapshot().apps.first)
+    #expect(single.selectedDeviceUIDs == ["speaker"])
+
+    controller.perform(.followDefault(identifier: identifier))
+    #expect(settings.getSelectedDeviceUIDs(for: identifier) == nil)
+    let follow = try #require(presentation.mixerSnapshot().apps.first)
+    #expect(follow.isFollowingDefault && follow.selectedDeviceUIDs.isEmpty)
+    controller.perform(
+      .setRoute(identifier: identifier, mode: .multi, uids: follow.selectedDeviceUIDs))
+    let multi = try #require(presentation.mixerSnapshot().apps.first)
+    #expect(multi.selectionMode == .multi && multi.selectedDeviceUIDs.isEmpty)
+    #expect(multi.isFollowingDefault)
+  }
+
   @Test("Inactive saved rows retain cached installed artwork without reading OS metadata")
   func savedRowsUseCachedArtwork() async throws {
     let fixture = try RootPresentationFixture()

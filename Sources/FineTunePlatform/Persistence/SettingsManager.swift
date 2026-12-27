@@ -193,7 +193,10 @@ public final class SettingsManager {
     getDeviceRouting(for: identifier) == nil
   }
   public func setFollowDefault(for identifier: String) {
-    change { $0.appDeviceRouting[identifier] = nil }
+    change {
+      $0.appDeviceRouting[identifier] = nil
+      $0.appSelectedDeviceUIDs[identifier] = nil
+    }
   }
   public var isSystemSoundsFollowingDefault: Bool { settings.systemSoundsFollowsDefault }
   public func setSystemSoundsFollowDefault(_ follows: Bool) {

@@ -63,6 +63,27 @@ struct AudioCommandTests {
     #expect(store.getSelectedDeviceUIDs(for: inactive) == ["A", "B"])
   }
 
+  @Test("Single picks one connected output by route priority and keeps an offline choice")
+  func singleRouteSelection() {
+    let store = InMemoryControlSettingsStore()
+    let controller = makeController(store: store)
+    observeActive(controller)
+    store.setDevicePriorityOrder(["offline", "B", "A"])
+    let choices: Set<String> = ["A", "B", "offline"]
+    controller.perform(.setRoute(identifier: active, mode: .multi, uids: choices))
+    #expect(store.getSelectedDeviceUIDs(for: active) == choices)
+    controller.perform(.setRoute(identifier: active, mode: .single, uids: choices))
+    #expect(store.getDeviceRouting(for: active) == "B")
+    #expect(store.getSelectedDeviceUIDs(for: active) == ["B"])
+
+    controller.perform(.setRoute(identifier: inactive, mode: .single, uids: ["offline", "gone"]))
+    #expect(store.getDeviceRouting(for: inactive) == "offline")
+    #expect(store.getSelectedDeviceUIDs(for: inactive) == ["offline"])
+    controller.perform(.setRoute(identifier: active, mode: .multi, uids: []))
+    #expect(store.getDeviceSelectionMode(for: active) == .multi)
+    #expect(store.isFollowingDefault(for: active))
+  }
+
   @Test("Invalid default gain cannot change new apps or start capture")
   func invalidDefaultGain() {
     for value in [Float(-1), 1.1, .nan, .infinity] {

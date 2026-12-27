@@ -121,6 +121,11 @@ public final class AudioController: AudioCommandHandling {
     return settingsStore.getBoost(for: identifier) ?? .x1
   }
 
+  /// Explicit choices, including disconnected devices, before any default-output fallback.
+  public func selectedDeviceUIDs(for identifier: String) -> Set<String> {
+    Set(planner.savedSelection(for: identifier, available: outputsByUID) ?? [])
+  }
+
   public func activeDeviceUIDs(for identifier: String) -> Set<String> {
     Set(
       (active[identifier] ?? [:]).compactMap { uid, key in
@@ -235,9 +240,10 @@ public final class AudioController: AudioCommandHandling {
         settingsStore.setFollowDefault(for: identifier)
         changed([identifier], explicitRetry: true)
       case .setRoute(let identifier, let mode, let uids):
+        let selected = planner.selection(uids, mode: mode, available: outputsByUID)
         settingsStore.setDeviceSelectionMode(for: identifier, to: mode)
-        settingsStore.setSelectedDeviceUIDs(for: identifier, to: uids)
-        if let first = planner.orderedUIDs(uids).first {
+        if let first = selected.first {
+          settingsStore.setSelectedDeviceUIDs(for: identifier, to: Set(selected))
           settingsStore.setDeviceRouting(for: identifier, deviceUID: first)
         } else {
           settingsStore.setFollowDefault(for: identifier)
