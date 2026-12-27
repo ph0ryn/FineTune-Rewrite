@@ -48,8 +48,18 @@ public enum AutoEQCatalogParser {
       best[key] = (entry, priority)
     }
     return best.values.map(\.entry).sorted {
-      $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+      let order = $0.name.localizedCaseInsensitiveCompare($1.name)
+      return order == .orderedSame ? $0.name < $1.name : order == .orderedAscending
     }
+  }
+
+  private static let unescaped = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789 ")
+
+  /// Keep punctuation distinct from word separators, independent of catalog order or source.
+  static func modelID(for name: String) -> String? {
+    name.lowercased().precomposedStringWithCanonicalMapping
+      .addingPercentEncoding(withAllowedCharacters: unescaped)?
+      .replacingOccurrences(of: " ", with: "-")
   }
 
   private static func parseLine(_ line: String) -> AutoEQCatalogEntry? {
@@ -71,9 +81,7 @@ public enum AutoEQCatalogParser {
     } else {
       source = sourceAndRig.trimmingCharacters(in: .whitespaces)
     }
-    guard !source.isEmpty else { return nil }
-    let id = name.lowercased().replacingOccurrences(of: " ", with: "-")
-      .filter { $0.isLetter || $0.isNumber || $0 == "-" }
+    guard !source.isEmpty, let id = modelID(for: name) else { return nil }
     return AutoEQCatalogEntry(id: id, name: name, measuredBy: source, relativePath: relativePath)
   }
 }

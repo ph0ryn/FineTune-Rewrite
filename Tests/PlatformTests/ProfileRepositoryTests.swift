@@ -60,7 +60,7 @@ struct ProfileParsingTests {
       """)
     #expect(entries.count == 2)
     let preferred = entries.first { $0.name == "Unit Phone (Closed)" }
-    #expect(preferred?.id == "unit-phone-closed")
+    #expect(preferred?.id == "unit-phone-%28closed%29")
     #expect(preferred?.measuredBy == "oratory1990")
     #expect(preferred?.relativePath == "oratory1990/over-ear/Unit Phone (Closed)")
   }
@@ -312,7 +312,7 @@ struct ProfileRepositoryTests {
   private let text = "Preamp: -3 dB\nFilter 1: ON PK Fc 500 Hz Gain 2 dB Q 1"
   private var entry: AutoEQCatalogEntry {
     AutoEQCatalogEntry(
-      id: "unit-phone-closed", name: "Unit Phone (Closed)", measuredBy: "oratory1990",
+      id: "unit-phone-%28closed%29", name: "Unit Phone (Closed)", measuredBy: "oratory1990",
       relativePath: "oratory1990/over-ear/Unit Phone (Closed)")
   }
 
@@ -331,6 +331,36 @@ struct ProfileRepositoryTests {
   ) -> AutoEQProfileRepository {
     AutoEQProfileRepository(
       cache: cache, files: files, transport: http, now: { now }, makeImportedID: { "import-uuid" })
+  }
+
+  @Test("Model identifiers preserve punctuation and do not depend on other entries")
+  func collidingNamesResolveIndependently() async throws {
+    let parsed = AutoEQCatalogParser.parseIndexMarkdown(
+      """
+      - [CCA CRA+](./source/CCA%20CRA%2B) by source
+      - [CCA CRA](./source/CCA%20CRA) by source
+      """)
+    #expect(Set(parsed.map(\.id)).count == 2)
+    let plusOnly = AutoEQCatalogParser.parseIndexMarkdown(
+      "- [CCA CRA+](./source/CCA%20CRA%2B) by source")
+    #expect(plusOnly.first?.id == "cca-cra%2B")
+    #expect(plusOnly.first == parsed.first { $0.name == "CCA CRA+" })
+    let files = files(entries: parsed)
+    files.fetched["cca-cra"] = text
+    let http = ProfileHTTPStub([ProfileHTTPResponse(data: Data(text.utf8), statusCode: 200)])
+    let repo = repository(files: files, http: http)
+    try await repo.loadCatalog()
+    #expect(repo.catalog == parsed)
+    #expect(repo.catalogEntry(for: "cca-cra")?.name == "CCA CRA")
+    let plus = try #require(repo.catalog.first { $0.name == "CCA CRA+" })
+    let original = try await repo.resolveProfile(for: "cca-cra")
+    let alternate = try await repo.resolveProfile(for: plus.id)
+    #expect(original.name == "CCA CRA" && alternate.name == "CCA CRA+")
+    #expect(files.fetched.count == 2)
+    #expect(await http.requestedURLs.map(\.lastPathComponent) == ["CCA CRA+ ParametricEQ.txt"])
+    repo.releaseCatalog()
+    try await repo.loadCatalog()
+    #expect(repo.catalogEntry(for: plus.id) == plus)
   }
 
   @Test("Repository construction starts neither file nor HTTP work")
@@ -362,7 +392,7 @@ struct ProfileRepositoryTests {
     #expect(repository.catalog.count == 2)
     #expect(
       repository.search(query: "Unit Phone").entries.map(\.id) == [
-        "unit-phone", "unit-phone-closed",
+        "unit-phone", "unit-phone-%28closed%29",
       ])
     #expect(files.catalogWrites == 1)
     #expect(!files.catalogAccessWasOnMainThread)

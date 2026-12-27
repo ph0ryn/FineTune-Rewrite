@@ -45,7 +45,7 @@ public final class ProfileFileStore: ProfileFileStoring {
   private var fetchedDirectory: URL {
     importsDirectory.appendingPathComponent("fetched", isDirectory: true)
   }
-  private var catalogURL: URL { directory.appendingPathComponent("autoeq-catalog.json") }
+  private var catalogURL: URL { directory.appendingPathComponent("autoeq-models.json") }
 
   public init(directory: URL) throws {
     guard directory.isFileURL else {

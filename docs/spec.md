@@ -109,6 +109,11 @@ This is an intentional divergence from upstream's Sparkle-based auto-update; rat
 - Back up corrupted JSON before resuming. If backup itself fails, suppress writes for that manager and surface observable load/save errors.
 - Require an explicit storage directory argument. Never implicitly open the upstream Application Support namespace; importing upstream settings must be an explicit user-initiated action.
 
+### AutoEQ model identity
+
+- A downloaded model has the same ID regardless of the other entries in the catalog, its measurement source, or the display order. Normalize the lowercase name to NFC, keep ASCII letters and digits, convert spaces to hyphens and percent-encode all other UTF-8 bytes. For example, `CCA CRA` and `CCA CRA+` use `cca-cra` and `cca-cra%2B`. A literal hyphen is encoded as `%2D`.
+- The catalog in `Profiles/autoeq-models.json`, saved selections, favorites, and downloaded profile filenames use this ID. Imported profiles retain their independent IDs. Verify that selecting either model restores its own filter data offline and that adding or removing the similarly named model leaves the selection unchanged.
+
 ## System Alert Mute Synchronization
 
 This is an intentional behavior not present upstream. Rationale and upstream comparison are recorded in [research notes](research.md).
