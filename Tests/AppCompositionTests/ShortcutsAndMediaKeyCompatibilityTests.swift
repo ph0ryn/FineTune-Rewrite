@@ -544,6 +544,48 @@ struct UpstreamMediaKeyMonitorHandlerCompatibilityTests {
     #expect(muteFeedbackCalls == 0)
   }
 
+  @Test("Media keys only claim actions supported by the current output")
+  func partialOutputCapabilities() throws {
+    let hud = CompatMediaKeyHUD()
+    let tap = CompatMediaKeyTapInstaller(installSucceeds: true)
+    let decoder = CompatStubDecoder()
+    var device = MediaKeyDeviceSnapshot(
+      id: 7, tier: .hardware, name: "Speaker", gain: 0.02, muted: nil,
+      canSetVolume: true, canSetMute: false)
+    var gains: [Float] = []
+    var mutes: [Bool] = []
+    let monitor = MediaKeyMonitor(
+      decoder: decoder, settingsManager: makeCompatSettingsManager(),
+      accessibility: CompatAccessibilityTrust(isTrusted: true), hudController: hud,
+      popupVisibility: PopupVisibilityService(), mediaKeyStatus: MediaKeyStatus(),
+      tapInstaller: tap, readDevice: { device },
+      writeVolume: { _, gain in
+        gains.append(gain)
+        return true
+      },
+      writeMute: { _, muted in
+        mutes.append(muted)
+        return true
+      })
+    monitor.start()
+    defer { monitor.stop() }
+    let handle = try #require(tap.onDataHandler)
+    decoder.nextEvent = .muteToggle
+    #expect(!handle(0, false, false))
+    decoder.nextEvent = .volumeDown(isRepeat: false)
+    #expect(handle(0, false, false))
+    #expect(gains == [0] && mutes.isEmpty)
+    device = MediaKeyDeviceSnapshot(
+      id: 7, tier: .hardware, name: "Speaker", gain: 0.25, muted: false,
+      canSetVolume: false, canSetMute: true)
+    decoder.nextEvent = .volumeUp(isRepeat: false)
+    #expect(!handle(0, false, false))
+    decoder.nextEvent = .muteToggle
+    #expect(handle(0, false, false))
+    #expect(gains == [0] && mutes == [true])
+    #expect(hud.swallowed == 2 && hud.showCallCount == 2)
+  }
+
   @Test("An unavailable or unknown output passes the volume key through without a HUD")
   func missingDevicePassesThrough() throws {
     let hud = CompatMediaKeyHUD()
@@ -567,11 +609,13 @@ struct UpstreamMediaKeyMonitorHandlerCompatibilityTests {
     let handle = try #require(tap.onDataHandler)
     #expect(!handle(0, false, false))
     snapshot = MediaKeyDeviceSnapshot(
-      id: kAudioObjectUnknown, tier: .hardware, name: "Unknown", gain: 0.25, muted: false)
+      id: kAudioObjectUnknown, tier: .hardware, name: "Unknown", gain: 0.25, muted: false,
+      canSetVolume: true, canSetMute: true)
     #expect(!handle(0, false, false))
     #expect(hud.swallowed == 0 && hud.showCallCount == 0)
     snapshot = MediaKeyDeviceSnapshot(
-      id: 7, tier: .hardware, name: "Desk", gain: 0.25, muted: false)
+      id: 7, tier: .hardware, name: "Desk", gain: 0.25, muted: false,
+      canSetVolume: true, canSetMute: true)
     #expect(handle(0, false, false))
     #expect(hud.swallowed == 1 && hud.showCallCount == 1 && reads == 3)
   }
@@ -599,7 +643,8 @@ struct UpstreamMediaKeyMonitorHandlerCompatibilityTests {
       tapInstaller: tap,
       readDevice: {
         MediaKeyDeviceSnapshot(
-          id: 7, tier: .hardware, name: "Desk", gain: currentGain, muted: false)
+          id: 7, tier: .hardware, name: "Desk", gain: currentGain, muted: false,
+          canSetVolume: true, canSetMute: true)
       },
       writeVolume: { _, v in
         writtenGain = v

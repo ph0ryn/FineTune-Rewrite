@@ -243,11 +243,13 @@ final class ProductionRoot {
         guard devices.observation.health == .healthy, output.hasCurrentDefaultOutput,
           let device = devices.outputDevices.first(where: { $0.id == id }),
           device.uid == output.defaultDeviceUID,
-          let gain = output.volumes[id], let muted = output.muteStates[id]
+          let gain = output.volumes[id],
+          output.muteStates[id] != nil || output.deviceError(forUID: device.uid) == nil
         else { return nil }
         return MediaKeyDeviceSnapshot(
           id: id, tier: output.outputVolumeBackend(for: id), name: device.name, gain: gain,
-          muted: muted)
+          muted: output.muteStates[id], canSetVolume: output.canSetVolume(for: id),
+          canSetMute: output.canSetMute(for: id))
       },
       writeVolume: { id, gain in
         guard let device = devices.outputDevices.first(where: { $0.id == id }) else { return false }

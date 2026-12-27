@@ -9,7 +9,16 @@ struct MediaKeyDeviceSnapshot {
   let tier: VolumeControlTier
   let name: String
   let gain: Float
-  let muted: Bool
+  let muted: Bool?
+  let canSetVolume: Bool
+  let canSetMute: Bool
+
+  func supports(_ event: MediaKeyEvent) -> Bool {
+    switch event {
+    case .muteToggle: canSetMute && muted != nil
+    case .volumeUp, .volumeDown: canSetVolume && (muted != true || canSetMute)
+    }
+  }
 }
 
 /// App composition translates events into Control plans and routes the effects to its adapters.
@@ -111,12 +120,12 @@ final class MediaKeyMonitor {
   private func process(data1: Int, shiftHeld: Bool, optionHeld: Bool) -> Bool {
     guard installed, settingsManager.appSettings.mediaKeyControlEnabled,
       let event = decoder.decode(data1: data1),
-      let device = readDevice(), device.id != kAudioObjectUnknown
+      let device = readDevice(), device.id != kAudioObjectUnknown, device.supports(event)
     else { return false }
     hudController.swallowObserved()
     handleCore(
       event: event, deviceID: device.id, tier: device.tier, deviceName: device.name,
-      currentVolume: device.gain, currentMute: device.muted,
+      currentVolume: device.gain, currentMute: device.canSetMute ? device.muted : nil,
       setVolume: writeVolume, setMute: writeMute,
       playFeedback: { [weak self] gain in
         self?.feedbackPlayer?.requestFeedback(
@@ -127,7 +136,7 @@ final class MediaKeyMonitor {
 
   func handleCore(
     event: MediaKeyEvent, deviceID: AudioDeviceID, tier: VolumeControlTier,
-    deviceName: String, currentVolume: Float, currentMute: Bool,
+    deviceName: String, currentVolume: Float, currentMute: Bool?,
     setVolume: (AudioDeviceID, Float) -> Bool,
     setMute: (AudioDeviceID, Bool) -> Bool,
     playFeedback: (Float) -> Void = { _ in }

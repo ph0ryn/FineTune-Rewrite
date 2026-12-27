@@ -58,6 +58,21 @@ struct VolumeKeyAndTargetTests {
         step: .normal, nowNanoseconds: 0, stepMultiplier: .nan) == nil)
   }
 
+  @Test("An output with gain alone can reach zero without a mute command")
+  func volumeWithoutMuteControl() {
+    var planner = VolumeKeyPlanner()
+    let down = planner.plan(
+      event: .volumeDown(isRepeat: false), tier: .hardware, currentGain: 0.02,
+      currentMute: nil, step: .normal, nowNanoseconds: 0)
+    #expect(down?.gain == 0)
+    #expect(down?.mute == nil)
+    #expect(down?.displayedMute == true)
+    #expect(
+      planner.plan(
+        event: .muteToggle, tier: .hardware, currentGain: 0.02, currentMute: nil,
+        step: .normal, nowNanoseconds: 0) == nil)
+  }
+
   @Test(
     "TargetAppResolver filters system daemons, prefers audible frontmost, and keeps sticky fallback"
   )

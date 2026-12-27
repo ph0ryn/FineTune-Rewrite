@@ -31,8 +31,9 @@ public struct VolumeKeyPlanner: Sendable {
 
   public init() {}
 
+  /// Pass nil when the output has no writable mute control. Gain can still reach zero.
   public mutating func plan(
-    event: MediaKeyEvent, tier: VolumeControlTier, currentGain: Float, currentMute: Bool,
+    event: MediaKeyEvent, tier: VolumeControlTier, currentGain: Float, currentMute: Bool?,
     step: VolumeHotkeyStep, nowNanoseconds: UInt64, stepMultiplier: Double = 1
   ) -> VolumeKeyChange? {
     guard stepMultiplier.isFinite, stepMultiplier > 0 else { return nil }
@@ -41,6 +42,7 @@ public struct VolumeKeyPlanner: Sendable {
     let repeats: Bool
     switch event {
     case .muteToggle:
+      guard let currentMute else { return nil }
       return VolumeKeyChange(
         gain: nil, mute: !currentMute, sliderFraction: slider,
         displayedMute: !currentMute, feedbackGain: nil)
@@ -66,7 +68,7 @@ public struct VolumeKeyPlanner: Sendable {
     let newMute = direction > 0 ? false : silent
     let gain = VolumeMapping.systemGain(forSliderFraction: next, tier: tier)
     return VolumeKeyChange(
-      gain: gain, mute: newMute == currentMute ? nil : newMute,
+      gain: gain, mute: currentMute.flatMap { $0 == newMute ? nil : newMute },
       sliderFraction: next, displayedMute: newMute,
       feedbackGain: tier == .software ? gain : 1)
   }

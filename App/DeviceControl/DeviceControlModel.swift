@@ -270,11 +270,11 @@ final class DeviceControlModel {
         var planner = VolumeKeyPlanner()
         if let change = planner.plan(
           event: up ? .volumeUp(isRepeat: false) : .volumeDown(isRepeat: false), tier: row.backend,
-          currentGain: gain, currentMute: row.isMuted ?? false,
+          currentGain: gain, currentMute: row.canSetMute ? row.isMuted : nil,
           step: settings.appSettings.volumeHotkeyStep,
           nowNanoseconds: 0, stepMultiplier: shift ? 2 : 1)
         {
-          if let muted = change.mute, row.canSetMute {
+          if let muted = change.mute {
             try setMute(scope: scope, uid: uid, muted: muted)
           }
           if let gain = change.gain { try editVolume(scope: scope, uid: uid, gain: gain) }
