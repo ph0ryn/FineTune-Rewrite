@@ -20,11 +20,12 @@ final class ApplicationHost: NSObject, NSApplicationDelegate {
         usageDescription: Bundle.main.object(forInfoDictionaryKey: "NSAudioCaptureUsageDescription")
           as? String, quit: { NSApp.terminate(nil) })
       self.root = root
-      attachURLAutomation(root.graph.urlAutomation)
       installMenu()
       installLifecycleNotifications(root)
       _ = root.menuBar
-      startupTask = Task { await root.lifecycle.start() }
+      startupTask = Task { [weak self] in
+        await self?.startServices(root.lifecycle, automation: root.graph.urlAutomation)
+      }
     } catch {
       let alert = NSAlert()
       alert.messageText = "Couldn’t open FineTune-Rewrite"
@@ -33,6 +34,17 @@ final class ApplicationHost: NSObject, NSApplicationDelegate {
       alert.runModal()
       NSApp.terminate(nil)
     }
+  }
+
+  func startServices(_ lifecycle: LifecycleCoordinator, automation: URLAutomationController) async {
+    guard !Task.isCancelled else { return }
+    await lifecycle.start()
+    // Reset, relative volume and device commands need the initial process snapshot.
+    // Keep every URL in the same FIFO until that snapshot has reached Control.
+    guard !Task.isCancelled, lifecycle.phase == .running || lifecycle.phase == .suspended else {
+      return
+    }
+    attachURLAutomation(automation)
   }
 
   private func installLifecycleNotifications(_ root: ProductionRoot) {

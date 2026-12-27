@@ -13,6 +13,43 @@ import Testing
 @Suite("App composition: ProductionRoot and ApplicationGraph wiring", .timeLimit(.minutes(1)))
 @MainActor
 struct RootWiringTests {
+  @Test("Cold launch drains app-dependent URLs after the initial process snapshot in arrival order")
+  func coldLaunchURLCommands() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "FineTuneColdURL-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let settings = SettingsManager(directory: directory, launchAtLoginService: RootWiringLogin())
+    let graph = ApplicationGraph(
+      settings: settings,
+      profiles: try AutoEQProfileRepository(
+        directory: directory.appendingPathComponent("Profiles"), cache: AutoEQProfileCache()),
+      devices: RootWiringDevices(extraUID: "B"), processes: RootWiringProcesses(),
+      volumes: RootWiringVolumes(), runtime: RoutingProbeRuntime(), readOutputFailure: { nil },
+      readDefaultRoutingDecision: { .followObserved },
+      deviceCommand: { _ in Issue.record("App URL must not switch the system device") })
+    let host = ApplicationHost()
+    settings.setVolume(for: "unit.player", to: 0.25)
+    settings.setMute(for: "unit.player", to: true)
+    host.receiveOpenURLs([
+      try #require(URL(string: "finetune-rewrite://reset")),
+      try #require(URL(string: "finetune-rewrite://step-volume?app=unit.player&direction=down")),
+    ])
+    let route = try #require(URL(string: "finetune-rewrite://set-device?app=unit.player&device=B"))
+    let lifecycle = LifecycleCoordinator(
+      settings: settings,
+      ports: LifecyclePorts(
+        start: {
+          host.receiveOpenURLs([route])
+          graph.engine.ingestObservations()
+        }, shutdown: {}, suspendAudio: {}, resumeAudio: {}, suspendInput: {}, resumeInput: {}))
+    await host.startServices(lifecycle, automation: graph.urlAutomation)
+    #expect(!graph.controller.isMuted(for: "unit.player"))
+    #expect(
+      abs(graph.controller.gain(for: "unit.player") - VolumeMapping.sliderToGain(0.95)) < 0.0001)
+    #expect(settings.getDeviceRouting(for: "unit.player") == "B")
+    await lifecycle.stop()
+  }
+
   @Test(
     "Root input suspension unregisters held global shortcuts; only a fresh registration resumes input",
     arguments: [LifecycleEvent.sessionResigned, .systemWillSleep])
