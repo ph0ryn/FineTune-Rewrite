@@ -91,8 +91,7 @@ public struct GitHubReleaseFetcher: ReleaseUpdateFetching {
     guard let version = AppVersion(payload.tagName) else {
       throw ReleaseUpdateError.unparseableTag(payload.tagName)
     }
-    guard let releaseURL = URL(string: payload.htmlURL), releaseURL.scheme?.lowercased() == "https"
-    else {
+    guard let releaseURL = Self.httpsURL(payload.htmlURL) else {
       throw ReleaseUpdateError.insecureReleaseURL
     }
     return ReleaseUpdateInfo(
@@ -100,13 +99,18 @@ public struct GitHubReleaseFetcher: ReleaseUpdateFetching {
       downloadURL: Self.downloadURL(in: payload.assets))
   }
 
+  private static func httpsURL(_ value: String) -> URL? {
+    guard let url = URL(string: value), url.scheme?.lowercased() == "https",
+      let host = url.host, !host.isEmpty
+    else { return nil }
+    return url
+  }
+
   /// The first `.dmg` asset, case-insensitive, reachable only over `https`.
   private static func downloadURL(in assets: [GitHubReleasePayload.Asset]) -> URL? {
     assets.lazy.compactMap { asset -> URL? in
-      guard asset.name.lowercased().hasSuffix(".dmg"),
-        let url = URL(string: asset.downloadURL), url.scheme?.lowercased() == "https"
-      else { return nil }
-      return url
+      guard asset.name.lowercased().hasSuffix(".dmg") else { return nil }
+      return httpsURL(asset.downloadURL)
     }.first
   }
 }

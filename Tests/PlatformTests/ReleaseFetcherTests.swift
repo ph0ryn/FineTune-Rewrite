@@ -125,15 +125,20 @@ struct ReleaseFetcherTests {
         == URL(string: "https://github.com/example/FineTuneRewrite.DMG"))
   }
 
-  @Test("An http download URL is ignored; only https is trusted")
-  func insecureDownloadIgnored() async throws {
+  @Test(
+    "A download URL must use HTTPS and include a host",
+    arguments: [
+      "http://github.com/example/FineTuneRewrite.dmg", "https:release.dmg", "https:///release.dmg",
+    ]
+  )
+  func insecureDownloadIgnored(url: String) async throws {
     let fetcher = GitHubReleaseFetcher(
       transport: transport(
         json: releaseData(
           assets: [
             [
               "name": "FineTuneRewrite.dmg",
-              "browser_download_url": "http://github.com/example/FineTuneRewrite.dmg",
+              "browser_download_url": url,
             ]
           ])))
     #expect(try await fetcher.fetchLatestRelease().downloadURL == nil)
@@ -149,11 +154,14 @@ struct ReleaseFetcherTests {
       .draftOrPrerelease)
   }
 
-  @Test("A non-https release page is rejected")
-  func insecureReleasePageRejected() async throws {
+  @Test(
+    "A release page must use HTTPS and include a host",
+    arguments: ["http://github.com/example/release", "https:release", "https:///release"]
+  )
+  func insecureReleasePageRejected(url: String) async throws {
     try await rejection(
       GitHubReleaseFetcher(
-        transport: transport(json: releaseData(htmlURL: "http://github.com/example/release"))),
+        transport: transport(json: releaseData(htmlURL: url))),
       .insecureReleaseURL)
   }
 
