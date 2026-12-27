@@ -137,6 +137,58 @@ struct AudioProcessGroupingTests {
     }
   }
 
+  @Test("Instances sharing a saved identity expose one complete, stable capture group")
+  func simultaneousInstancesShareRoute() throws {
+    let source = ProcessObservationFixture()
+    source.metadata.apps = [
+      observationApp(pid: 100, name: "Idle Player"),
+      observationApp(pid: 101, name: "Player"),
+      observationApp(pid: 102, name: "Other Player"),
+      observationApp(pid: 103, name: "Unrelated", bundle: "Com.Other"),
+    ]
+    source.metadata.parents = [201: 102]
+    source.inventory.processes = [
+      observationProcess(13, pid: 201), observationProcess(12, pid: 101),
+      observationProcess(11, pid: 100, running: false), observationProcess(14, pid: 103),
+    ]
+    source.monitor.refresh()
+    #expect(source.monitor.activeApps.count == 2)
+    #expect(source.monitor.observation.presentApps.count == 2)
+    let first = try #require(source.monitor.activeApps.first { $0.bundleID == "Com.Player" })
+    #expect(first.id == 101 && first.name == "Player")
+    #expect(first.processObjectIDs == [11, 12, 13])
+    #expect(first.isHelperBacked)
+    source.inventory.processes.reverse()
+    source.metadata.apps.reverse()
+    source.monitor.refresh()
+    let resolved = try source.monitor.resolveApp(
+      identifier: "Com.Player", processRevision: first.processRevision)
+    #expect(resolved.processObjectIDs == [11, 12, 13])
+    source.inventory.processes.removeAll { $0.pid == 201 }
+    source.monitor.refresh()
+    let updated = try #require(source.monitor.activeApps.first { $0.bundleID == "Com.Player" })
+    #expect(updated.processRevision != first.processRevision)
+    #expect(updated.processObjectIDs == [11, 12] && !updated.isHelperBacked)
+  }
+
+  @Test("Two idle instances keep their full membership when the first one starts")
+  func idleInstancesSharePrewarm() throws {
+    let source = ProcessObservationFixture()
+    source.metadata.apps = [observationApp(pid: 100), observationApp(pid: 101)]
+    source.inventory.processes = [
+      observationProcess(12, pid: 101, running: false),
+      observationProcess(11, pid: 100, running: false),
+    ]
+    source.monitor.refresh()
+    let idle = try #require(source.monitor.observation.presentApps.only)
+    #expect(idle.processObjectIDs == [11, 12] && !idle.isRunning)
+    source.inventory.processes[1] = observationProcess(11, pid: 100)
+    source.monitor.refresh()
+    let active = try #require(source.monitor.activeApps.only)
+    #expect(active.processObjectIDs == [11, 12])
+    #expect(active.processRevision == idle.processRevision)
+  }
+
   @Test("Helper enumeration order does not change a nameless owner's identity")
   func helperOrderDoesNotRenameOwner() throws {
     let source = ProcessObservationFixture()

@@ -150,23 +150,27 @@ struct AudioProcessGrouper {
           objectIDs: [process.objectID], isHelperBacked: helper, isRunning: process.isRunning)
       }
     }
-    let sorted = apps.map { pid, app in
+    let owners = apps.map { pid, app in
       AudioApp(
         id: pid, processObjectIDs: app.objectIDs.sorted(), name: app.name,
         icon: app.icon ?? Self.fallbackIcon, bundleID: app.bundleID,
         isHelperBacked: app.isHelperBacked, isRunning: app.isRunning)
+    }
+    // Control and saved settings address one route per identity. Keep all of its HAL
+    // members, including idle clients, and use a stable running owner for activation.
+    return Dictionary(grouping: owners, by: \.persistenceIdentifier).values.map { instances in
+      guard instances.count > 1 else { return instances[0] }
+      let ordered = instances.sorted {
+        $0.isRunning == $1.isRunning ? $0.id < $1.id : $0.isRunning
+      }
+      let owner = ordered[0]
+      return AudioApp(
+        id: owner.id, processObjectIDs: ordered.flatMap(\.processObjectIDs).sorted(),
+        name: owner.name, icon: owner.icon, bundleID: owner.bundleID,
+        isHelperBacked: ordered.contains(where: \.isHelperBacked), isRunning: owner.isRunning)
     }.sorted {
       let comparison = $0.name.localizedCaseInsensitiveCompare($1.name)
       return comparison == .orderedSame ? $0.id < $1.id : comparison == .orderedAscending
-    }
-    // Never let a duplicate idle instance collide with another app's persistenceIdentifier.
-    let runningIDs = Set(sorted.filter(\.isRunning).map(\.persistenceIdentifier))
-    var seenIdleIDs: Set<String> = []
-    return sorted.filter { app in
-      if app.isRunning { return true }
-      let identifier = app.persistenceIdentifier
-      guard !runningIDs.contains(identifier) else { return false }
-      return seenIdleIDs.insert(identifier).inserted
     }
   }
 
