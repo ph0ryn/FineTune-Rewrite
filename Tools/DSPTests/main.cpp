@@ -389,6 +389,28 @@ void routePipelineSilence() {
     expect(std::all_of(output.begin(), output.end(), [](float sample) { return sample == 0; }),
            "mono to stereo ramp settles at digital silence");
 }
+void routePipelineRampPartitions() {
+    constexpr std::uint32_t frames = 40;
+    std::array<float, frames * 2> input{}, whole{}, split{};
+    input.fill(0.5F);
+    // The ramp reaches the snap threshold inside the first 25 frames.
+    const RouteParameters fade{0.0F, 0.5F};
+    for (const auto channels : {1U, 2U}) {
+        RoutePipeline a(1.0F), b(1.0F);
+        expect(a.mapAndGain({input.data(), frames, channels}, {whole.data(), frames, 2}, fade) ==
+                   Status::ok,
+               "whole fade succeeds");
+        std::uint32_t offset = 0;
+        for (const auto count : {25U, 8U, 7U}) {
+            expect(b.mapAndGain({input.data() + offset * channels, count, channels},
+                                {split.data() + offset * 2, count, 2}, fade) == Status::ok,
+                   "partitioned fade succeeds");
+            offset += count;
+        }
+        expect(whole == split, "gain convergence is independent of buffer boundaries");
+        expect(a.currentGain() == 0 && b.currentGain() == 0, "both fades reach digital silence");
+    }
+}
 void routePipelineZeroRamp() {
     constexpr std::uint32_t frames = 8;
     std::array<float, frames * 2> input{};
@@ -453,6 +475,7 @@ int main(int argc, char **argv) {
         {"Tools/DSPTests/main.cpp::dynamicsNumericalBoundaries", dynamicsNumericalBoundaries},
         {"Tools/DSPTests/main.cpp::routePipelineVolumeSettles", routePipelineVolumeSettles},
         {"Tools/DSPTests/main.cpp::routePipelineSilence", routePipelineSilence},
+        {"Tools/DSPTests/main.cpp::routePipelineRampPartitions", routePipelineRampPartitions},
         {"Tools/DSPTests/main.cpp::routePipelineZeroRamp", routePipelineZeroRamp},
     };
     std::vector<finetune::test::NativeTestResult> results;

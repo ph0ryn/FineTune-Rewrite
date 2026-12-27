@@ -99,6 +99,10 @@ Status RoutePipeline::mapAndGain(InputBuffer input, OutputBuffer output,
             return blockGain;
         }
         currentGain_ = currentGain_ * retained + targetContribution;
+        // Converge at the same sample even when the host splits the ramp across callbacks.
+        if (std::abs(p.targetGain - currentGain_) < steadyGainEpsilon) {
+            currentGain_ = p.targetGain;
+        }
         return currentGain();
     };
     if (input.channels == output.channels && steady) {
