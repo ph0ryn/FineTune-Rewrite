@@ -701,6 +701,20 @@ struct UpstreamMediaKeyLifecycleCompatibilityTests {
     #expect(trust.refreshCallCount == 2)
   }
 
+  @Test("Retry reinstalls a tap taken offline by two consecutive disables")
+  func retryAfterWatchdogTrip() throws {
+    let (monitor, status, _, tap, _) = makeMonitor(installSucceeds: true)
+    monitor.start()
+    let disabled = try #require(tap.onDisabledHandler)
+    disabled()
+    disabled()
+    #expect(status.isOffline && !tap.installed)
+    monitor.reconcile()
+    #expect(!status.isOffline && tap.installed)
+    #expect(tap.events.filter { $0 == "install" }.count == 2)
+    monitor.stop()
+  }
+
   @Test("Tap-disabled re-reads process trust before starting the watchdog")
   func tapDisabledRefreshesTrustBeforeWatchdog() {
     let (monitor, status, trust, tap, _) = makeMonitor(trusted: true)

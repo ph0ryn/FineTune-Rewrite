@@ -94,9 +94,7 @@ final class MediaKeyMonitor {
       return
     }
     if watchdogOpen {
-      watchdogTask?.cancel()
-      watchdogTask = nil
-      watchdogOpen = false
+      stop()
       mediaKeyStatus.isOffline = true
       return
     }
