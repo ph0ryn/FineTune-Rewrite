@@ -68,9 +68,14 @@ public final class NativeAudioRoutingRuntime: AudioRoutingRuntime {
         kind: .captureNotRequested, stage: "prepare",
         message: "Enable live audio processing before starting this route.")
     }
-    await cleanupRetry?.value
     try await acquirePreparationSlot()
     defer { releasePreparationSlot() }
+    // A retry can start while this request is queued, or replace a completed retry
+    // before the waiting task resumes on the MainActor.
+    while let cleanupRetry {
+      await cleanupRetry.value
+      guard !Task.isCancelled else { throw cancelledPreparation() }
+    }
     // The observed process group can disappear while waiting for the preparation slot.
     // No capture was attempted, so a new binding can safely replace this one.
     let app: AudioApp

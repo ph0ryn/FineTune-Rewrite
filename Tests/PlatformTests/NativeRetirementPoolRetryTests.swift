@@ -1,3 +1,4 @@
+import AppKit
 import Dispatch
 import FineTuneControl
 import FineTuneDomain
@@ -11,9 +12,11 @@ import Testing
 // retire+release operation. Fake pointers never reach CoreAudio.
 @Suite("Explicit native pool cleanup retry", .timeLimit(.minutes(1)))
 struct NativeRetirementPoolRetryTests {
-  @Test("A new preparation waits for explicit orphan cleanup, including PENDING polls")
+  @Test(
+    "A preparation waits for orphan cleanup requested before or while queued",
+    arguments: [false, true])
   @MainActor
-  func factoryPreparationJoinsCleanupRetry() async throws {
+  func factoryPreparationJoinsCleanupRetry(queued: Bool) async throws {
     let scheduler = TestRetirementScheduler()
     let script = PoolRetirementScript()
     let pool = NativeRetirementPool(
@@ -29,28 +32,50 @@ struct NativeRetirementPoolRetryTests {
     try await scheduler.step(lanes: [routeLane], scheduleCount: 1)
     #expect(script.cleanupCodes == [-7302] && !script.wasReleased(pointer))
 
+    let probe = SerialPrepareProbe()
     var resolutions = 0
     let runtime = NativeAudioRoutingRuntime(
-      resolveApp: { _, _ in
+      resolveApp: { app, _ in
+        if app == "first" {
+          return AudioApp(
+            id: 101, processObjectIDs: [501], name: app, icon: NSImage(), bundleID: app)
+        }
         resolutions += 1
         #expect(script.wasReleased(pointer))
         throw AudioRouteFailure(kind: .unavailable, stage: "resolveProcess", message: "Fixture")
-      }, retirementPool: pool, cleanupOwnerID: owner)
-    runtime.requestCleanupRetry()
-    runtime.requestCleanupRetry()
-    let request = AudioRouteRequest(
-      key: AudioRouteKey(appIdentifier: "fixture.app", deviceUID: "fixture-output", generation: 1),
-      processRevision: 1,
-      initialState: AudioOutputState(
-        revision: 1, effectiveGain: 0.25, isMuted: false, processing: TapInitialState()),
-      captureIntent: .userInitiated(sessionID: 7))
-    let prepareTask = Task {
+      }, retirementPool: pool, cleanupOwnerID: owner,
+      executePrepare: { request, _, _, _, _ in await probe.run(app: request.key.appIdentifier) })
+    func attempt(_ app: String) async throws -> AudioRouteFailure? {
+      let request = AudioRouteRequest(
+        key: AudioRouteKey(appIdentifier: app, deviceUID: "fixture-output", generation: 1),
+        processRevision: 1,
+        initialState: AudioOutputState(
+          revision: 1, effectiveGain: 0.25, isMuted: false, processing: TapInitialState()),
+        captureIntent: .userInitiated(sessionID: 7))
       do {
         _ = try await runtime.prepare(request)
-        return AudioRouteFailure?.none
+        return nil
       } catch let failure as AudioRouteFailure {
         return failure
       }
+    }
+    var first: Task<AudioRouteFailure?, Error>?
+    if queued {
+      first = Task { try await attempt("first") }
+      await probe.waitUntilStarted("first")
+    } else {
+      runtime.requestCleanupRetry()
+    }
+    let entered = CountSignal()
+    let prepareTask = Task {
+      entered.emit()
+      return try await attempt("fixture.app")
+    }
+    try await entered.wait(waitedFor: "queued preparation")
+    runtime.requestCleanupRetry()
+    if let first {
+      await probe.release("first")
+      #expect(try await first.value?.kind == .bindingChanged)
     }
 
     try await scheduler.step(lanes: [routeLane], scheduleCount: 2)

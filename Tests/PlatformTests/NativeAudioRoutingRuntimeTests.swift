@@ -162,7 +162,7 @@ struct NativeAudioRoutingRuntimeTests {
   }
 }
 
-private actor SerialPrepareProbe {
+actor SerialPrepareProbe {
   private var inFlight = 0
   private(set) var maxConcurrent = 0
   private(set) var startedApps: [String] = []
