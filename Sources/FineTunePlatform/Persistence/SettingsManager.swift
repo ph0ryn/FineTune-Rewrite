@@ -465,8 +465,12 @@ public final class SettingsManager {
   }
 
   public func resetAllSettings() {
-    // A reset writes a fresh document: keep the current schema marker, not a loaded legacy one.
-    change { $0 = Settings() }
+    // Restoring an OS-global mute is still owed after preference reset.
+    change {
+      let restore = $0.alertVolumeBeforeMuteSilencing
+      $0 = Settings()
+      $0.alertVolumeBeforeMuteSilencing = restore
+    }
     applyLoginRegistration(false)
   }
 }

@@ -34,6 +34,7 @@ public final class AlertVolumeBackend {
   /// A failed restore keeps its persisted intent for the next launch.
   public func restoreForTermination(_ volume: Float) -> Bool {
     guard volume.isFinite, (0...1).contains(volume) else { return false }
+    stop()
     let percent = Int((volume * 100).rounded())
     do {
       let result = try blockingScript("set volume alert volume \(percent)")
@@ -53,18 +54,27 @@ public final class AlertVolumeBackend {
     }
   }
 
-  public func refresh() async {
-    guard !isApplying else { return }
+  /// A failed or superseded refresh returns no value even when a previous observation exists.
+  @discardableResult
+  public func refresh() async -> Float? {
+    if let pendingWrite {
+      let epoch = generation
+      guard case .success = await pendingWrite.result, generation == epoch, !Task.isCancelled
+      else { return nil }
+      return observedVolume
+    }
     generation &+= 1
     let epoch = generation
     do {
       let percent = try await readPercent()
-      guard generation == epoch, !isApplying else { return }
+      guard generation == epoch, !isApplying, !Task.isCancelled else { return nil }
       observedVolume = Float(percent) / 100
       lastError = nil
+      return observedVolume
     } catch {
-      guard generation == epoch, !(error is CancellationError) else { return }
+      guard generation == epoch, !(error is CancellationError) else { return nil }
       lastError = error
+      return nil
     }
   }
 

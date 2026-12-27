@@ -119,6 +119,8 @@ This is an intentional divergence from upstream's Sparkle-based auto-update; rat
 This is an intentional behavior not present upstream. Rationale and upstream comparison are recorded in [research notes](research.md).
 
 - Set the OS alert volume to `0` only while the System Sounds output device is muted via the software tier.
+- Read the current alert volume immediately before silencing. If the read or the save of the restore value fails, leave the OS volume unchanged and report the error.
+- Keep the restore value across a settings reset or an unconfirmed mute until a read confirms alerts are audible or the restore succeeds. Pending mute requests must never supersede the termination restore.
 - Restore the pre-mute alert volume when unmuted. Do nothing for hardware/DDC tier mutes or mutes on devices not serving System Sounds.
 - Restore synchronously on termination notification. Check any persisted restore value on next launch before evaluating current mute state so races between termination and restore do not leave mismatched values.
 - Store the restore value exclusively in the `alertVolumeBeforeMuteSilencing` schema field, separate from the app's `Alert Volume` setting. Disable the `Alert Volume` control in Settings while silencing is active.

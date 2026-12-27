@@ -51,6 +51,76 @@ struct SystemAlertSilencingTests {
     #expect(fixture.scripts.currentPercent == 80)
   }
 
+  @Test(
+    "Muting snapshots the current OS alert level and refuses a stale one", arguments: [true, false])
+  func muteAfterExternalAlertChange(readSucceeds: Bool) async {
+    let fixture = SilencingFixture()
+    defer { fixture.cleanUp() }
+    fixture.silencing.start()
+    await fixture.silencing.awaitTransitions()
+    _ = fixture.scripts.runBlocking(script: "set volume alert volume 45")
+    if !readSucceeds { fixture.scripts.rejectNextRead() }
+    fixture.silencing.update(target: .init(deviceUID: "speaker", tier: .software, isMuted: true))
+    await fixture.silencing.awaitTransitions()
+    #expect(fixture.silencing.isSilenced == readSucceeds)
+    #expect((fixture.silencing.lastError == nil) == readSucceeds)
+    #expect(fixture.settings.alertVolumeBeforeMuteSilencing == (readSucceeds ? 0.45 : nil))
+    #expect(fixture.scripts.currentPercent == (readSucceeds ? 0 : 45))
+    fixture.silencing.update(target: nil)
+    await fixture.silencing.awaitTransitions()
+    #expect(fixture.scripts.currentPercent == 45)
+  }
+
+  @Test("A failed save prevents the OS mute before it can strand the user at zero")
+  func muteRequiresDurableRestoreValue() async throws {
+    let fixture = SilencingFixture()
+    defer { fixture.cleanUp() }
+    try Data().write(to: fixture.directory)
+    fixture.silencing.start()
+    fixture.silencing.update(target: .init(deviceUID: "speaker", tier: .software, isMuted: true))
+    await fixture.silencing.awaitTransitions()
+    #expect(fixture.settings.lastSaveError != nil && fixture.silencing.lastError != nil)
+    #expect(!fixture.silencing.isSilenced && fixture.settings.alertVolumeBeforeMuteSilencing == nil)
+    #expect(fixture.scripts.calls.allSatisfy { $0.hasPrefix("get ") })
+    #expect(fixture.scripts.currentPercent == 80)
+  }
+
+  @Test("An applied mute with missing readback remains recoverable across settings reset")
+  func unconfirmedMuteKeepsRestoreValue() async {
+    let fixture = SilencingFixture()
+    defer { fixture.cleanUp() }
+    fixture.scripts.corruptNextWriteReadback()
+    fixture.silencing.start()
+    fixture.silencing.update(target: .init(deviceUID: "speaker", tier: .software, isMuted: true))
+    await fixture.silencing.awaitTransitions()
+    #expect(fixture.scripts.currentPercent == 0)
+    #expect(fixture.settings.alertVolumeBeforeMuteSilencing == 0.8)
+    fixture.settings.resetAllSettings()
+    fixture.settings.flushSync()
+    let reloaded = SettingsManager(
+      directory: fixture.directory, launchAtLoginService: SilencingLoginService())
+    #expect(reloaded.alertVolumeBeforeMuteSilencing == 0.8)
+    fixture.silencing.update(target: nil)
+    await fixture.silencing.awaitTransitions()
+    #expect(fixture.scripts.currentPercent == 80)
+    #expect(fixture.settings.alertVolumeBeforeMuteSilencing == nil)
+  }
+
+  @Test("Queued target changes cannot mute the OS after termination")
+  func terminationDisarmsEarlierTransitions() async {
+    let fixture = SilencingFixture()
+    defer { fixture.cleanUp() }
+    fixture.silencing.start()
+    await fixture.silencing.awaitTransitions()
+    for device in ["first", "second"] {
+      fixture.silencing.update(target: .init(deviceUID: device, tier: .software, isMuted: true))
+    }
+    fixture.silencing.prepareForTermination()
+    await fixture.silencing.awaitTransitions()
+    #expect(fixture.scripts.currentPercent == 80 && !fixture.silencing.isSilenced)
+    #expect(fixture.settings.alertVolumeBeforeMuteSilencing == nil)
+  }
+
   @Test("Hardware and DDC mutes stay passive and repeated projections do no work")
   func passiveTiers() async {
     let fixture = SilencingFixture()
@@ -330,6 +400,8 @@ private final class AlertVolumeScripts: DeviceScriptRunning, @unchecked Sendable
   private let lock = NSLock()
   private var percent: Int
   private var writeStatus: Int32 = 0
+  private var rejectRead = false
+  private var corruptWriteReadback = false
   private var recorded: [String] = []
 
   init(percent: Int) { self.percent = percent }
@@ -352,6 +424,9 @@ private final class AlertVolumeScripts: DeviceScriptRunning, @unchecked Sendable
     lock.unlock()
   }
 
+  func rejectNextRead() { lock.withLock { rejectRead = true } }
+  func corruptNextWriteReadback() { lock.withLock { corruptWriteReadback = true } }
+
   func run(script: String) async throws -> DeviceScriptResult { perform(script) }
   func runBlocking(script: String) -> DeviceScriptResult { perform(script) }
 
@@ -360,6 +435,10 @@ private final class AlertVolumeScripts: DeviceScriptRunning, @unchecked Sendable
     defer { lock.unlock() }
     recorded.append(script)
     if script == "get alert volume of (get volume settings)" {
+      if rejectRead {
+        rejectRead = false
+        return DeviceScriptResult(status: 1, output: "Read denied.")
+      }
       return DeviceScriptResult(status: 0, output: "\(percent)\n")
     }
     let prefix = "set volume alert volume "
@@ -377,6 +456,10 @@ private final class AlertVolumeScripts: DeviceScriptRunning, @unchecked Sendable
     }
     percent = requested
     if lines.count > 1, lines[1] == "get alert volume of (get volume settings)" {
+      if corruptWriteReadback {
+        corruptWriteReadback = false
+        return DeviceScriptResult(status: 0, output: "")
+      }
       return DeviceScriptResult(status: 0, output: "\(percent)\n")
     }
     return DeviceScriptResult(status: 0, output: "")

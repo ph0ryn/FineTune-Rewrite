@@ -26,7 +26,7 @@ final class SystemAlertSilencing {
   private(set) var lastError: String?
 
   @ObservationIgnored private var target: SystemAlertSilencingTarget?
-  @ObservationIgnored private var savedVolume: Float?
+  @ObservationIgnored private var isRunning = false
   @ObservationIgnored private var tail: Task<Void, Never>?
   @ObservationIgnored private var isStarting = false
 
@@ -44,11 +44,12 @@ final class SystemAlertSilencing {
 
   /// Queues the startup refresh/restore behind any earlier work, then applies the saved intent.
   func start() {
-    guard !isStarting else { return }
+    guard !isRunning else { return }
+    isRunning = true
     isStarting = true
     append { [weak self] in
-      guard let self else { return }
-      if self.settings.alertVolumeBeforeMuteSilencing == nil {
+      guard let self, self.isRunning else { return }
+      if self.settings.alertVolumeBeforeMuteSilencing == nil, !Self.shouldSilence(self.target) {
         await self.alertVolume.refresh()
       }
       self.isStarting = false
@@ -60,7 +61,7 @@ final class SystemAlertSilencing {
   func update(target newTarget: SystemAlertSilencingTarget?) {
     guard newTarget != target else { return }
     target = newTarget
-    guard !isStarting else { return }
+    guard isRunning, !isStarting else { return }
     append { [weak self] in await self?.applyCurrentTarget() }
   }
 
@@ -70,26 +71,25 @@ final class SystemAlertSilencing {
   }
 
   func stop() async {
+    isRunning = false
+    target = nil
     tail?.cancel()
     await awaitTransitions()
     isStarting = false
-    target = nil
-    if isSilenced {
-      _ = await restore()
-    } else if let pending = settings.alertVolumeBeforeMuteSilencing {
-      _ = await finishInterruptedRestore(pending)
+    if let pending = settings.alertVolumeBeforeMuteSilencing {
+      _ = await restore(pending)
     }
   }
 
   /// The AppKit will-terminate turn cannot await; one blocking write keeps the OS volume intact.
   /// The persisted restore value stays: a write racing the exit is finished on the next launch.
   func prepareForTermination() {
+    isRunning = false
+    target = nil
     tail?.cancel()
-    guard isSilenced || settings.alertVolumeBeforeMuteSilencing != nil else { return }
-    guard let restore = savedVolume ?? settings.alertVolumeBeforeMuteSilencing else { return }
+    guard let restore = settings.alertVolumeBeforeMuteSilencing else { return }
     if alertVolume.restoreForTermination(restore) {
       isSilenced = false
-      savedVolume = nil
     }
   }
 
@@ -103,28 +103,36 @@ final class SystemAlertSilencing {
   }
 
   private func applyCurrentTarget() async {
+    guard isRunning, !Task.isCancelled else { return }
     if !isSilenced, let pending = settings.alertVolumeBeforeMuteSilencing {
-      guard await finishInterruptedRestore(pending) else { return }
+      guard await restore(pending) else { return }
     }
-    while Self.shouldSilence(target) != isSilenced {
+    while isRunning, !Task.isCancelled, Self.shouldSilence(target) != isSilenced {
       if Self.shouldSilence(target) {
         guard await silence() else { return }
       } else {
-        guard await restore() else { return }
+        guard let pending = settings.alertVolumeBeforeMuteSilencing, await restore(pending)
+        else { return }
       }
     }
   }
 
   private func silence() async -> Bool {
-    guard !isSilenced else { return true }
-    guard let current = alertVolume.observedVolume else {
+    // Another app or System Settings can change the global volume after our startup read.
+    let latest = await alertVolume.refresh()
+    guard isRunning, !Task.isCancelled, Self.shouldSilence(target) else { return false }
+    guard let current = latest else {
       lastError = "The system alert volume is unavailable; alerts were not silenced."
       return false
     }
-    savedVolume = current
     settings.setAlertVolumeBeforeMuteSilencing(current)
     // Persist the restore value before the OS leaves its previous state.
     settings.flushSync()
+    if let error = settings.lastSaveError {
+      settings.setAlertVolumeBeforeMuteSilencing(nil)
+      lastError = "Couldn’t save the system alert volume before muting: \(error)"
+      return false
+    }
     isSilenced = true
     do {
       try await alertVolume.setVolume(0)
@@ -134,47 +142,32 @@ final class SystemAlertSilencing {
       // A stopping or terminating turn keeps the restore value; its owner restores eventually.
       return false
     } catch {
-      isSilenced = false
-      savedVolume = nil
-      settings.setAlertVolumeBeforeMuteSilencing(nil)
-      settings.flushSync()
+      // A script can set zero and then fail its confirming read. Only discard the
+      // restore value when a separate read confirms alerts are still audible.
+      let observed = await alertVolume.refresh()
+      guard isRunning, !Task.isCancelled else { return false }
+      if let observed, observed > 0 {
+        isSilenced = false
+        settings.setAlertVolumeBeforeMuteSilencing(nil)
+        settings.flushSync()
+      }
       lastError = "Couldn’t silence system alerts: \(error.localizedDescription)"
       return false
     }
   }
 
-  private func restore() async -> Bool {
-    guard isSilenced, let restore = savedVolume else { return true }
+  private func restore(_ volume: Float) async -> Bool {
     do {
-      try await alertVolume.setVolume(restore)
+      try await alertVolume.setVolume(volume)
       isSilenced = false
-      savedVolume = nil
       settings.setAlertVolumeBeforeMuteSilencing(nil)
       settings.flushSync()
-      lastError = nil
-      return true
+      lastError = settings.lastSaveError
+      return lastError == nil
     } catch is CancellationError {
       return false
     } catch {
       // The OS may still be at zero; keep the intent for the next attempt and the next launch.
-      settings.setAlertVolumeBeforeMuteSilencing(restore)
-      settings.flushSync()
-      lastError = "Couldn’t restore the system alert volume: \(error.localizedDescription)"
-      return false
-    }
-  }
-
-  /// Only a restore persisted by an interrupted process reaches this path.
-  private func finishInterruptedRestore(_ volume: Float) async -> Bool {
-    do {
-      try await alertVolume.setVolume(volume)
-      settings.setAlertVolumeBeforeMuteSilencing(nil)
-      settings.flushSync()
-      lastError = nil
-      return true
-    } catch is CancellationError {
-      return false
-    } catch {
       lastError = "Couldn’t restore the system alert volume: \(error.localizedDescription)"
       return false
     }

@@ -189,6 +189,25 @@ struct DeviceBackendTests {
       cleanup: { await cleanUpAlertRequests(backend: backend, clock: clock, requests: requests) })
   }
 
+  @Test("A synchronous termination restore cancels an outstanding debounced mute")
+  func terminationSupersedesAlertWrite() async throws {
+    let clock = ManualTestClock()
+    let scripts = BackendScriptSpy(percent: 80)
+    let backend = AlertVolumeBackend(
+      scriptRunner: scripts, clock: DeviceBackendClock { try await clock.sleep(for: $0) },
+      blockingScript: { _ in DeviceScriptResult(status: 0, output: "") })
+    let mute = Task { try await backend.setVolume(0) }
+    try await withFailureCleanup(
+      operation: {
+        try await clock.waitForSleepCount(1)
+        #expect(backend.restoreForTermination(0.8))
+        await clock.advance(by: .milliseconds(100))
+        await #expect(throws: CancellationError.self) { try await mute.value }
+        #expect(backend.observedVolume == 0.8 && !backend.isApplying)
+        #expect(await scripts.calls.isEmpty)
+      }, cleanup: { await cleanUpAlertRequests(backend: backend, clock: clock, requests: [mute]) })
+  }
+
   @Test("Stopping an alert request cancels its pending write without executing a script")
   func alertStopAndValidation() async throws {
     let clock = ManualTestClock()
