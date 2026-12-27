@@ -61,7 +61,13 @@ public final class ProfileFileStore: ProfileFileStoring {
     }
     // Catalog work runs on a serial utility lane, so each call owns its coder; a shared
     // non-Sendable JSONDecoder cannot cross that boundary safely.
-    let entries = try JSONDecoder().decode([AutoEQCatalogEntry].self, from: data)
+    let entries: [AutoEQCatalogEntry]
+    do {
+      entries = try JSONDecoder().decode([AutoEQCatalogEntry].self, from: data)
+    } catch is DecodingError {
+      throw ProfileRepositoryError.invalidCatalog
+    }
+    guard !entries.isEmpty else { throw ProfileRepositoryError.invalidCatalog }
     let attributes = try FileManager.default.attributesOfItem(atPath: catalogURL.path)
     guard let modifiedAt = attributes[.modificationDate] as? Date else {
       throw ProfileRepositoryError.missingModificationDate
@@ -77,7 +83,11 @@ public final class ProfileFileStore: ProfileFileStoring {
 
   public func readFetchedText(id: String) throws -> String? {
     let url = try profileURL(directory: fetchedDirectory, id: id, extension: "txt")
-    return try allowingMissingFile { try String(contentsOf: url, encoding: .utf8) }
+    guard let data = try allowingMissingFile({ try Data(contentsOf: url) }) else { return nil }
+    guard let text = String(data: data, encoding: .utf8) else {
+      throw ProfileRepositoryError.invalidUTF8
+    }
+    return text
   }
 
   public func writeFetchedText(_ text: String, id: String) throws {

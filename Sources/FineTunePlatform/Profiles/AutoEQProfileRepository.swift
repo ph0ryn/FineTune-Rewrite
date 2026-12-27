@@ -270,11 +270,16 @@ public final class AutoEQProfileRepository {
     guard let entry = catalogByID[id].map({ catalog[$0] }) else {
       throw ProfileRepositoryError.unknownProfile(id)
     }
-    if let text = try files.readFetchedText(id: id) {
-      let result = try parseFetched(text, entry: entry)
-      publish(result)
-      return result.profile
+    do {
+      if let text = try files.readFetchedText(id: id) {
+        let result = try parseFetched(text, entry: entry)
+        publish(result)
+        return result.profile
+      }
+    } catch ProfileRepositoryError.invalidUTF8, ProfileRepositoryError.noValidFilters {
+      // Only malformed downloaded content is replaceable. Keep it until the new text parses.
     }
+    try Task.checkCancellation()
     let response = try await transport.get(try Self.profileURL(for: entry))
     let text = try Self.responseText(response)
     let result = try parseFetched(text, entry: entry)
@@ -345,7 +350,13 @@ public final class AutoEQProfileRepository {
     case .absent: return nil
     case .unread:
       let files = files
-      let cached = try await Self.offMain({ try files.readCatalog() })
+      let cached: CachedAutoEQCatalog?
+      do {
+        cached = try await Self.offMain { try files.readCatalog() }
+      } catch ProfileRepositoryError.invalidCatalog {
+        // An online load can repair malformed catalog bytes. Propagate actual storage errors.
+        cached = nil
+      }
       try Task.checkCancellation()
       guard catalogGeneration == generation else { throw CancellationError() }
       return applyCachedCatalog(cached)

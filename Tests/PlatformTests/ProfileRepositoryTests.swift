@@ -582,6 +582,81 @@ struct ProfileRepositoryTests {
     #expect(files.imported.isEmpty)
   }
 
+  @Test(
+    "A damaged catalog is reported at offline startup and replaced on a successful refresh",
+    arguments: ["{truncated", "[]"])
+  func recoverDamagedCatalog(content: String) async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let files = try ProfileFileStore(directory: directory)
+    try files.writeCatalog([entry])
+    let file = directory.appendingPathComponent("autoeq-models.json")
+    try Data(content.utf8).write(to: file)
+    let index =
+      "- [Unit Phone (Closed)](./oratory1990/over-ear/Unit%20Phone%20(Closed)) by oratory1990"
+    let http = ProfileHTTPStub([
+      ProfileHTTPResponse(data: Data(), statusCode: 503),
+      ProfileHTTPResponse(data: Data(index.utf8), statusCode: 200),
+    ])
+    let repo = AutoEQProfileRepository(cache: AutoEQProfileCache(), files: files, transport: http)
+    #expect(throws: (any Error).self) { try repo.loadLocalProfiles(selectedProfileIDs: [entry.id]) }
+    #expect(repo.catalogState == .failed)
+    #expect(await http.requestedURLs.isEmpty)
+    await #expect(throws: ProfileRepositoryError.httpStatus(503)) { try await repo.loadCatalog() }
+    #expect(try Data(contentsOf: file) == Data(content.utf8))
+    try await repo.loadCatalog()
+    #expect(repo.catalogState == .ready && repo.catalogError == nil)
+    #expect(repo.catalog == [entry])
+    #expect(try files.readCatalog()?.entries == [entry])
+  }
+
+  @Test(
+    "A corrupt fetched file is replaced only after a valid profile is available",
+    arguments: [Data([0xff]), Data("no filters".utf8)])
+  func recoverDamagedProfile(content: Data) async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let files = try ProfileFileStore(directory: directory)
+    try files.writeCatalog([entry])
+    try files.writeFetchedText(text, id: entry.id)
+    let file = directory.appendingPathComponent("AutoEQ/fetched").appendingPathComponent(entry.id)
+      .appendingPathExtension("txt")
+    try content.write(to: file)
+    let http = ProfileHTTPStub([
+      ProfileHTTPResponse(data: Data(), statusCode: 503),
+      ProfileHTTPResponse(data: Data(text.utf8), statusCode: 200),
+    ])
+    let repo = AutoEQProfileRepository(cache: AutoEQProfileCache(), files: files, transport: http)
+    #expect(throws: (any Error).self) { try repo.loadLocalProfiles(selectedProfileIDs: [entry.id]) }
+    #expect(await http.requestedURLs.isEmpty)
+    await #expect(throws: ProfileRepositoryError.httpStatus(503)) {
+      try await repo.resolveProfile(for: entry.id)
+    }
+    #expect(repo.profile(for: entry.id) == nil)
+    #expect(try Data(contentsOf: file) == content)
+    let restored = try await repo.resolveProfile(for: entry.id)
+    #expect(try files.readFetchedText(id: entry.id) == text)
+    let restarted = AutoEQProfileRepository(
+      cache: AutoEQProfileCache(), files: files, transport: http)
+    try restarted.loadLocalProfiles(selectedProfileIDs: [entry.id])
+    #expect(restarted.profile(for: entry.id) == restored)
+    #expect(await http.requestedURLs.count == 2)
+  }
+
+  @Test("A downloaded profile I/O error is reported without contacting the server")
+  func fetchedStorageErrorIsObservable() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let files = try ProfileFileStore(directory: directory)
+    try files.writeCatalog([entry])
+    try Data().write(to: directory.appendingPathComponent("AutoEQ"))
+    let http = ProfileHTTPStub()
+    let repo = AutoEQProfileRepository(cache: AutoEQProfileCache(), files: files, transport: http)
+    try await repo.loadCatalog()
+    await #expect(throws: CocoaError.self) { try await repo.resolveProfile(for: entry.id) }
+    #expect(await http.requestedURLs.isEmpty)
+  }
+
   @Test("Unreadable catalog is not silently replaced by a network fallback")
   func unreadableCacheIsObservable() async {
     let files = files()
