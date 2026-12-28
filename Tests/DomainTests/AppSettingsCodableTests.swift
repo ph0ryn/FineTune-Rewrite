@@ -56,6 +56,21 @@ struct AppSettingsCodableTests {
     #expect(decoded == modified)
   }
 
+  @Test(
+    "Saved shortcuts must fit the event key code and the Carbon modifier mask",
+    arguments: [
+      #"{"keyCode":-1,"modifiers":256}"#,
+      #"{"keyCode":65536,"modifiers":256}"#,
+      #"{"keyCode":49,"modifiers":4294967296}"#,
+      #"{"keyCode":49,"modifiers":18446744073709551615}"#,
+    ])
+  func rejectUnrepresentableShortcut(_ value: String) {
+    let json = #"{"customShortcuts":{"togglePopup":\#(value)}}"#
+    #expect(throws: DecodingError.self) {
+      try JSONDecoder().decode(AppSettings.self, from: Data(json.utf8))
+    }
+  }
+
   @Test("setUnifiedLoudnessEnabled keeps both loudness flags synchronized")
   func unifiedLoudnessSync() {
     var settings = AppSettings()

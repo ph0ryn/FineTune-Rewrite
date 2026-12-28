@@ -84,6 +84,13 @@ public struct ShortcutCodable: Codable, Equatable, Hashable, Sendable {
     self.keyCode = keyCode
     self.modifiers = modifiers
   }
+
+  public init(from decoder: Decoder) throws {
+    let values = try decoder.container(keyedBy: CodingKeys.self)
+    // Key labels use a 16-bit event code and hotkey registration takes a 32-bit mask.
+    keyCode = Int(try values.decode(UInt16.self, forKey: .keyCode))
+    modifiers = UInt(try values.decode(UInt32.self, forKey: .modifiers))
+  }
 }
 
 /// User preferences only; loading files, operating the OS and mapping UI values live elsewhere.
