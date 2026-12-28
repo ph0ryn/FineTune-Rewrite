@@ -171,6 +171,56 @@ struct AudioCommandTests {
     #expect(controller.commandFailure?.kind == .unsupported)
   }
 
+  @Test("URL operations restricted to active apps skip retained idle routes")
+  func idleAppIsNotAnActiveURLTarget() {
+    let store = InMemoryControlSettingsStore()
+    let controller = makeController(store: store)
+    observeActive(controller)
+    controller.observeApplications([
+      AudioApplicationDescriptor(
+        identifier: active, processID: 101, processRevision: 1, displayName: "Active",
+        bundleID: active),
+      AudioApplicationDescriptor(
+        identifier: inactive, processID: 102, processRevision: 1, displayName: "Paused",
+        bundleID: inactive, isRunning: false),
+    ])
+    for id in [active, inactive] {
+      controller.perform(.setGain(identifier: id, gain: 0.25))
+      controller.perform(.setMuted(identifier: id, muted: true))
+    }
+    controller.perform(.stepSlider(identifier: inactive, delta: 0.05))
+    controller.perform(.setOutputDevice(identifier: inactive, uid: "B"))
+    #expect(store.getVolume(for: inactive) == 0.25)
+    #expect(store.isFollowingDefault(for: inactive))
+    controller.perform(.resetGainAndMute(identifier: nil))
+    #expect(controller.gain(for: active) == 1 && !controller.isMuted(for: active))
+    #expect(controller.gain(for: inactive) == 0.25 && controller.isMuted(for: inactive))
+    controller.perform(.resetGainAndMute(identifier: inactive))
+    #expect(controller.gain(for: inactive) == 1 && !controller.isMuted(for: inactive))
+  }
+
+  @Test("Commands requiring a current app list reject failed discovery and preserve stored levels")
+  func unavailableActiveURLTargets() {
+    let store = InMemoryControlSettingsStore()
+    let controller = makeController(store: store)
+    observeActive(controller)
+    controller.perform(.setGain(identifier: active, gain: 0.25))
+    controller.perform(.setMuted(identifier: active, muted: true))
+    controller.observeApplications([], failure: "Unavailable app list")
+    for command in [
+      AudioCommand.stepSlider(identifier: active, delta: 0.05),
+      .setOutputDevice(identifier: active, uid: "B"), .resetGainAndMute(identifier: nil),
+    ] {
+      controller.perform(command)
+      #expect(controller.commandFailure?.message == "Unavailable app list")
+      #expect(store.getVolume(for: active) == 0.25 && store.getMute(for: active) == true)
+      #expect(store.isFollowingDefault(for: active))
+    }
+    controller.perform(.resetGainAndMute(identifier: active))
+    #expect(controller.commandFailure == nil)
+    #expect(store.getVolume(for: active) == 1 && store.getMute(for: active) == false)
+  }
+
   @Test("Targetless reset touches only active apps; explicit reset preserves boost, EQ, and route")
   func resetGainAndMuteScope() {
     let store = InMemoryControlSettingsStore()

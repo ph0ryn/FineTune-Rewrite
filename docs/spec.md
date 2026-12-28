@@ -135,5 +135,6 @@ This is an intentional behavior not present upstream. Rationale and upstream com
 ## URL Scheme and External Control
 
 - Uses the `finetune-rewrite://` URL scheme (intentionally distinct from upstream `finetune://` to avoid Launch Services collisions when both apps are installed). Actions, query parameter ordering, validation, and persistence targets follow the pinned upstream revision.
+- Limit `step-volume`, `set-device`, and untargeted `reset` to apps with running audio processes. Idle processes retained for routing do not qualify. If process discovery fails, report the failure and reject those commands without changing saved preferences or replaying the commands later. An explicit `reset?app=…` still applies to an inactive app.
 - Parsing, shared Control operations, and App event/bundle registration are distinct guarantees; a passing parser does not by itself verify full product integration.
 - Where the upstream guide and implementation disagree on percentage representation, follow the upstream implementation; proposed changes are tracked as deferred items in [research notes](research.md).

@@ -277,18 +277,23 @@ public final class AudioController: AudioCommandHandling {
           if let muted = change.mute { setMute(muted, identifier: identifier) }
         }
       case .stepSlider(let identifier, let delta):
-        guard app(identifier) != nil else { return }
+        guard try isActiveURLTarget(identifier) else { return }
         guard delta.isFinite else { throw invalidCommand("The slider delta must be finite.") }
         try setGain(
           VolumeMapping.sliderToGain(
             max(0, min(1, VolumeMapping.gainToSlider(gain(for: identifier)) + Double(delta)))),
           identifier: identifier, unmute: false)
       case .setOutputDevice(let identifier, let uid):
-        guard app(identifier) != nil else { return }
+        guard try isActiveURLTarget(identifier) else { return }
         perform(.setRoute(identifier: identifier, mode: .single, uids: [uid]))
       case .resetGainAndMute(let identifier):
-        for id in identifier.map({ [$0] }) ?? applications.map(\.identifier) {
-          try setGain(1, identifier: id, unmute: true)
+        if let identifier {
+          try setGain(1, identifier: identifier, unmute: true)
+        } else {
+          if let applicationObservationFailure { throw applicationObservationFailure }
+          for application in applications where application.isRunning {
+            try setGain(1, identifier: application.identifier, unmute: true)
+          }
         }
       case .resetAllSettings:
         suspend()
@@ -384,6 +389,12 @@ public final class AudioController: AudioCommandHandling {
         routeFailures[key.appIdentifier] = .wrapping(error, stage: "retire")
       }
     }
+  }
+
+  /// Idle descriptors stay resident for routing. Active-only URL commands require live playback.
+  private func isActiveURLTarget(_ identifier: String) throws -> Bool {
+    if let applicationObservationFailure { throw applicationObservationFailure }
+    return app(identifier)?.isRunning == true
   }
 
   func app(_ identifier: String) -> AudioApplicationDescriptor? {
