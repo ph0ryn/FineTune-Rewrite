@@ -17,6 +17,8 @@ public final class DDCVolumeBackend: DDCVolumeControlling {
   @ObservationIgnored private var observation: DevicePropertyObservation?
   @ObservationIgnored private var probeTask: Task<Void, Never>?
   @ObservationIgnored private var writes: [String: PendingDDCWrite] = [:]
+  /// A sent write can change the display even when its task is superseded or readback fails.
+  @ObservationIgnored private var awaitingReadback: Set<String> = []
   @ObservationIgnored private var bindings: [String: UUID] = [:]
   @ObservationIgnored private var generation: UInt64 = 0
   @ObservationIgnored private var probeGeneration: UInt64 = 0
@@ -305,10 +307,8 @@ public final class DDCVolumeBackend: DDCVolumeControlling {
   private func scheduleWrite(for uid: String, percent: Int, displayID: UUID) throws {
     try validatePercent(percent)
     if writes[uid]?.percent == percent { return }
-    let previous = writes.removeValue(forKey: uid)
-    previous?.task.cancel()
-    // Cancelling an issued blocking call cannot undo its physical side effect.
-    if previous?.hasIssued != true, states[uid]?.observedPercent == percent,
+    writes.removeValue(forKey: uid)?.task.cancel()
+    if !awaitingReadback.contains(uid), states[uid]?.observedPercent == percent,
       states[uid]?.isMuted == preferences.getDDCMuteState(for: uid)
     {
       if var state = states[uid] {
@@ -353,7 +353,7 @@ public final class DDCVolumeBackend: DDCVolumeControlling {
     throws
   {
     try validateWrite(uid: uid, token: token, displayID: displayID, epoch: epoch, probe: probe)
-    writes[uid]?.hasIssued = true
+    awaitingReadback.insert(uid)
   }
 
   private func validateWrite(
@@ -380,6 +380,7 @@ public final class DDCVolumeBackend: DDCVolumeControlling {
       throw error
     }
     writes.removeValue(forKey: uid)
+    awaitingReadback.remove(uid)
     state.observedPercent = observed
     state.isApplying = false
     state.isMuted = preferences.getDDCMuteState(for: uid) && pending.percent == 0 && observed == 0
@@ -408,6 +409,7 @@ public final class DDCVolumeBackend: DDCVolumeControlling {
   private func cancelWrites() {
     let pending = writes.values
     writes.removeAll()
+    awaitingReadback.removeAll()
     for write in pending { write.task.cancel() }
   }
 
@@ -437,5 +439,4 @@ private struct PendingDDCWrite {
   let token: UUID
   let percent: Int
   let task: Task<Void, Never>
-  var hasIssued = false
 }

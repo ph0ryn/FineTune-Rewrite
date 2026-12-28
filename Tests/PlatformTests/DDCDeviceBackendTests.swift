@@ -70,8 +70,10 @@ struct DDCDeviceBackendTests {
       cleanup: { await rig.cleanUp() })
   }
 
-  @Test("Returning to the old observation still compensates an already-issued physical write")
-  func issuedWriteNeedsCompensation() async throws {
+  @Test(
+    "Returning to the old observation still compensates an already-issued physical write",
+    arguments: [false, true])
+  func issuedWriteNeedsCompensation(withIntermediateEdit: Bool) async throws {
     let rig = DDCTestRig()
     try await withFailureCleanup(
       operation: {
@@ -81,12 +83,16 @@ struct DDCDeviceBackendTests {
         try await rig.clock.waitForSleepCount(1)
         await rig.clock.advance(by: .milliseconds(100))
         try await rig.transport.waitForWriteCount(1)
+        if withIntermediateEdit {
+          try rig.backend.requestVolume(forUID: "unit", to: 0.4)
+          try await rig.clock.waitForSleepCount(2)
+        }
         try rig.backend.requestVolume(forUID: "unit", to: 0.75)
-        #expect(rig.backend.states["unit"]?.isApplying == true)
+        try #require(rig.backend.states["unit"]?.isApplying == true)
         await rig.transport.completeHeld(value: DDCVCPValue(current: 20, maximum: 100))
         try await rig.transport.waitForReturnCount(1)
         await rig.transport.setHoldWrites(false)
-        try await rig.clock.waitForSleepCount(2)
+        try await rig.clock.waitForSleepCount(withIntermediateEdit ? 3 : 2)
         await rig.clock.advance(by: .milliseconds(100))
         try await rig.waitForIdle()
         #expect(await rig.transport.writes == [20, 75])
@@ -94,6 +100,27 @@ struct DDCDeviceBackendTests {
         await rig.backend.stop()
       },
       cleanup: { await rig.cleanUp() })
+  }
+
+  @Test("A lost readback cannot make a changed display appear to be at the previous level")
+  func failedWriteReadbackNeedsCompensation() async throws {
+    let rig = DDCTestRig()
+    await rig.ready()
+    await rig.transport.failNextReadback()
+    try rig.backend.requestVolume(forUID: "unit", to: 0.2)
+    try await rig.clock.waitForSleepCount(1)
+    await rig.clock.advance(by: .milliseconds(100))
+    try await rig.waitForIdle()
+    #expect(rig.backend.states["unit"]?.error != nil)
+    try rig.backend.requestVolume(forUID: "unit", to: 0.75)
+    try #require(rig.backend.states["unit"]?.isApplying == true)
+    try await rig.clock.waitForSleepCount(2)
+    await rig.clock.advance(by: .milliseconds(100))
+    try await rig.waitForIdle()
+    #expect(await rig.transport.writes == [20, 75])
+    #expect(rig.backend.states["unit"]?.observedPercent == 75)
+    #expect(rig.backend.states["unit"]?.error == nil)
+    await rig.backend.stop()
   }
 
   @Test("An unknown readback scale terminates pending work and removes write capability")
@@ -426,6 +453,7 @@ private actor DDCFixtureTransport: DDCDisplayTransport {
   private var current: UInt16 = 75
   private var maximum: UInt16 = 100
   private var readbackOverride: UInt16?
+  private var readbackFails = false
   private var holdWrites = false
   private var pending: [CheckedContinuation<DDCVCPValue, any Error>] = []
   private let writeEntries = CountSignal()
@@ -455,6 +483,10 @@ private actor DDCFixtureTransport: DDCDisplayTransport {
     }
     current = value.current
     writeReturns.emit()
+    if readbackFails {
+      readbackFails = false
+      throw DeviceBackendError.operationFailed("The display did not return its current volume.")
+    }
     return value
   }
 
@@ -466,6 +498,7 @@ private actor DDCFixtureTransport: DDCDisplayTransport {
   func close() async throws {}
   func setMaximum(_ value: UInt16) { maximum = value }
   func setReadbackOverride(_ value: UInt16?) { readbackOverride = value }
+  func failNextReadback() { readbackFails = true }
   func setHoldWrites(_ value: Bool) { holdWrites = value }
 
   func completeHeld(value: DDCVCPValue) {
