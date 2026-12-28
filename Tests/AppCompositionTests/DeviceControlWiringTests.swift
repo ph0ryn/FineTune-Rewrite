@@ -107,6 +107,61 @@ struct SystemAlertSilencingTests {
     #expect(fixture.settings.alertVolumeBeforeMuteSilencing == nil)
   }
 
+  @Test("An unchanged destination retries a failed restore when the next observation arrives")
+  func retryRestoreForSameTarget() async {
+    let fixture = SilencingFixture()
+    defer { fixture.cleanUp() }
+    fixture.silencing.start()
+    fixture.silencing.update(target: .init(deviceUID: "speaker", tier: .software, isMuted: true))
+    await fixture.silencing.awaitTransitions()
+
+    fixture.scripts.setWriteStatus(1)
+    let unmuted = SystemAlertSilencingTarget(deviceUID: "speaker", tier: .software, isMuted: false)
+    fixture.silencing.update(target: unmuted)
+    await fixture.silencing.awaitTransitions()
+    #expect(fixture.silencing.lastError != nil)
+    #expect(fixture.settings.alertVolumeBeforeMuteSilencing == 0.8)
+    #expect(fixture.scripts.currentPercent == 0)
+
+    fixture.scripts.setWriteStatus(0)
+    fixture.silencing.update(target: unmuted)
+    await fixture.silencing.awaitTransitions()
+    #expect(!fixture.silencing.isSilenced && fixture.silencing.lastError == nil)
+    #expect(fixture.settings.alertVolumeBeforeMuteSilencing == nil)
+    #expect(fixture.scripts.currentPercent == 80)
+    let calls = fixture.scripts.calls
+    fixture.silencing.update(target: unmuted)
+    await fixture.silencing.awaitTransitions()
+    #expect(fixture.scripts.calls == calls)
+  }
+
+  @Test(
+    "An applied restore with lost confirmation cannot leave the next software mute audible",
+    arguments: [true, false])
+  func unconfirmedRestoreCanMuteAgain(verificationSucceeds: Bool) async {
+    let fixture = SilencingFixture()
+    defer { fixture.cleanUp() }
+    let muted = SystemAlertSilencingTarget(deviceUID: "speaker", tier: .software, isMuted: true)
+    fixture.silencing.start()
+    fixture.silencing.update(target: muted)
+    await fixture.silencing.awaitTransitions()
+    fixture.scripts.corruptNextWriteReadback()
+    if !verificationSucceeds { fixture.scripts.rejectNextRead() }
+    fixture.silencing.update(target: nil)
+    await fixture.silencing.awaitTransitions()
+    #expect(fixture.scripts.currentPercent == 80)
+    #expect((fixture.settings.alertVolumeBeforeMuteSilencing == nil) == verificationSucceeds)
+    #expect((fixture.silencing.lastError == nil) == verificationSucceeds)
+
+    fixture.silencing.update(target: muted)
+    await fixture.silencing.awaitTransitions()
+    #expect(fixture.silencing.isSilenced && fixture.silencing.lastError == nil)
+    #expect(fixture.scripts.currentPercent == 0)
+    #expect(fixture.settings.alertVolumeBeforeMuteSilencing == 0.8)
+    await fixture.silencing.stop()
+    #expect(fixture.scripts.currentPercent == 80)
+  }
+
   @Test("Queued target changes cannot mute the OS after termination")
   func terminationDisarmsEarlierTransitions() async {
     let fixture = SilencingFixture()

@@ -57,9 +57,9 @@ final class SystemAlertSilencing {
     }
   }
 
-  /// Only a changed readback enters the queue; repeated projections stay passive.
+  /// A fresh observation can retry a failed transition. Settled projections stay passive.
   func update(target newTarget: SystemAlertSilencingTarget?) {
-    guard newTarget != target else { return }
+    guard newTarget != target || lastError != nil else { return }
     target = newTarget
     guard isRunning, !isStarting else { return }
     append { [weak self] in await self?.applyCurrentTarget() }
@@ -107,6 +107,11 @@ final class SystemAlertSilencing {
     if !isSilenced, let pending = settings.alertVolumeBeforeMuteSilencing {
       guard await restore(pending) else { return }
     }
+    if isSilenced, lastError != nil, Self.shouldSilence(target) {
+      // An unconfirmed restore may already have made alerts audible. Reapply zero without
+      // replacing the saved level with an uncertain readback.
+      guard await writeSilence() else { return }
+    }
     while isRunning, !Task.isCancelled, Self.shouldSilence(target) != isSilenced {
       if Self.shouldSilence(target) {
         guard await silence() else { return }
@@ -134,6 +139,10 @@ final class SystemAlertSilencing {
       return false
     }
     isSilenced = true
+    return await writeSilence()
+  }
+
+  private func writeSilence() async -> Bool {
     do {
       try await alertVolume.setVolume(0)
       lastError = nil
@@ -157,19 +166,24 @@ final class SystemAlertSilencing {
   }
 
   private func restore(_ volume: Float) async -> Bool {
+    var failure: String?
     do {
       try await alertVolume.setVolume(volume)
-      isSilenced = false
-      settings.setAlertVolumeBeforeMuteSilencing(nil)
-      settings.flushSync()
-      lastError = settings.lastSaveError
-      return lastError == nil
     } catch is CancellationError {
       return false
     } catch {
-      // The OS may still be at zero; keep the intent for the next attempt and the next launch.
-      lastError = "Couldn’t restore the system alert volume: \(error.localizedDescription)"
-      return false
+      let message = "Couldn’t restore the system alert volume: \(error.localizedDescription)"
+      guard let observed = await alertVolume.refresh(), observed == volume || observed > 0 else {
+        lastError = message
+        return false
+      }
+      // Do not overwrite an audible external adjustment on the next launch.
+      if observed != volume { failure = message }
     }
+    isSilenced = false
+    settings.setAlertVolumeBeforeMuteSilencing(nil)
+    settings.flushSync()
+    lastError = settings.lastSaveError ?? failure
+    return lastError == nil
   }
 }
