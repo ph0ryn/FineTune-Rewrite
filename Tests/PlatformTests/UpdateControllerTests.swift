@@ -379,7 +379,7 @@ struct UpdateControllerTests {
     let (sleep, _) = gatedSleep()
     var controller: AppUpdateController? = makeController(
       fetcher: StubReleaseFetcher(), store: store, sleep: sleep)
-    weak var observed = controller
+    weak let observed = controller
     controller?.start()
     let task = try #require(controller?.scheduleTask)
     try await scheduled.wait(waitedFor: "update schedule sleep")
