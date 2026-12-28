@@ -360,6 +360,32 @@ struct DeviceControlWiringTests {
     await rig.stop()
   }
 
+  @Test(
+    "An accepted system-sound selection stays manual through observation failures",
+    arguments: [true, false])
+  func systemSelectionSurvivesObservationError(listenerFailure: Bool) async {
+    let rig = DeviceWiringFixture()
+    defer { rig.cleanUp() }
+    let key = WiringHAL.Key(
+      object: .system, selector: kAudioHardwarePropertyDefaultSystemOutputDevice,
+      scope: kAudioObjectPropertyScopeGlobal)
+    rig.settings.setSystemSoundsFollowDefault(true)
+    if listenerFailure { rig.hal.failedListeners.insert(key) }
+    rig.start()
+    if !listenerFailure { rig.hal.failedReads.insert(key) }
+    rig.model.backendActions.setSystemOutput("other")
+    #expect(rig.model.lastError != nil)
+    #expect(!rig.settings.isSystemSoundsFollowingDefault)
+    #expect(rig.model.backend.systemOutputUID == (listenerFailure ? "other" : nil))
+    rig.hal.failedListeners.remove(key)
+    rig.hal.failedReads.remove(key)
+    rig.model.devicesDidChange()
+    #expect(rig.model.backend.systemOutputUID == "other")
+    #expect(rig.model.lastError == nil)
+    #expect(rig.hal.writes.filter { $0 == key }.count == 1)
+    await rig.stop()
+  }
+
   @Test("A stale system destination cannot mute alerts or trigger a follow-default write")
   func unreadableAlertDestination() async {
     let rig = DeviceWiringFixture()
@@ -719,6 +745,7 @@ nonisolated private final class WiringHAL: AudioDevicePropertyReading,
   var writtenObjects: [AudioDeviceID] = []
   var failWrites = false
   var failedReads: Set<Key> = []
+  var failedListeners: Set<Key> = []
   var isEnabled = false
   var values: [Key: Any] = [:]
   @MainActor var activeObservations = 0
@@ -819,6 +846,9 @@ nonisolated private final class WiringHAL: AudioDevicePropertyReading,
     _ object: AudioObjectID, selector: AudioObjectPropertySelector, scope: AudioObjectPropertyScope,
     onChange: @escaping @MainActor @Sendable () -> Void
   ) throws -> DevicePropertyObservation {
+    if failedListeners.contains(Key(object: object, selector: selector, scope: scope)) {
+      throw WiringFailure.read
+    }
     activeObservations += 1
     callbacks.append((selector, onChange))
     return DevicePropertyObservation { [weak self] in self?.activeObservations -= 1 }

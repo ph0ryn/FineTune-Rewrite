@@ -104,6 +104,8 @@ public final class SystemSoundBackend {
     }
   }
 
+  /// Throws if the OS rejected the selection. A subsequent observation failure remains visible
+  /// in lastError without undoing the caller's choice to leave follow-default mode.
   public func setOutput(forUID uid: String) throws {
     do {
       guard let device = devices.device(for: uid), device.id.isValid else {
@@ -117,12 +119,11 @@ public final class SystemSoundBackend {
       try writer.writeScalar(
         .system, selector: kAudioHardwarePropertyDefaultSystemOutputDevice,
         scope: kAudioObjectPropertyScopeGlobal, value: device.id)
-      refresh()
-      if let lastError { throw lastError }
     } catch {
       lastError = error
       throw error
     }
+    refresh()
   }
 
   private var hasProperty: Bool {
