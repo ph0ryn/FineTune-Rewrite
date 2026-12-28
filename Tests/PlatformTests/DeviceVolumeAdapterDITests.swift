@@ -54,6 +54,38 @@ struct DeviceVolumeAdapterDITests {
     #expect(rig.observer.active == 0)
   }
 
+  @Test(
+    "Output and default read failures recover independently of property notifications",
+    arguments: [
+      kAudioHardwarePropertyDefaultOutputDevice, kAudioHardwarePropertyDefaultInputDevice,
+      kAudioHardwareServiceDeviceProperty_VirtualMainVolume, kAudioDevicePropertyMute,
+    ])
+  func recoverOutputRead(_ selector: AudioObjectPropertySelector) async throws {
+    let clock = ManualTestClock()
+    let rig = OutputAdapterFixture(
+      retryClock: DeviceBackendClock { try await clock.sleep(for: $0) })
+    rig.adapter.start()
+    defer { rig.adapter.stop() }
+    let registered = rig.observer.active
+    let isDefault =
+      selector == kAudioHardwarePropertyDefaultOutputDevice
+      || selector == kAudioHardwarePropertyDefaultInputDevice
+    let key = OutputHAL.Key(isDefault ? .system : 10, selector)
+    let changed = try #require(rig.observer.byKey[key])
+    rig.hal.failedReads.insert(key)
+    changed()
+    #expect(rig.adapter.lastError != nil)
+    try await clock.waitForSleepCount(1)
+    rig.hal.failedReads.remove(key)
+    try await awaitObservationChange(
+      waitedFor: "HAL read recovery", observing: { _ = rig.adapter.lastError },
+      trigger: { await clock.advance(by: .seconds(2)) })
+    #expect(rig.adapter.lastError == nil && rig.adapter.hasCurrentDefaultOutput)
+    #expect(rig.adapter.defaultInputReadFailure == nil)
+    #expect(rig.adapter.volumes[10] == 0.25 && rig.adapter.muteStates[10] == false)
+    #expect(rig.observer.callbacks.count == registered && rig.hal.writes.isEmpty)
+  }
+
   @Test("Default and output level changes during registration reach the first snapshot")
   func outputRegistrationRace() {
     let rig = OutputAdapterFixture()

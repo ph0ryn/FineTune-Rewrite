@@ -14,7 +14,7 @@ public final class SystemSoundBackend {
   private let reader: any AudioDevicePropertyReading
   private let writer: any AudioDevicePropertyWriting
   private let observer: any AudioDevicePropertyObserving
-  private let registrationRetry: AudioObservationRetry
+  private let observationRetry: AudioObservationRetry
   private var observation: DevicePropertyObservation?
   private var generation: UInt64 = 0
   private var running = false
@@ -28,7 +28,7 @@ public final class SystemSoundBackend {
     self.reader = reader
     self.writer = writer
     self.observer = observer
-    registrationRetry = AudioObservationRetry(
+    observationRetry = AudioObservationRetry(
       clock: ContinuousAudioObservationClock(clock: retryClock))
   }
 
@@ -52,7 +52,7 @@ public final class SystemSoundBackend {
   }
 
   public func stop() {
-    registrationRetry.cancel()
+    observationRetry.cancel()
     running = false
     generation &+= 1
     observation?.cancel()
@@ -62,23 +62,16 @@ public final class SystemSoundBackend {
   isolated deinit { observation?.cancel() }
 
   public func refresh() {
+    let supported = hasProperty
     do {
-      guard hasProperty else {
-        registrationRetry.cancel()
+      guard supported else {
         throw DeviceBackendError.unsupported("System sound output")
       }
       var observerFailure: (any Error)?
       do {
         try observeIfNeeded()
-        registrationRetry.cancel()
       } catch {
         observerFailure = error
-        registrationRetry.start { [weak self] result in
-          switch result {
-          case .success: self?.refresh()
-          case .failure(let error): self?.lastError = error
-          }
-        }
       }
       let id = try reader.readScalar(
         AudioObjectID.system, selector: kAudioHardwarePropertyDefaultSystemOutputDevice,
@@ -101,6 +94,16 @@ public final class SystemSoundBackend {
         outputUID = nil
         onOutputChanged?(nil)
       }
+    }
+    if running && supported && lastError != nil {
+      observationRetry.start { [weak self] result in
+        switch result {
+        case .success: self?.refresh()
+        case .failure(let error): self?.lastError = error
+        }
+      }
+    } else {
+      observationRetry.cancel()
     }
   }
 

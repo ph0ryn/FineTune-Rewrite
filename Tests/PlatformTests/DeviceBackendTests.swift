@@ -162,23 +162,34 @@ struct DeviceBackendTests {
     #expect(hal.writes.isEmpty)
   }
 
-  @Test("A temporarily unreadable input retains its listener and clears the recovered error")
-  func inputReadRecovery() throws {
+  @Test(
+    "A temporarily unreadable input recovers with or without another notification",
+    arguments: [true, false])
+  func inputReadRecovery(notified: Bool) async throws {
     let provider = BackendDeviceProvider()
     provider.inputDevices = [backendDevice("mic", id: 106)]
     let hal = BackendHAL()
     hal.set(106, kAudioHardwareServiceDeviceProperty_VirtualMainVolume, .input, Float.infinity)
+    let clock = ManualTestClock()
     let input = InputDeviceBackend(
-      deviceProvider: provider, reader: hal, writer: hal, observer: hal)
+      deviceProvider: provider, reader: hal, writer: hal, observer: hal,
+      retryClock: DeviceBackendClock { try await clock.sleep(for: $0) })
     input.start()
     defer { input.stop() }
     #expect(input.lastError != nil && input.states["mic"]?.volume == nil)
     let changed = try #require(hal.callbacks.first)
     hal.set(106, kAudioHardwareServiceDeviceProperty_VirtualMainVolume, .input, Float(0.7))
-    changed()
+    if notified {
+      changed()
+    } else {
+      try await clock.waitForSleepCount(1)
+      try await awaitObservationChange(
+        waitedFor: "input read recovery", observing: { _ = input.lastError },
+        trigger: { await clock.advance(by: .seconds(2)) })
+    }
     #expect(input.states["mic"]?.volume == 0.7)
     #expect(input.states["mic"]?.error == nil && input.lastError == nil)
-    #expect(hal.activeObservations == 1)
+    #expect(hal.activeObservations == 1 && hal.writes.isEmpty)
   }
 
   @Test("System sounds select the system-output property without changing regular default")
@@ -202,15 +213,19 @@ struct DeviceBackendTests {
     backend.stop()
   }
 
-  @Test("Unreadable system output invalidates the old target and notifies same-UID recovery")
-  func systemSoundObservationRecovery() throws {
+  @Test(
+    "Unreadable system output invalidates the old target and notifies same-UID recovery",
+    arguments: [true, false])
+  func systemSoundObservationRecovery(notified: Bool) async throws {
     let provider = BackendDeviceProvider()
     provider.outputDevices = [backendDevice("alerts", id: 202)]
     let hal = BackendHAL()
     let selector = kAudioHardwarePropertyDefaultSystemOutputDevice
     hal.set(.system, selector, .global, AudioDeviceID(202))
+    let clock = ManualTestClock()
     let backend = SystemSoundBackend(
-      deviceProvider: provider, reader: hal, writer: hal, observer: hal)
+      deviceProvider: provider, reader: hal, writer: hal, observer: hal,
+      retryClock: DeviceBackendClock { try await clock.sleep(for: $0) })
     var observations: [String?] = []
     backend.onOutputChanged = { observations.append($0) }
     backend.start()
@@ -220,9 +235,17 @@ struct DeviceBackendTests {
     changed()
     #expect(backend.outputUID == nil && backend.lastError != nil && !backend.canSetOutput)
     hal.set(.system, selector, .global, AudioDeviceID(202))
-    changed()
+    if notified {
+      changed()
+    } else {
+      try await clock.waitForSleepCount(1)
+      try await awaitObservationChange(
+        waitedFor: "system sound read recovery", observing: { _ = backend.lastError },
+        trigger: { await clock.advance(by: .seconds(2)) })
+    }
     #expect(backend.outputUID == "alerts" && backend.lastError == nil)
     #expect(observations == ["alerts", nil, "alerts"])
+    #expect(hal.activeObservations == 1 && hal.writes.isEmpty)
   }
 
   @Test("Unsupported or failed system-output writes remain observable and do not fake a selection")

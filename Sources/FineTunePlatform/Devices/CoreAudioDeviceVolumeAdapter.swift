@@ -40,13 +40,14 @@ public final class CoreAudioDeviceVolumeAdapter: DeviceVolumeProviding {
   private let reader: any AudioDevicePropertyReading
   private let writer: any AudioDevicePropertyWriting
   private let observer: any AudioDevicePropertyObserving
-  private let registrationRetry: AudioObservationRetry
+  private let observationRetry: AudioObservationRetry
   private let ddc: (any DDCVolumeControlling)?
   private let resolveUID: @MainActor (String) throws -> AudioDeviceID
   @ObservationIgnored private var running = false
   @ObservationIgnored private var generation: UInt64 = 0
   @ObservationIgnored private var observations: [PropertyKey: DevicePropertyObservation] = [:]
   @ObservationIgnored private var listenerError: (any Error)?
+  @ObservationIgnored private var unreadableHardware: Set<AudioDeviceID> = []
 
   private struct PropertyKey: Hashable {
     let object: AudioObjectID
@@ -86,7 +87,7 @@ public final class CoreAudioDeviceVolumeAdapter: DeviceVolumeProviding {
     self.reader = reader
     self.writer = writer
     self.observer = observer
-    registrationRetry = AudioObservationRetry(
+    observationRetry = AudioObservationRetry(
       clock: ContinuousAudioObservationClock(clock: retryClock))
     ddc = ddcController
     self.resolveUID = resolveUID
@@ -264,7 +265,7 @@ public final class CoreAudioDeviceVolumeAdapter: DeviceVolumeProviding {
     refreshOutputDeviceStates()
   }
   public func stop() {
-    registrationRetry.cancel()
+    observationRetry.cancel()
     running = false
     generation &+= 1
     for observation in observations.values { observation.cancel() }
@@ -284,16 +285,6 @@ public final class CoreAudioDeviceVolumeAdapter: DeviceVolumeProviding {
       return probe
     }
     listenerError = running ? reconcileObservations(virtualVolumeProbe: virtualVolumeProbe) : nil
-    if listenerError == nil {
-      registrationRetry.cancel()
-    } else {
-      registrationRetry.start { [weak self] result in
-        switch result {
-        case .success: self?.refreshOutputDeviceStates()
-        case .failure(let error): self?.lastError = error
-        }
-      }
-    }
     readDefaults()
     var detected: [AudioDeviceID: VolumeControlTier] = [:]
     detected.reserveCapacity(devices.count)
@@ -308,6 +299,7 @@ public final class CoreAudioDeviceVolumeAdapter: DeviceVolumeProviding {
     var nextVolumeWrites: Set<AudioDeviceID> = []
     var nextMuteWrites: Set<AudioDeviceID> = []
     var errors: [String: any Error] = [:]
+    unreadableHardware.removeAll(keepingCapacity: true)
     for device in devices {
       let tier =
         settings.getDeviceVolumeTierOverride(for: device.uid) ?? detected[device.id] ?? .software
@@ -318,7 +310,10 @@ public final class CoreAudioDeviceVolumeAdapter: DeviceVolumeProviding {
       if let value = state.muted { nextMutes[device.id] = value }
       if state.volumeWritable { nextVolumeWrites.insert(device.id) }
       if state.muteWritable { nextMuteWrites.insert(device.id) }
-      if let error = state.error { errors[device.uid] = error }
+      if let error = state.error {
+        errors[device.uid] = error
+        if tier == .hardware { unreadableHardware.insert(device.id) }
+      }
     }
     // Equality guards keep an unchanged refresh out of the observation graph entirely.
     let volumeChanged = volumes != nextVolumes
@@ -332,7 +327,22 @@ public final class CoreAudioDeviceVolumeAdapter: DeviceVolumeProviding {
     if !Self.sameErrors(deviceErrors, errors) { deviceErrors = errors }
     let nextLastError = listenerError ?? defaultErrors.values.first ?? firstDeviceError()
     if !Self.sameError(lastError, nextLastError) { lastError = nextLastError }
+    updateObservationRetry()
     if volumeChanged || muteChanged || tierChanged { onLevelsChanged?() }
+  }
+
+  private func updateObservationRetry() {
+    guard running, listenerError != nil || !defaultErrors.isEmpty || !unreadableHardware.isEmpty
+    else {
+      observationRetry.cancel()
+      return
+    }
+    observationRetry.start { [weak self] result in
+      switch result {
+      case .success: self?.refreshOutputDeviceStates()
+      case .failure(let error): self?.lastError = error
+      }
+    }
   }
 
   /// Single-device readback for HAL volume/mute callbacks and local write confirmation.
@@ -365,6 +375,12 @@ public final class CoreAudioDeviceVolumeAdapter: DeviceVolumeProviding {
     }
     deviceErrors[device.uid] = state.error
     lastError = listenerError ?? defaultErrors.values.first ?? firstDeviceError()
+    if tier == .hardware && state.error != nil {
+      unreadableHardware.insert(device.id)
+    } else {
+      unreadableHardware.remove(device.id)
+    }
+    updateObservationRetry()
     if tierChanged || volumes[device.id] != oldVolume || muteStates[device.id] != oldMute {
       onLevelsChanged?()
     }

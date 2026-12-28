@@ -21,7 +21,7 @@ public final class InputDeviceBackend {
   private let reader: any AudioDevicePropertyReading
   private let writer: any AudioDevicePropertyWriting
   private let observer: any AudioDevicePropertyObserving
-  private let registrationRetry: AudioObservationRetry
+  private let observationRetry: AudioObservationRetry
   private var generation: UInt64 = 0
   private var observations: [PropertyKey: DevicePropertyObservation] = [:]
   private var failures: [String: any Error] = [:]
@@ -40,7 +40,7 @@ public final class InputDeviceBackend {
     self.reader = reader
     self.writer = writer
     self.observer = observer
-    registrationRetry = AudioObservationRetry(
+    observationRetry = AudioObservationRetry(
       clock: ContinuousAudioObservationClock(clock: retryClock))
   }
 
@@ -52,7 +52,7 @@ public final class InputDeviceBackend {
   }
 
   public func stop() {
-    registrationRetry.cancel()
+    observationRetry.cancel()
     isRunning = false
     generation &+= 1
     for observation in observations.values { observation.cancel() }
@@ -76,7 +76,7 @@ public final class InputDeviceBackend {
     for key in Set(observations.keys).subtracting(wanted) {
       observations.removeValue(forKey: key)?.cancel()
     }
-    if observations.count == wanted.count { registrationRetry.cancel() }
+    updateObservationRetry()
   }
 
   /// One device only: HAL callbacks and local write confirmation never rescan the input list.
@@ -86,6 +86,20 @@ public final class InputDeviceBackend {
     states[device.uid] = result.state
     failures[device.uid] = result.error
     lastError = result.error ?? failures.values.first
+    updateObservationRetry()
+  }
+
+  private func updateObservationRetry() {
+    guard isRunning, !failures.isEmpty else {
+      observationRetry.cancel()
+      return
+    }
+    observationRetry.start { [weak self] result in
+      switch result {
+      case .success: self?.refresh()
+      case .failure(let error): self?.lastError = error
+      }
+    }
   }
 
   /// One `hasProperty`/`isPropertySettable` pass per property, shared by full and single refresh.
@@ -107,12 +121,6 @@ public final class InputDeviceBackend {
           try observeIfNeeded(key)
         } catch {
           failure = failure ?? error
-          registrationRetry.start { [weak self] result in
-            switch result {
-            case .success: self?.refresh()
-            case .failure(let error): self?.lastError = error
-            }
-          }
         }
       }
     }

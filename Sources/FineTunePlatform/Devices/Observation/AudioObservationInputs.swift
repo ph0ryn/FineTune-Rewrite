@@ -99,7 +99,7 @@ extension AudioProcessMetadataReading {
   }
 }
 
-/// A failed listener cannot signal its own recovery. Keep a single timer only while it is needed.
+/// A failed registration or sample may never get another change notification.
 @MainActor final class AudioObservationRetry {
   private let clock: any AudioObservationScheduling
   private var timer: DevicePropertyObservation?
