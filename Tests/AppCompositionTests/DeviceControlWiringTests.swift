@@ -3,6 +3,7 @@ import AudioToolbox
 import FineTuneControl
 import FineTuneDomain
 import Foundation
+import Observation
 import Testing
 
 @testable import FineTune
@@ -495,6 +496,63 @@ struct DeviceControlWiringTests {
     await rig.stop()
   }
 
+  @Test("Wake picks up replacement devices and their saved corrections without another HAL event")
+  func wakeReconcilesReplacementDevices() async throws {
+    let rig = DeviceWiringFixture()
+    defer { rig.cleanUp() }
+    let files = try ProfileFileStore(directory: rig.directory.appendingPathComponent("Profiles"))
+    try files.writeCatalog([
+      AutoEQCatalogEntry(
+        id: "headset", name: "Headset", measuredBy: "source", relativePath: "source/Headset")
+    ])
+    try files.writeFetchedText("Filter 1: ON PK Fc 500 Hz Gain 2 dB Q 1", id: "headset")
+    let profiles = AutoEQProfileRepository(
+      cache: AutoEQProfileCache(), files: files, transport: WiringOfflineTransport())
+    rig.settings.setAutoEQSelection(
+      for: "headset", to: AutoEQSelection(profileID: "headset", isEnabled: true))
+    let graph = ApplicationGraph(
+      settings: rig.settings, profiles: profiles, devices: rig.provider,
+      processes: AudioProcessMonitor(), volumes: rig.output, runtime: RoutingProbeRuntime(),
+      readOutputFailure: { nil }, readDefaultRoutingDecision: { .followObserved },
+      deviceCommand: rig.model.perform)
+    let input = InputDevicePolicyController(
+      settings: rig.settings, setDefaultInput: { _ in Issue.record("Unexpected input switch") })
+    let output = OutputDevicePolicyController(
+      settings: rig.settings, setDefaultOutput: { _ in Issue.record("Unexpected output switch") })
+    rig.start()
+    graph.autoEQAutomation.start()
+    defer { graph.autoEQAutomation.stop() }
+    await graph.autoEQAutomation.ensureCatalogLoaded()?.value
+    #expect(profiles.profile(for: "headset") == nil)
+    #expect(rig.model.inputDevices.first?.volume == 0.3)
+    input.suspend()
+    output.suspend()
+    await graph.controller.shutdown()
+    rig.provider.inputDevices = [WiringDevices.device(20, "new-mic")]
+    rig.provider.outputDevices[1] = AudioDevice(
+      id: 11, uid: "headset", name: "Headset", icon: nil, supportsAutoEQ: true)
+    let (changes, sink) = AsyncStream<Void>.makeStream()
+    withObservationTracking {
+      _ = profiles.profile(for: "headset")
+    } onChange: {
+      sink.yield(())
+    }
+    ProductionRoot.resumeAudio(
+      graph: graph, inputPolicy: input, outputPolicy: output,
+      refreshDeviceControls: rig.model.devicesDidChange, observeCurrentPolicies: {})
+    #expect(rig.model.inputDevices.first?.id == "new-mic")
+    #expect(rig.model.inputDevices.first?.volume == 0.3)
+    #expect(rig.output.defaultInputDeviceUID == "new-mic")
+    if graph.autoEQAutomation.presentation(for: "headset").isResolving {
+      try await waitForTestStreamElement(
+        of: changes, finishing: sink, waitedFor: "restoration of the new output's cached profile")
+    }
+    #expect(profiles.profile(for: "headset")?.name == "Headset")
+    #expect(rig.hal.writes.isEmpty)
+    await graph.controller.shutdown()
+    await rig.stop()
+  }
+
   @Test("Resetting settings immediately replaces the software levels with live hardware readback")
   func resetReleasesCachedDeviceState() async throws {
     let rig = DeviceWiringFixture()
@@ -796,8 +854,20 @@ private final class WiringPreferences {
   var outputChanges = 0
 }
 
+private struct WiringOfflineTransport: ProfileHTTPTransport {
+  func get(_ url: URL) async throws -> ProfileHTTPResponse {
+    Issue.record("Local correction unexpectedly requested HTTP")
+    throw URLError(.notConnectedToInternet)
+  }
+}
+
 @MainActor
-private final class WiringDevices: AudioDeviceProviding {
+private final class WiringDevices: AudioDeviceObservationProviding {
+  var observation: AudioDeviceObservationSnapshot {
+    AudioDeviceObservationSnapshot(
+      outputDevices: outputDevices, inputDevices: inputDevices, health: .healthy)
+  }
+  var onObservationChanged: (() -> Void)?
   var outputDevices = [device(10, "speaker"), device(11, "other")]
   var inputDevices = [device(20, "mic")]
   var starts = 0

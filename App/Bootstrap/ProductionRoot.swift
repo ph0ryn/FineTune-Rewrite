@@ -64,10 +64,13 @@ final class ProductionRoot {
         await graph.controller.shutdown()
       },
       resumeAudio: { [unowned self] in
-        output.refreshOutputDeviceStates()
+        // Notifications can be coalesced or delivered while the lifecycle suppresses callbacks.
+        devices.refresh()
+        processes.refresh()
         Self.resumeAudio(
           graph: graph, inputPolicy: inputPolicy, outputPolicy: outputPolicy,
-          observeCurrentPolicies: { self.observeDevicePolicies() })
+          refreshDeviceControls: refreshDeviceControls,
+          observeCurrentPolicies: observeDevicePolicies)
       },
       suspendInput: { [unowned self] in
         menuBarIcon.stop()
@@ -367,10 +370,12 @@ final class ProductionRoot {
   static func resumeAudio(
     graph: ApplicationGraph, inputPolicy: InputDevicePolicyController,
     outputPolicy: OutputDevicePolicyController,
+    refreshDeviceControls: @MainActor () -> Void,
     observeCurrentPolicies: @MainActor () -> Void
   ) {
-    observeCurrentPolicies()
-    graph.engine.ingestObservations()
+    ingestDeviceObservations(
+      graph: graph, refreshDeviceControls: refreshDeviceControls,
+      observeCurrentPolicies: observeCurrentPolicies)
     inputPolicy.resume()
     outputPolicy.resume()
     graph.engine.refreshDeviceLevels()
@@ -404,13 +409,32 @@ final class ProductionRoot {
   }
 
   private func devicesChanged() {
-    output.refreshOutputDeviceStates()
-    hud.outputDidChange()
-    deviceControl.devicesDidChange()
-    graph.autoEQAutomation.devicesDidChange()
-    observeDevicePolicies()
-    graph.engine.ingestObservations()
+    Self.ingestDeviceObservations(
+      graph: graph, refreshDeviceControls: refreshDeviceControls,
+      observeCurrentPolicies: observeDevicePolicies)
     updateMenuBarIcon()
+  }
+
+  private func refreshDeviceControls() {
+    hud.outputDidChange()
+    guard devices.observation.health == .healthy else {
+      ddc.devicesDidChange()
+      return
+    }
+    deviceControl.devicesDidChange()
+  }
+
+  private static func ingestDeviceObservations(
+    graph: ApplicationGraph, refreshDeviceControls: @MainActor () -> Void,
+    observeCurrentPolicies: @MainActor () -> Void
+  ) {
+    graph.volumes.refreshOutputDeviceStates()
+    refreshDeviceControls()
+    if graph.devices.observation.health == .healthy {
+      graph.autoEQAutomation.devicesDidChange()
+    }
+    observeCurrentPolicies()
+    graph.engine.ingestObservations()
   }
 
   static func devicePolicyFailure(

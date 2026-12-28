@@ -253,6 +253,7 @@ struct RootWiringTests {
 
     ProductionRoot.resumeAudio(
       graph: graph, inputPolicy: input, outputPolicy: output,
+      refreshDeviceControls: {},
       observeCurrentPolicies: {
         input.observe(
           availableUIDs: ["inputA", "inputB"], defaultUID: "inputB",
