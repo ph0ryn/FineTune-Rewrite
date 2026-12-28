@@ -226,7 +226,7 @@ struct DeviceBackendTests {
     let backend = SystemSoundBackend(
       deviceProvider: provider, reader: hal, writer: hal, observer: hal,
       retryClock: DeviceBackendClock { try await clock.sleep(for: $0) })
-    var observations: [String?] = []
+    var observations: [SystemSoundBackend.OutputChange] = []
     backend.onOutputChanged = { observations.append($0) }
     backend.start()
     defer { backend.stop() }
@@ -244,7 +244,7 @@ struct DeviceBackendTests {
         trigger: { await clock.advance(by: .seconds(2)) })
     }
     #expect(backend.outputUID == "alerts" && backend.lastError == nil)
-    #expect(observations == ["alerts", nil, "alerts"])
+    #expect(observations == [.readback("alerts"), .readback(nil), .recovered("alerts")])
     #expect(hal.activeObservations == 1 && hal.writes.isEmpty)
   }
 

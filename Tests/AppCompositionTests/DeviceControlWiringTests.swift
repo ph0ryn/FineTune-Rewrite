@@ -386,6 +386,60 @@ struct DeviceControlWiringTests {
     await rig.stop()
   }
 
+  @Test(
+    "External system-sound selection breaks follow mode only when the current default differs",
+    arguments: [false, true])
+  func externalSystemSoundSelection(defaultAlsoMoves: Bool) async {
+    let rig = DeviceWiringFixture()
+    defer { rig.cleanUp() }
+    rig.settings.setSystemSoundsFollowDefault(true)
+    rig.start()
+    rig.hal.writes.removeAll()
+    let system = kAudioHardwarePropertyDefaultSystemOutputDevice
+    let regular = kAudioHardwarePropertyDefaultOutputDevice
+    let scope = kAudioObjectPropertyScopeGlobal
+    rig.hal.values[.init(object: .system, selector: system, scope: scope)] = AudioDeviceID(11)
+    if defaultAlsoMoves {
+      rig.hal.values[.init(object: .system, selector: regular, scope: scope)] = AudioDeviceID(11)
+    }
+    // HAL can deliver the system callback before its regular-output counterpart.
+    rig.hal.emit(system)
+    if defaultAlsoMoves { rig.hal.emit(regular) }
+    #expect(rig.model.backend.followsDefault == defaultAlsoMoves)
+    rig.model.settingsDidChange()
+    #expect(rig.model.backend.systemOutputUID == "other")
+    #expect(rig.hal.writes.isEmpty)
+    await rig.stop()
+  }
+
+  @Test(
+    "Follow mode resynchronizes to the live default when the first system-output sample recovers",
+    arguments: [false, true])
+  func followAfterUnavailableStartup(defaultAlsoMoves: Bool) async {
+    let rig = DeviceWiringFixture()
+    defer { rig.cleanUp() }
+    let key = WiringHAL.Key(
+      object: .system, selector: kAudioHardwarePropertyDefaultSystemOutputDevice,
+      scope: kAudioObjectPropertyScopeGlobal)
+    rig.settings.setSystemSoundsFollowDefault(true)
+    rig.hal.values[key] = AudioDeviceID(11)
+    rig.hal.failedReads.insert(key)
+    rig.start()
+    #expect(rig.model.backend.systemOutputUID == nil && rig.hal.writes.isEmpty)
+    rig.hal.failedReads.remove(key)
+    if defaultAlsoMoves {
+      rig.hal.values[
+        .init(
+          object: .system, selector: kAudioHardwarePropertyDefaultOutputDevice,
+          scope: kAudioObjectPropertyScopeGlobal)] = AudioDeviceID(11)
+    }
+    rig.hal.emit(key.selector)
+    #expect(rig.model.backend.followsDefault)
+    #expect(rig.model.backend.systemOutputUID == (defaultAlsoMoves ? "other" : "speaker"))
+    #expect(rig.hal.writes == (defaultAlsoMoves ? [] : [key]))
+    await rig.stop()
+  }
+
   @Test("A stale system destination cannot mute alerts or trigger a follow-default write")
   func unreadableAlertDestination() async {
     let rig = DeviceWiringFixture()

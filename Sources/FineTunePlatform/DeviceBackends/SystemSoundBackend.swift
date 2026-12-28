@@ -5,10 +5,16 @@ import Observation
 /// The system-sound destination is distinct from the normal default audio output.
 @MainActor @Observable
 public final class SystemSoundBackend {
+  public enum OutputChange: Equatable, Sendable {
+    case readback(String?)
+    case externalSelection(String)
+    case recovered(String)
+  }
+
   public private(set) var outputUID: String?
   public private(set) var canSetOutput = false
   public private(set) var lastError: (any Error)?
-  public var onOutputChanged: ((String?) -> Void)?
+  public var onOutputChanged: ((OutputChange) -> Void)?
 
   private let devices: any AudioDeviceProviding
   private let reader: any AudioDevicePropertyReading
@@ -47,7 +53,7 @@ public final class SystemSoundBackend {
       scope: kAudioObjectPropertyScopeGlobal
     ) { [weak self] in
       guard let self, self.running, self.generation == epoch else { return }
-      self.refresh()
+      self.refresh(fromObservation: true)
     }
   }
 
@@ -62,6 +68,10 @@ public final class SystemSoundBackend {
   isolated deinit { observation?.cancel() }
 
   public func refresh() {
+    refresh(fromObservation: false)
+  }
+
+  private func refresh(fromObservation: Bool) {
     let supported = hasProperty
     do {
       guard supported else {
@@ -86,19 +96,25 @@ public final class SystemSoundBackend {
       let previous = outputUID
       outputUID = observed
       lastError = observerFailure
-      if previous != observed { onOutputChanged?(observed) }
+      if previous != observed {
+        if fromObservation, let observed {
+          onOutputChanged?(previous == nil ? .recovered(observed) : .externalSelection(observed))
+        } else {
+          onOutputChanged?(.readback(observed))
+        }
+      }
     } catch {
       canSetOutput = false
       lastError = error
       if outputUID != nil {
         outputUID = nil
-        onOutputChanged?(nil)
+        onOutputChanged?(.readback(nil))
       }
     }
     if running && supported && lastError != nil {
       observationRetry.start { [weak self] result in
         switch result {
-        case .success: self?.refresh()
+        case .success: self?.refresh(fromObservation: true)
         case .failure(let error): self?.lastError = error
         }
       }

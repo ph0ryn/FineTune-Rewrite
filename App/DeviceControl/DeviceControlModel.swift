@@ -199,8 +199,8 @@ final class DeviceControlModel {
     generation &+= 1
     input.start()
     systemSounds.start()
-    systemSounds.onOutputChanged = { [weak self] _ in
-      Task { @MainActor [weak self] in self?.reconcileAlertSilencing() }
+    systemSounds.onOutputChanged = { [weak self] change in
+      self?.systemOutputDidChange(change)
     }
     alertSilencing.start()
     reconcileAlertSilencing()
@@ -208,6 +208,25 @@ final class DeviceControlModel {
     ddc.start()
     attempt { try followDefaultIfNeeded() }
     trackChanges()
+  }
+
+  private func systemOutputDidChange(_ change: SystemSoundBackend.OutputChange) {
+    if settings.isSystemSoundsFollowingDefault {
+      switch change {
+      case .externalSelection(let uid), .recovered(let uid):
+        // The system-sound notification can precede a simultaneous regular-output change.
+        output.refreshOutputDeviceStates()
+        if output.hasCurrentDefaultOutput, uid != output.defaultDeviceUID {
+          if case .externalSelection = change {
+            settings.setSystemSoundsFollowDefault(false)
+          } else {
+            attempt { try followDefaultIfNeeded() }
+          }
+        }
+      case .readback: break
+      }
+    }
+    reconcileAlertSilencing()
   }
 
   func stop() async {

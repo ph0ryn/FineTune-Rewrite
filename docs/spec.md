@@ -76,6 +76,12 @@ This is an intentional divergence from upstream's Sparkle-based auto-update; rat
 - Preserve priority behavior (one-time switch on higher-priority device connection, fallback to next-highest on disconnect).
 - Do not perform upstream's echo-timeout rewrite (retrying when write confirmation does not return).
 
+### System Sounds Output
+
+- Track the System Sounds destination independently of the regular output. When the two move together, keep Follow Default enabled regardless of notification order. An external change to a different known destination ends Follow Default.
+- Unlike upstream, keep the current preference if macOS rejects a manual selection. Once macOS accepts it, persist manual mode even if the next read or listener registration fails. Report the observation error separately.
+- An unavailable destination gives no evidence of an external selection. While Follow Default is enabled, synchronize to the current default on startup and on recovery after a failed read. Never write a stale default or change the regular output to match System Sounds.
+
 ## Route Handoff, Cancellation, and Failure Reporting
 
 - Never keep a cancelled route alive for continued use with its callback intake closed. Because cancellation does not by itself stop OS IO or clear source mute, retain ownership until actual termination is confirmed, and begin reclamation without waiting for the next route to become ready.
