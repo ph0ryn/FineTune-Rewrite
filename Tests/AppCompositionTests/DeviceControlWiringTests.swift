@@ -388,26 +388,35 @@ struct DeviceControlWiringTests {
   }
 
   @Test(
-    "External system-sound selection breaks follow mode only when the current default differs",
-    arguments: [false, true])
-  func externalSystemSoundSelection(defaultAlsoMoves: Bool) async {
+    "An external system-sound selection waits for a known regular output before ending follow mode",
+    arguments: [false, true], [false, true])
+  func externalSystemSoundSelection(defaultAlsoMoves: Bool, readFails: Bool) async {
     let rig = DeviceWiringFixture()
     defer { rig.cleanUp() }
     rig.settings.setSystemSoundsFollowDefault(true)
     rig.start()
     rig.hal.writes.removeAll()
-    let system = kAudioHardwarePropertyDefaultSystemOutputDevice
-    let regular = kAudioHardwarePropertyDefaultOutputDevice
-    let scope = kAudioObjectPropertyScopeGlobal
-    rig.hal.values[.init(object: .system, selector: system, scope: scope)] = AudioDeviceID(11)
-    if defaultAlsoMoves {
-      rig.hal.values[.init(object: .system, selector: regular, scope: scope)] = AudioDeviceID(11)
-    }
+    let regular = WiringHAL.Key(
+      object: .system, selector: kAudioHardwarePropertyDefaultOutputDevice,
+      scope: kAudioObjectPropertyScopeGlobal)
+    let system = WiringHAL.Key(
+      object: .system, selector: kAudioHardwarePropertyDefaultSystemOutputDevice,
+      scope: kAudioObjectPropertyScopeGlobal)
+    if readFails { rig.hal.failedReads.insert(regular) }
+    rig.hal.values[system] = AudioDeviceID(11)
+    if defaultAlsoMoves { rig.hal.values[regular] = AudioDeviceID(11) }
     // HAL can deliver the system callback before its regular-output counterpart.
-    rig.hal.emit(system)
-    if defaultAlsoMoves { rig.hal.emit(regular) }
-    #expect(rig.model.backend.followsDefault == defaultAlsoMoves)
+    rig.hal.emit(system.selector)
+    if readFails {
+      rig.model.settingsDidChange()
+      #expect(rig.model.backend.followsDefault)
+      #expect(rig.model.backend.systemOutputUID == "other")
+      #expect(!rig.output.hasCurrentDefaultOutput)
+      rig.hal.failedReads.remove(regular)
+    }
+    if readFails || defaultAlsoMoves { rig.hal.emit(regular.selector) }
     rig.model.settingsDidChange()
+    #expect(rig.model.backend.followsDefault == defaultAlsoMoves)
     #expect(rig.model.backend.systemOutputUID == "other")
     #expect(rig.hal.writes.isEmpty)
     await rig.stop()

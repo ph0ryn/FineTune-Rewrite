@@ -25,6 +25,7 @@ final class DeviceControlModel {
   private let outputPreferencesDidChange: @MainActor () -> Void
   private let readOutputSelectionFailure: @MainActor () -> String?
   private var commandError: String?
+  private var pendingSystemOutputSelection: String?
   private(set) var isRunning = false
   /// Presentation invalidation only. Calling a producer/refresh from this callback would form a loop.
   var onChange: (() -> Void)?
@@ -169,12 +170,14 @@ final class DeviceControlModel {
         self?.attempt {
           guard let self else { return }
           try self.systemSounds.setOutput(forUID: uid)
+          self.pendingSystemOutputSelection = nil
           self.settings.setSystemSoundsFollowDefault(false)
         }
       },
       setSystemFollowDefault: { [weak self] in
         self?.attempt {
           guard let self else { return }
+          self.pendingSystemOutputSelection = nil
           self.settings.setSystemSoundsFollowDefault(true)
           try self.followDefaultIfNeeded()
         }
@@ -213,16 +216,11 @@ final class DeviceControlModel {
   private func systemOutputDidChange(_ change: SystemSoundBackend.OutputChange) {
     if settings.isSystemSoundsFollowingDefault {
       switch change {
-      case .externalSelection(let uid), .recovered(let uid):
+      case .externalSelection, .recovered:
         // The system-sound notification can precede a simultaneous regular-output change.
+        if case .externalSelection(let uid) = change { pendingSystemOutputSelection = uid }
         output.refreshOutputDeviceStates()
-        if output.hasCurrentDefaultOutput, uid != output.defaultDeviceUID {
-          if case .externalSelection = change {
-            settings.setSystemSoundsFollowDefault(false)
-          } else {
-            attempt { try followDefaultIfNeeded() }
-          }
-        }
+        attempt { try followDefaultIfNeeded() }
       case .readback: break
       }
     }
@@ -234,6 +232,7 @@ final class DeviceControlModel {
     generation &+= 1
     for task in tasks.values { task.cancel() }
     tasks.removeAll()
+    pendingSystemOutputSelection = nil
     systemSounds.onOutputChanged = nil
     input.stop()
     systemSounds.stop()
@@ -404,9 +403,18 @@ final class DeviceControlModel {
   private func followDefaultIfNeeded() throws {
     guard settings.isSystemSoundsFollowingDefault, output.hasCurrentDefaultOutput,
       systemSounds.outputUID != nil || systemSounds.lastError == nil,
-      let uid = output.defaultDeviceUID,
-      systemSounds.outputUID != uid
+      let uid = output.defaultDeviceUID
     else { return }
+    // Only compare the external selection once both roles can be read. A newer manual
+    // choice or a different current system destination supersedes the pending selection.
+    if let pending = pendingSystemOutputSelection {
+      pendingSystemOutputSelection = nil
+      if systemSounds.outputUID == pending {
+        if pending != uid { settings.setSystemSoundsFollowDefault(false) }
+        return
+      }
+    }
+    guard systemSounds.outputUID != uid else { return }
     try systemSounds.setOutput(forUID: uid)
   }
   private func ordered(_ values: [AudioDevice], priority: [String]) -> [AudioDevice] {
