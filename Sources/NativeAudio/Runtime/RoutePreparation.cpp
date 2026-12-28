@@ -10,6 +10,16 @@ namespace {
 std::mutex ownersWriter;
 constinit std::array<FTNativeRoute *, CallbackSlots::capacity> owners{};
 
+FTNativeError verifyProcessBindings(const FTNativeRoute &route) {
+    for (std::size_t i = 0; i < route.processes.size(); ++i) {
+        std::int32_t pid = 0;
+        const auto status = route.api.processPID(route.api.context, route.processes[i], pid);
+        if (status != noErr || pid != route.pids[i] || pid <= 0 || pid == getpid())
+            return failure(FT_NATIVE_BINDING_CHANGED, FT_NATIVE_RESOLVE_PROCESS, status);
+    }
+    return {};
+}
+
 OSStatus addWatch(FTNativeRoute &route, AudioObjectID object, AudioObjectPropertySelector selector,
                   AudioObjectPropertyScope scope = kAudioObjectPropertyScopeGlobal) {
     const Listener listener{object, {selector, scope, kAudioObjectPropertyElementMain}};
@@ -158,24 +168,16 @@ FTNativeError binding(FTNativeRoute &route) {
         return failure(FT_NATIVE_CANCELLED, FT_NATIVE_INPUT);
     if (!route.render || route.render->control.invalidated.load(std::memory_order_acquire))
         return failure(FT_NATIVE_BINDING_CHANGED, FT_NATIVE_CERTIFY_FORMAT);
-    for (std::size_t i = 0; i < route.processes.size(); ++i) {
-        std::int32_t pid = 0;
-        const auto status = route.api.processPID(route.api.context, route.processes[i], pid);
-        if (status != noErr || pid <= 0 || pid != route.pids[i] || pid == getpid()) {
-            const auto error =
-                failure(FT_NATIVE_BINDING_CHANGED, FT_NATIVE_RESOLVE_PROCESS, status);
-            route.primary = error;
-            route.phase = FT_NATIVE_ROUTE_FAILED;
-            route.render->control.admission.store(RenderAdmission::closed,
-                                                  std::memory_order_release);
-            route.render->realtime.peak.store(0, std::memory_order_relaxed);
-            route.render->control.invalidated.store(true, std::memory_order_release);
-            callbackSlots.close(
-                route.cookie); // The observer, not its caller, closes stale admission.
-            return error;
-        }
+    const auto error = verifyProcessBindings(route);
+    if (error.kind != FT_NATIVE_NO_FAILURE) {
+        route.primary = error;
+        route.phase = FT_NATIVE_ROUTE_FAILED;
+        route.render->control.admission.store(RenderAdmission::closed, std::memory_order_release);
+        route.render->realtime.peak.store(0, std::memory_order_relaxed);
+        route.render->control.invalidated.store(true, std::memory_order_release);
+        callbackSlots.close(route.cookie);
     }
-    return {};
+    return error;
 }
 
 FTNativeError updateRoute(FTNativeRoute &route, const FTNativeOutputState &state) {
@@ -279,7 +281,7 @@ FTNativeResult prepareWithHal(const FTNativeRouteRequest *request, FTNativeRoute
         return fail(failure(FT_NATIVE_CAPTURE_NOT_REQUESTED, FT_NATIVE_INPUT), error);
     if (!api.hasCaptureUsageDescription(api.context))
         return fail(failure(FT_NATIVE_UNAVAILABLE, FT_NATIVE_USAGE_DESCRIPTION), error);
-    if (!request->output_uid || !*request->output_uid || !request->process_objects ||
+    if (!request->output_uid || !*request->output_uid || !request->processes ||
         request->process_count == 0 || request->process_count > 256 ||
         request->process_revision == 0 || request->route_generation == 0 ||
         !validLevels(levelsOf(request->initial_state)))
@@ -287,22 +289,22 @@ FTNativeResult prepareWithHal(const FTNativeRouteRequest *request, FTNativeRoute
     OwnedProcessing desired;
     if (!OwnedProcessing::copy(request->initial_state.processing, desired))
         return fail(failure(FT_NATIVE_FAILURE, FT_NATIVE_INPUT, invalidInput), error);
-    std::vector<AudioObjectID> selected(request->process_objects,
-                                        request->process_objects + request->process_count);
+    std::vector<AudioObjectID> selected(request->process_count);
+    std::vector<std::int32_t> pids(request->process_count);
+    for (std::size_t i = 0; i < selected.size(); ++i) {
+        const auto member = request->processes[i];
+        if (member.pid <= 0)
+            return fail(failure(FT_NATIVE_FAILURE, FT_NATIVE_RESOLVE_PROCESS, invalidInput), error);
+        if (member.pid == getpid())
+            return fail(failure(FT_NATIVE_UNSUPPORTED, FT_NATIVE_RESOLVE_PROCESS, invalidInput),
+                        error);
+        selected[i] = member.object_id;
+        pids[i] = member.pid;
+    }
     auto sorted = selected;
     std::sort(sorted.begin(), sorted.end());
     if (sorted.front() == 0 || std::adjacent_find(sorted.begin(), sorted.end()) != sorted.end())
         return fail(failure(FT_NATIVE_FAILURE, FT_NATIVE_RESOLVE_PROCESS, invalidInput), error);
-    std::vector<std::int32_t> pids(selected.size());
-    for (std::size_t i = 0; i < selected.size(); ++i) {
-        const auto status = api.processPID(api.context, selected[i], pids[i]);
-        if (status != noErr || pids[i] <= 0)
-            return fail(failure(FT_NATIVE_BINDING_CHANGED, FT_NATIVE_RESOLVE_PROCESS, status),
-                        error);
-        if (pids[i] == getpid())
-            return fail(failure(FT_NATIVE_UNSUPPORTED, FT_NATIVE_RESOLVE_PROCESS, invalidInput),
-                        error);
-    }
     OutputDevice physical;
     if (auto problem = api.inspectOutput(api.context, request->output_uid, physical);
         problem.kind != FT_NATIVE_NO_FAILURE)
@@ -328,6 +330,9 @@ FTNativeResult prepareWithHal(const FTNativeRouteRequest *request, FTNativeRoute
             *output = route;
         return fail(problem, error);
     };
+    // Output inspection and admission may have blocked since the producer saw these members.
+    if (auto problem = verifyProcessBindings(*route); problem.kind != FT_NATIVE_NO_FAILURE)
+        return abort(problem);
     auto status = api.createTap(api.context, route->processes.data(),
                                 static_cast<UInt32>(route->processes.size()), route->tap);
     if (status != noErr)

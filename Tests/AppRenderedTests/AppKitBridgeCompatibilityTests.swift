@@ -190,7 +190,7 @@ struct UpstreamHUDWindowControllerCompatibilityTests {
 
     let app = AudioApp(
       id: 901,
-      processObjectIDs: [1],
+      processBindings: [.init(objectID: 1, pid: 901)],
       name: "Spotify",
       icon: NSImage(size: NSSize(width: 16, height: 16)),
       bundleID: "com.spotify.client"

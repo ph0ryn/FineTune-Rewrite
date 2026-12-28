@@ -134,9 +134,15 @@ typedef struct FTNativeLevels {
     float loudness_volume; // Unboosted app/device value, not inferred from PCM gain.
 } FTNativeLevels;
 
+// One observed HAL member. A helper's PID can differ from the app shown in the mixer.
+typedef struct FTNativeProcessBinding {
+    uint32_t object_id;
+    int32_t pid;
+} FTNativeProcessBinding;
+
 typedef struct FTNativeRouteRequest {
     const char *output_uid;
-    const uint32_t *process_objects;
+    const FTNativeProcessBinding *processes;
     uint32_t process_count;
     uint64_t process_revision;
     uint64_t route_generation;

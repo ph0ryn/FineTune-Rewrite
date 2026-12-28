@@ -167,7 +167,7 @@ private func run(_ command: Command) async throws {
       },
       "apps": processes.activeApps.map {
         ["identifier": $0.persistenceIdentifier, "name": $0.name, "pid": $0.id,
-         "processRevision": $0.processRevision, "processObjects": $0.processObjectIDs] as [String: Any]
+         "processRevision": $0.processRevision, "processObjects": $0.processBindings.map(\.objectID)] as [String: Any]
       },
     ])
     Darwin.exit(EXIT_SUCCESS)

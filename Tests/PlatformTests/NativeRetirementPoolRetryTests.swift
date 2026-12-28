@@ -38,7 +38,8 @@ struct NativeRetirementPoolRetryTests {
       resolveApp: { app, _ in
         if app == "first" {
           return AudioApp(
-            id: 101, processObjectIDs: [501], name: app, icon: NSImage(), bundleID: app)
+            id: 101, processBindings: [.init(objectID: 501, pid: 101)], name: app, icon: NSImage(),
+            bundleID: app)
         }
         resolutions += 1
         #expect(script.wasReleased(pointer))

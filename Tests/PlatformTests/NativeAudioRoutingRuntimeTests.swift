@@ -66,7 +66,7 @@ struct NativeAudioRoutingRuntimeTests {
   func emptyProcessGroupInvalidatesTheBindingBeforeNativePreparation() async {
     let runtime = NativeAudioRoutingRuntime(resolveApp: { identifier, _ in
       AudioApp(
-        id: 101, processObjectIDs: [], name: identifier, icon: NSImage(), bundleID: identifier)
+        id: 101, processBindings: [], name: identifier, icon: NSImage(), bundleID: identifier)
     })
     do {
       _ = try await runtime.prepare(request(.userInitiated(sessionID: 7)))
@@ -85,13 +85,15 @@ struct NativeAudioRoutingRuntimeTests {
     let runtime = NativeAudioRoutingRuntime(
       resolveApp: { identifier, _ in
         AudioApp(
-          id: 101, processObjectIDs: [501], name: identifier, icon: NSImage(),
-          bundleID: identifier)
+          id: 101, processBindings: [.init(objectID: 501, pid: 201)], name: identifier,
+          icon: NSImage(),
+          bundleID: identifier, isHelperBacked: true)
       },
       retirementPool: .shared,
       cleanupOwnerID: UUID(),
-      executePrepare: { request, _, _, _, _ in
-        await probe.run(app: request.key.appIdentifier)
+      executePrepare: { request, bindings, _, _, _ in
+        #expect(bindings == [.init(objectID: 501, pid: 201)])
+        return await probe.run(app: request.key.appIdentifier)
       }
     )
 

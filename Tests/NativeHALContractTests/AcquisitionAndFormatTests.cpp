@@ -37,8 +37,11 @@ void acquisitionGuards() {
             r.capture_session = 0;
         if (mode == 1)
             hal.usage = false;
-        if (mode == 2)
+        const FTNativeProcessBinding self{71, getpid()};
+        if (mode == 2) {
+            r.processes = &self;
             hal.selfPID = true;
+        }
         FTNativeRoute *p = nullptr;
         FTNativeError error{};
         CHECK(ft_native_route_prepare(&r, &p, &error) == FT_NATIVE_FAILED);
@@ -46,6 +49,62 @@ void acquisitionGuards() {
         CHECK(error.kind == (mode == 0   ? FT_NATIVE_CAPTURE_NOT_REQUESTED
                              : mode == 1 ? FT_NATIVE_UNAVAILABLE
                                          : FT_NATIVE_UNSUPPORTED));
+    }
+}
+
+void reassignedProcessRejectedBeforeTap() {
+    inputs = 2;
+    for (const bool reassignedToSelf : {false, true}) {
+        resetFixture();
+        // The first member still matches. The second now belongs to us or another client.
+        const FTNativeProcessBinding group[] = {{71, getpid() + 1},
+                                                {reassignedToSelf ? 99u : 72u, getpid() + 2}};
+        auto r = request(state());
+        r.processes = group;
+        r.process_count = 2;
+        FTNativeRoute *p = nullptr;
+        FTNativeError error{};
+        CHECK(ft_native_route_prepare(&r, &p, &error) == FT_NATIVE_FAILED);
+        CHECK(p == nullptr && hal.creates == 0 && hal.resources() == 0);
+        CHECK(error.operation == FT_NATIVE_RESOLVE_PROCESS);
+        CHECK(error.kind == FT_NATIVE_BINDING_CHANGED);
+    }
+}
+
+void helperBindingsRemainPaired() {
+    resetFixture();
+    auto api = hal.api();
+    api.processPID = [](void *, AudioObjectID object, std::int32_t &pid) -> OSStatus {
+        pid = getpid() + (object == 72 ? 2 : 1);
+        return noErr;
+    };
+    FTNativeProcessBinding group[] = {{72, getpid() + 2}, {71, getpid() + 1}};
+    auto r = request(state());
+    r.processes = group;
+    r.process_count = 2;
+    FTNativeRoute *raw = nullptr;
+    FTNativeError error{};
+    REQUIRE(finetune::runtime::prepareWithHal(&r, &raw, &error, api) == FT_NATIVE_OK);
+    Route route(raw);
+    group[0].pid = getpid();
+    commit(route, state());
+    CHECK(snapshot(route).phase == FT_NATIVE_COMMITTED);
+}
+
+void invalidProcessBindings() {
+    inputs = 3;
+    for (const FTNativeProcessBinding bad :
+         {FTNativeProcessBinding{71, getpid() + 2}, {0, getpid() + 1}, {72, 0}}) {
+        resetFixture();
+        const FTNativeProcessBinding group[] = {{71, getpid() + 1}, bad};
+        auto r = request(state());
+        r.processes = group;
+        r.process_count = 2;
+        FTNativeRoute *raw = nullptr;
+        FTNativeError error{};
+        CHECK(ft_native_route_prepare(&r, &raw, &error) == FT_NATIVE_FAILED);
+        CHECK(raw == nullptr && hal.creates == 0 && hal.resources() == 0);
+        CHECK(error.kind == FT_NATIVE_FAILURE && error.operation == FT_NATIVE_RESOLVE_PROCESS);
     }
 }
 
@@ -617,7 +676,12 @@ void createTapZeroIDReportsBindingChanged() {
     CHECK(error.code == acquisitionError);
 }
 
-constexpr std::array<CaseUnit, 14> cases{{
+constexpr std::array<CaseUnit, 17> cases{{
+    {"Tests/NativeHALContractTests/main.cpp::reassignedProcessRejectedBeforeTap",
+     reassignedProcessRejectedBeforeTap},
+    {"Tests/NativeHALContractTests/main.cpp::helperBindingsRemainPaired",
+     helperBindingsRemainPaired},
+    {"Tests/NativeHALContractTests/main.cpp::invalidProcessBindings", invalidProcessBindings},
     {"Tests/NativeHALContractTests/main.cpp::activeMemberMismatchRejected",
      activeMemberMismatchRejected},
     {"Tests/NativeHALContractTests/main.cpp::activeMemberChangeBlocksHandoff",

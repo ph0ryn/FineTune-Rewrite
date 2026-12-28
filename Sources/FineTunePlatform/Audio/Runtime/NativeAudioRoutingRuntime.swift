@@ -94,8 +94,8 @@ public final class NativeAudioRoutingRuntime: AudioRoutingRuntime {
       throw AudioRouteFailure(
         stage: "resolveProcess", message: "Unable to resolve the app's process group: \(error)")
     }
-    let objects = app.processObjectIDs  // Copy values only; no AudioApp/NSImage crosses the lane.
-    guard !objects.isEmpty else {
+    let bindings = app.processBindings  // Only send the observed value pairs to the native lane.
+    guard !bindings.isEmpty else {
       throw AudioRouteFailure(
         kind: .bindingChanged, stage: "resolveProcess",
         message: "The selected app has no current audio process.")
@@ -110,7 +110,7 @@ public final class NativeAudioRoutingRuntime: AudioRoutingRuntime {
     let reportRetired: @Sendable () -> Void = { [weak self] in
       Task { @MainActor [weak self] in self?.recordRetired(request.key) }
     }
-    let packet = await executePrepare(request, objects, session, diagnosticsEnabled, lane)
+    let packet = await executePrepare(request, bindings, session, diagnosticsEnabled, lane)
     if packet.snapshot.cleanup_failure.kind != FT_NATIVE_NO_FAILURE {
       recordCleanup(request.key, failure: nativeRouteFailure(packet.snapshot.cleanup_failure))
     }
@@ -254,16 +254,17 @@ public final class NativeAudioRoutingRuntime: AudioRoutingRuntime {
   }
 
   private static func defaultExecutePrepare(
-    _ request: AudioRouteRequest, _ objects: [UInt32], _ session: UInt64,
+    _ request: AudioRouteRequest, _ bindings: [AudioProcessBinding], _ session: UInt64,
     _ diagnosticsEnabled: Bool, _ lane: DispatchQueue
   ) async -> NativePreparationPacket {
     await withCheckedContinuation { continuation in
       lane.async {
+        let members = bindings.map { FTNativeProcessBinding(object_id: $0.objectID, pid: $0.pid) }
         let packet = withNativeRuntimeState(request.initialState) { initial in
-          objects.withUnsafeBufferPointer { processes in
+          members.withUnsafeBufferPointer { processes in
             request.key.deviceUID.withCString { uid in
               var native = FTNativeRouteRequest(
-                output_uid: uid, process_objects: processes.baseAddress,
+                output_uid: uid, processes: processes.baseAddress,
                 process_count: UInt32(processes.count), process_revision: request.processRevision,
                 route_generation: request.key.generation, capture_session: session,
                 initial_state: initial.pointee)
@@ -296,7 +297,7 @@ public final class NativeAudioRoutingRuntime: AudioRoutingRuntime {
 
 typealias NativePrepareExecutor =
   @Sendable (
-    AudioRouteRequest, [UInt32], UInt64, Bool, DispatchQueue
+    AudioRouteRequest, [AudioProcessBinding], UInt64, Bool, DispatchQueue
   ) async -> NativePreparationPacket
 
 private struct WeakPreparedRoute {

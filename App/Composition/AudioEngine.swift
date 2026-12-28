@@ -61,7 +61,7 @@ final class AudioEngine {
   /// The canonical producer already verifies running eligible process objects. No getter performs HAL I/O.
   func isAudibleNow(bundleID: String) -> Bool {
     guard processObservations.observation.health == .healthy else { return false }
-    return apps.contains { $0.bundleID == bundleID && !$0.processObjectIDs.isEmpty }
+    return apps.contains { $0.bundleID == bundleID && !$0.processBindings.isEmpty }
   }
 
   /// One O(A) pass for hotkey resolution; the eligibility rule is identical to `isAudibleNow`.
@@ -69,7 +69,7 @@ final class AudioEngine {
     let observation = processObservations.observation
     guard observation.health == .healthy else { return [] }
     return observation.activeApps.compactMap {
-      $0.processObjectIDs.isEmpty ? nil : $0.bundleID
+      $0.processBindings.isEmpty ? nil : $0.bundleID
     }
   }
 

@@ -224,6 +224,7 @@ public final class AudioProcessMonitor: AudioProcessObservationProviding {
       while running {
         var targets: Set<AudioObservationTarget> = [list]
         for row in raw {
+          targets.insert(.init(object: row.objectID, selector: kAudioProcessPropertyPID))
           targets.insert(
             .init(object: row.objectID, selector: kAudioProcessPropertyIsRunningOutput))
         }

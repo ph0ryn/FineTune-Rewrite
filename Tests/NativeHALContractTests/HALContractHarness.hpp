@@ -87,7 +87,7 @@ inline FTNativeOutputState state(std::uint64_t revision = 1, float gain = 0.25F)
 }
 
 inline FTNativeRouteRequest request(FTNativeOutputState s, const char *uid = "fixture-a") {
-    static constexpr std::uint32_t process = 71;
+    static const FTNativeProcessBinding process{71, getpid() + 1};
     return {uid, &process, 1, 1, 1, 1, s};
 }
 

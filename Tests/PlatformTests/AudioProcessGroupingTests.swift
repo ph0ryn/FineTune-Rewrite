@@ -10,15 +10,17 @@ struct AudioProcessGroupingTests {
   @Test("Fixture revision stays zero; persistence preserves exact spelling")
   func processRevisionContract() {
     let fixture = AudioApp(
-      id: 10, processObjectIDs: [20], name: "Display Name", icon: NSImage(), bundleID: "Com.Player")
+      id: 10, processBindings: [.init(objectID: 20, pid: 10)], name: "Display Name",
+      icon: NSImage(), bundleID: "Com.Player")
     #expect(fixture.processRevision == 0)
     #expect(fixture.persistenceIdentifier == "Com.Player")
     let observed = AudioApp(
-      id: 10, processObjectIDs: [20, 21], name: "Display Name", icon: NSImage(),
+      id: 10, processBindings: [.init(objectID: 20, pid: 10), .init(objectID: 21, pid: 10)],
+      name: "Display Name", icon: NSImage(),
       bundleID: "Com.Player", processRevision: 7)
     #expect(observed.processRevision == 7)
     #expect(
-      AudioApp(id: 11, processObjectIDs: [], name: "Exact Case", icon: NSImage(), bundleID: nil)
+      AudioApp(id: 11, processBindings: [], name: "Exact Case", icon: NSImage(), bundleID: nil)
         .persistenceIdentifier == "name:Exact Case")
   }
 
@@ -57,12 +59,12 @@ struct AudioProcessGroupingTests {
     if running {
       let app = try #require(source.monitor.activeApps.only)
       #expect(app.id == 884)
-      #expect(app.processObjectIDs == [99])
+      #expect(app.processBindings.map(\.objectID) == [99])
       #expect(app.processRevision > 0)
       #expect(
         try source.monitor.resolveApp(
           identifier: "Com.Player", processRevision: app.processRevision
-        ).processObjectIDs == [99])
+        ).processBindings.map(\.objectID) == [99])
     }
   }
 
@@ -82,7 +84,7 @@ struct AudioProcessGroupingTests {
       #expect(
         source.monitor.observation.health
           == .failed("Application metadata has an invalid or duplicate process identity."))
-      #expect(source.monitor.activeApps.only?.processObjectIDs == good.processObjectIDs)
+      #expect(source.monitor.activeApps.only?.processBindings == good.processBindings)
       #expect(source.monitor.activeApps.only?.processRevision == good.processRevision)
       #expect(throws: AudioAppObservationResolutionError.unavailable(good.persistenceIdentifier)) {
         try source.monitor.resolveApp(
@@ -103,7 +105,7 @@ struct AudioProcessGroupingTests {
       source.inventory.processes = [observationProcess(10, pid: 100), process]
       source.monitor.refresh()
       #expect(source.monitor.lastError != nil)
-      #expect(source.monitor.activeApps.only?.processObjectIDs == good.processObjectIDs)
+      #expect(source.monitor.activeApps.only?.processBindings == good.processBindings)
       #expect(source.monitor.activeApps.only?.processRevision == good.processRevision)
       #expect(throws: AudioAppObservationResolutionError.unavailable(good.persistenceIdentifier)) {
         try source.monitor.resolveApp(
@@ -131,7 +133,8 @@ struct AudioProcessGroupingTests {
       #expect(app.id == 100)
       #expect(app.name == name)
       #expect(app.bundleID == "Com.Owner")
-      #expect(app.processObjectIDs == [41, 42])
+      #expect(
+        app.processBindings == [.init(objectID: 41, pid: 201), .init(objectID: 42, pid: 200)])
       #expect(app.isHelperBacked)
       #expect(app.processRevision > 0)
     }
@@ -156,19 +159,22 @@ struct AudioProcessGroupingTests {
     #expect(source.monitor.observation.presentApps.count == 2)
     let first = try #require(source.monitor.activeApps.first { $0.bundleID == "Com.Player" })
     #expect(first.id == 101 && first.name == "Player")
-    #expect(first.processObjectIDs == [11, 12, 13])
+    #expect(
+      first.processBindings == [
+        .init(objectID: 11, pid: 100), .init(objectID: 12, pid: 101), .init(objectID: 13, pid: 201),
+      ])
     #expect(first.isHelperBacked)
     source.inventory.processes.reverse()
     source.metadata.apps.reverse()
     source.monitor.refresh()
     let resolved = try source.monitor.resolveApp(
       identifier: "Com.Player", processRevision: first.processRevision)
-    #expect(resolved.processObjectIDs == [11, 12, 13])
+    #expect(resolved.processBindings == first.processBindings)
     source.inventory.processes.removeAll { $0.pid == 201 }
     source.monitor.refresh()
     let updated = try #require(source.monitor.activeApps.first { $0.bundleID == "Com.Player" })
     #expect(updated.processRevision != first.processRevision)
-    #expect(updated.processObjectIDs == [11, 12] && !updated.isHelperBacked)
+    #expect(updated.processBindings.map(\.objectID) == [11, 12] && !updated.isHelperBacked)
   }
 
   @Test("Two idle instances keep their full membership when the first one starts")
@@ -181,11 +187,11 @@ struct AudioProcessGroupingTests {
     ]
     source.monitor.refresh()
     let idle = try #require(source.monitor.observation.presentApps.only)
-    #expect(idle.processObjectIDs == [11, 12] && !idle.isRunning)
+    #expect(idle.processBindings.map(\.objectID) == [11, 12] && !idle.isRunning)
     source.inventory.processes[1] = observationProcess(11, pid: 100)
     source.monitor.refresh()
     let active = try #require(source.monitor.activeApps.only)
-    #expect(active.processObjectIDs == [11, 12])
+    #expect(active.processBindings.map(\.objectID) == [11, 12])
     #expect(active.processRevision == idle.processRevision)
   }
 
@@ -226,7 +232,7 @@ struct AudioProcessGroupingTests {
     #expect(app.id == 100)
     #expect(app.bundleID == nil)
     #expect(app.persistenceIdentifier == "name:Player")
-    #expect(app.processObjectIDs == [41, 42])
+    #expect(app.processBindings.map(\.objectID) == [41, 42])
     #expect(source.monitor.observation.health == .healthy)
   }
 
@@ -244,7 +250,7 @@ struct AudioProcessGroupingTests {
     ]
     source.monitor.refresh()
     #expect(source.monitor.activeApps.map(\.id) == [100])
-    #expect(source.monitor.activeApps.first?.processObjectIDs == [5])
+    #expect(source.monitor.activeApps.first?.processBindings.map(\.objectID) == [5])
   }
 
   @Test("Cycle and invalid responsibility answers fall back without inventing a main owner")
@@ -360,6 +366,25 @@ struct AudioProcessGroupingTests {
     #expect(source.monitor.activeApps.first?.processRevision == binding)
   }
 
+  @Test("Reusing a HAL object for a different helper of the same app expires the old binding")
+  func helperBindingChange() throws {
+    let source = ProcessObservationFixture()
+    source.metadata.parents = [200: 100, 201: 100]
+    source.inventory.processes = [observationProcess(10, pid: 200)]
+    source.monitor.refresh()
+    let old = try #require(source.monitor.activeApps.only)
+    source.inventory.processes = [observationProcess(10, pid: 201)]
+    source.monitor.refresh()
+    let replacement = try #require(source.monitor.activeApps.only)
+    #expect(replacement.id == old.id)
+    #expect(replacement.processBindings == [.init(objectID: 10, pid: 201)])
+    #expect(replacement.processRevision != old.processRevision)
+    #expect(throws: AudioAppObservationResolutionError.bindingChanged(old.persistenceIdentifier)) {
+      try source.monitor.resolveApp(
+        identifier: old.persistenceIdentifier, processRevision: old.processRevision)
+    }
+  }
+
   @Test("A new main PID is a new process binding even with the same saved identity and raw member")
   func mainBindingChange() throws {
     let source = ProcessObservationFixture()
@@ -373,7 +398,7 @@ struct AudioProcessGroupingTests {
     let new = try #require(source.monitor.activeApps.only)
     #expect(new.persistenceIdentifier == old.persistenceIdentifier)
     #expect(new.id == 101)
-    #expect(new.processObjectIDs == old.processObjectIDs)
+    #expect(new.processBindings == old.processBindings)
     #expect(new.processRevision != old.processRevision)
   }
 
@@ -392,6 +417,30 @@ struct AudioProcessGroupingTests {
     #expect(source.monitor.activeApps.map(\.id) == [100])
   }
 
+  @Test("A PID notification rebinds a reused helper object even when playback stays active")
+  func runningHelperReplacement() async throws {
+    let source = ProcessObservationFixture()
+    source.metadata.parents = [200: 100, 201: 100]
+    source.inventory.processes = [
+      observationProcess(10, pid: 200), observationProcess(20, pid: 100),
+    ]
+    source.monitor.start()
+    defer { source.monitor.stop() }
+    let old = try #require(source.monitor.activeApps.only)
+    source.inventory.partialReads.removeAll()
+    source.inventory.processes[0] = observationProcess(10, pid: 201)
+    let index = try #require(
+      source.observer.registrations.firstIndex {
+        $0.object == 10 && $0.selector == kAudioProcessPropertyPID
+      })
+    source.observer.callbacks[index]()
+    await drainNotifications()
+    #expect(source.inventory.partialReads == [[10]])
+    let new = try #require(source.monitor.activeApps.only)
+    #expect(new.processRevision != old.processRevision)
+    #expect(new.processBindings == [.init(objectID: 10, pid: 201), .init(objectID: 20, pid: 100)])
+  }
+
   @Test("A burst of running notifications reads only the affected process once")
   func runningBurst() async throws {
     let source = ProcessObservationFixture()
@@ -402,7 +451,10 @@ struct AudioProcessGroupingTests {
     source.monitor.start()
     source.inventory.partialReads.removeAll()
     let reads = source.inventory.reads
-    let index = try #require(source.observer.registrations.firstIndex { $0.object == 10 })
+    let index = try #require(
+      source.observer.registrations.firstIndex {
+        $0.object == 10 && $0.selector == kAudioProcessPropertyIsRunningOutput
+      })
     source.inventory.processes[0] = observationProcess(10, pid: 100, running: false)
     for _ in 0..<100 { source.observer.callbacks[index]() }
     await drainNotifications()
@@ -454,7 +506,10 @@ struct AudioProcessGroupingTests {
     source.monitor.start()
     source.inventory.partialReads.removeAll()
     let reads = source.inventory.reads
-    let running = try #require(source.observer.registrations.firstIndex { $0.object == 10 })
+    let running = try #require(
+      source.observer.registrations.firstIndex {
+        $0.object == 10 && $0.selector == kAudioProcessPropertyIsRunningOutput
+      })
     let list = try #require(
       source.observer.registrations.firstIndex {
         $0.selector == kAudioHardwarePropertyProcessObjectList
@@ -587,12 +642,12 @@ struct AudioProcessGroupingTests {
     let idle = try #require(source.monitor.observation.presentApps.only)
     #expect(idle.id == 100)
     #expect(idle.isRunning == false)
-    #expect(idle.processObjectIDs == [10, 11])
+    #expect(idle.processBindings.map(\.objectID) == [10, 11])
     #expect(idle.processRevision > 0)
     #expect(
       try source.monitor.resolveApp(
         identifier: "com.google.Chrome", processRevision: idle.processRevision
-      ).processObjectIDs == [10, 11])
+      ).processBindings.map(\.objectID) == [10, 11])
 
     // Transitioning helper to running keeps the same processRevision so a prewarmed route is reused.
     source.inventory.processes = [
@@ -604,7 +659,7 @@ struct AudioProcessGroupingTests {
     let active = try #require(source.monitor.activeApps.only)
     #expect(active.id == 100)
     #expect(active.isRunning == true)
-    #expect(active.processObjectIDs == [10, 11])
+    #expect(active.processBindings.map(\.objectID) == [10, 11])
     #expect(active.processRevision == idle.processRevision)
   }
 

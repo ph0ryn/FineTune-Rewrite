@@ -35,10 +35,21 @@ public struct AudioDevice: Identifiable, Hashable {
   public func hash(into hasher: inout Hasher) { hasher.combine(uid) }
 }
 
+/// A HAL process object and its observed client, which may be a helper of the displayed app.
+public struct AudioProcessBinding: Hashable, Sendable {
+  public let objectID: AudioObjectID
+  public let pid: pid_t
+
+  public init(objectID: AudioObjectID, pid: pid_t) {
+    self.objectID = objectID
+    self.pid = pid
+  }
+}
+
 /// OS process objects stay in Platform; Control operates on the process number and saved identifier.
 public struct AudioApp: Identifiable, Hashable {
   public let id: pid_t
-  public let processObjectIDs: [AudioObjectID]
+  public let processBindings: [AudioProcessBinding]
   public let name: String
   public let icon: NSImage
   public let bundleID: String?
@@ -47,12 +58,12 @@ public struct AudioApp: Identifiable, Hashable {
   public let processRevision: UInt64
 
   public init(
-    id: pid_t, processObjectIDs: [AudioObjectID], name: String, icon: NSImage,
+    id: pid_t, processBindings: [AudioProcessBinding], name: String, icon: NSImage,
     bundleID: String?, isHelperBacked: Bool = false, isRunning: Bool = true,
     processRevision: UInt64 = 0
   ) {
     self.id = id
-    self.processObjectIDs = processObjectIDs
+    self.processBindings = processBindings
     self.name = name
     self.icon = icon
     self.bundleID = bundleID

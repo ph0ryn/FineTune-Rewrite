@@ -260,7 +260,7 @@ private func makeCompatAudioApp(
 ) -> AudioApp {
   AudioApp(
     id: id,
-    processObjectIDs: processObjects,
+    processBindings: processObjects.map { .init(objectID: $0, pid: id) },
     name: "MusicApp",
     icon: NSImage(size: NSSize(width: 16, height: 16)),
     bundleID: bundleID
@@ -976,7 +976,7 @@ struct UpstreamShortcutsAndTargetResolverCompatibilityTests {
   }
 
   @Test(
-    "AudioEngine.isAudibleNow requires healthy process observation and non-empty processObjectIDs")
+    "AudioEngine.isAudibleNow requires healthy process observation and non-empty process bindings")
   func audioEngineIsAudibleNow() {
     let settings = makeCompatSettingsManager()
     let devices = CompatDeviceObs()

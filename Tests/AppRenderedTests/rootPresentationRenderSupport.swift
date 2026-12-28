@@ -80,7 +80,7 @@ final class RootPresentationRenderFixture {
 
   func app(id: pid_t, uid: String, name: String) -> AudioApp {
     AudioApp(
-      id: id, processObjectIDs: [UInt32(id) + 700], name: name,
+      id: id, processBindings: [.init(objectID: UInt32(id) + 700, pid: id)], name: name,
       icon: NSImage(size: NSSize(width: 1, height: 1)), bundleID: uid,
       processRevision: processes.revision)
   }

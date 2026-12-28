@@ -88,7 +88,7 @@ Presentation snapshots are pure projections; Root must not hold a second route p
 - **Intent vs. Observation:** The policy-approved UID used for follow-default routing is stored separately from the physically observed OS default UID.
 - **Observation Health:** Explicitly track unstarted inventory, discovery failures, and independent input/output default-read failures. Never backfill a last-good UID as healthy-current. While unhealthy, suppress new route preparations and policy writes; usable existing routes may stay alive, but routes whose bindings are confirmed invalid by Native are closed and reclaimed.
 - **Asynchronous Application:** Never freeze pre-prepare payloads until activation. After every `await`, re-check generation, binding, and follow-default target, and rebuild state from current settings at start/commit. Treat request acceptance, armed, commit, and first-applied as distinct observations.
-- **Process Identity:** Shared-producer process revision matching and Native's Core Audio process-object-to-PID re-verification are separate paths. A matching revision alone does not guarantee the same live OS process.
+- **Process Identity:** Each member of an app's capture group carries its HAL object ID and the PID observed for that member. Helpers can have different PIDs from the displayed app. Replacing a member's PID advances the process revision even when the object IDs stay the same. Native verifies every pair against HAL before creating the tap and again during activation and updates. A mismatch invalidates the binding for the entire group.
 
 Externally observable contracts are maintained in the [specification](spec.md).
 

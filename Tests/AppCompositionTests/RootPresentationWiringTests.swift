@@ -421,7 +421,7 @@ struct RootPresentationWiringTests {
     let running = fixture.app(id: 101, uid: "unit.live", name: "Live")
     let ignored = fixture.app(id: 102, uid: "unit.ignored", name: "Ignored")
     let idle = AudioApp(
-      id: 103, processObjectIDs: [803], name: "Idle",
+      id: 103, processBindings: [.init(objectID: 803, pid: 103)], name: "Idle",
       icon: NSImage(size: NSSize(width: 1, height: 1)), bundleID: "unit.idle", isRunning: false,
       processRevision: 1)
     fixture.processes.apps = [running, ignored]
@@ -593,7 +593,7 @@ struct RootPresentationWiringTests {
     let presentation = fixture.presentation()
 
     let idle = AudioApp(
-      id: 301, processObjectIDs: [1001], name: "Chrome",
+      id: 301, processBindings: [.init(objectID: 1001, pid: 301)], name: "Chrome",
       icon: NSImage(size: NSSize(width: 1, height: 1)), bundleID: "com.google.Chrome",
       isRunning: false, processRevision: 1)
     fixture.processes.present = [idle]
@@ -702,7 +702,7 @@ private final class RootPresentationFixture {
 
   func app(id: pid_t, uid: String, name: String) -> AudioApp {
     AudioApp(
-      id: id, processObjectIDs: [UInt32(id) + 700], name: name,
+      id: id, processBindings: [.init(objectID: UInt32(id) + 700, pid: id)], name: name,
       icon: NSImage(size: NSSize(width: 1, height: 1)), bundleID: uid,
       processRevision: processes.revision)
   }

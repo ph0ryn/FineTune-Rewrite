@@ -18,7 +18,7 @@ struct AudioProcessGrouper {
     let name: String
     let bundleID: String?
     let icon: NSImage?
-    var objectIDs: Set<AudioObjectID>
+    var bindings: Set<AudioProcessBinding>
     var isHelperBacked: Bool
     var isRunning: Bool
   }
@@ -130,6 +130,7 @@ struct AudioProcessGrouper {
       }
       guard !SystemAudioDaemonCatalog.contains(bundleID: bundleID, name: name) else { continue }
       let helper = pid != process.pid
+      let binding = AudioProcessBinding(objectID: process.objectID, pid: process.pid)
       if var existing = apps[pid] {
         guard existing.bundleID == bundleID else {
           if process.isRunning {
@@ -138,7 +139,7 @@ struct AudioProcessGrouper {
           }
           continue
         }
-        existing.objectIDs.insert(process.objectID)
+        existing.bindings.insert(binding)
         existing.isHelperBacked = existing.isHelperBacked || helper
         existing.isRunning = existing.isRunning || process.isRunning
         apps[pid] = existing
@@ -147,12 +148,12 @@ struct AudioProcessGrouper {
         let icon = info.flatMap { $0.icon ?? metadata.applicationIcon(for: $0.pid) }
         apps[pid] = OwnerAccumulator(
           name: name, bundleID: bundleID, icon: icon ?? Self.fallbackIcon,
-          objectIDs: [process.objectID], isHelperBacked: helper, isRunning: process.isRunning)
+          bindings: [binding], isHelperBacked: helper, isRunning: process.isRunning)
       }
     }
     let owners = apps.map { pid, app in
       AudioApp(
-        id: pid, processObjectIDs: app.objectIDs.sorted(), name: app.name,
+        id: pid, processBindings: app.bindings.sorted { $0.objectID < $1.objectID }, name: app.name,
         icon: app.icon ?? Self.fallbackIcon, bundleID: app.bundleID,
         isHelperBacked: app.isHelperBacked, isRunning: app.isRunning)
     }
@@ -165,7 +166,8 @@ struct AudioProcessGrouper {
       }
       let owner = ordered[0]
       return AudioApp(
-        id: owner.id, processObjectIDs: ordered.flatMap(\.processObjectIDs).sorted(),
+        id: owner.id,
+        processBindings: ordered.flatMap(\.processBindings).sorted { $0.objectID < $1.objectID },
         name: owner.name, icon: owner.icon, bundleID: owner.bundleID,
         isHelperBacked: ordered.contains(where: \.isHelperBacked), isRunning: owner.isRunning)
     }.sorted {

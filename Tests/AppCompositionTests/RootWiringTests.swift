@@ -472,7 +472,7 @@ private final class RootWiringProcesses: AudioProcessObservationProviding {
     AudioProcessObservationSnapshot(
       activeApps: [
         AudioApp(
-          id: 101, processObjectIDs: [701], name: "Player",
+          id: 101, processBindings: [.init(objectID: 701, pid: 101)], name: "Player",
           icon: NSImage(size: NSSize(width: 1, height: 1)), bundleID: "unit.player",
           processRevision: revision)
       ],
