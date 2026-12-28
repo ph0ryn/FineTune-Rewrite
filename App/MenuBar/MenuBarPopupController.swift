@@ -121,6 +121,8 @@ final class MenuBarPresentation: NSObject, NSPopoverDelegate {
   let statusItem: NSStatusItem
   let popupController: MenuBarPopupController
   private var popover: NSPopover?
+  private var pendingOpen: Task<Void, Never>?
+  private var stopped = false
   private let visibility: PopupVisibilityService
   private let willShow: () -> Void
   private let makeContent: () -> AnyView
@@ -174,21 +176,55 @@ final class MenuBarPresentation: NSObject, NSPopoverDelegate {
     if popover === target { popover = nil }
   }
 
+  private var anchor: NSView? {
+    guard let button = statusItem.button, button.window != nil,
+      !button.isHiddenOrHasHiddenAncestor, !button.visibleRect.isEmpty
+    else { return nil }
+    return button
+  }
+
   @objc func toggle() {
-    if let popover, popover.isShown {
-      // `animates` is false, so close synchronously to detach SwiftUI hosting immediately.
+    guard !stopped else { return }
+    if pendingOpen != nil || popover != nil {
+      close()
+      return
+    }
+    willShow()
+    if let anchor {
+      show(relativeTo: anchor)
+      return
+    }
+    // A new status button can already have a window while its visible rect is still empty.
+    // AppKit ignores show() then. Expire the shortcut if the menu bar stays hidden.
+    let deadline = ContinuousClock.now + .seconds(1)
+    pendingOpen = Task { [weak self] in
+      while self?.anchor == nil && ContinuousClock.now < deadline {
+        do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
+      }
+      guard !Task.isCancelled, let self else { return }
+      self.pendingOpen = nil
+      guard ContinuousClock.now < deadline, let anchor = self.anchor else { return }
+      self.show(relativeTo: anchor)
+    }
+  }
+
+  private func show(relativeTo button: NSView) {
+    let target = makeMountedPopover()
+    popover = target
+    target.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+    if !target.isShown { releasePopover(target) }
+    visibility.isVisible = popover?.isShown ?? false
+  }
+
+  func close() {
+    pendingOpen?.cancel()
+    pendingOpen = nil
+    if let popover {
+      popover.delegate = nil
       popover.close()
       releasePopover(popover)
-    } else if let button = statusItem.button {
-      // Create a fresh NSPopover on open and release it on close so its internal popover window
-      // does not retain RenderBox/IOSurface backing while hidden.
-      let popover = makeMountedPopover()
-      self.popover = popover
-      willShow()
-      popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-      if !popover.isShown { releasePopover(popover) }
     }
-    visibility.isVisible = popover?.isShown ?? false
+    visibility.isVisible = false
   }
 
   func popoverDidClose(_ notification: Notification) {
@@ -206,14 +242,9 @@ final class MenuBarPresentation: NSObject, NSPopoverDelegate {
   }
 
   func shutdown() {
-    if let popover {
-      popover.delegate = nil
-      popover.close()
-      (popover.contentViewController as? MenuBarPopupContentController)?.detach()
-      popover.contentViewController = nil
-      self.popover = nil
-    }
-    visibility.isVisible = false
+    guard !stopped else { return }
+    stopped = true
+    close()
     NSStatusBar.system.removeStatusItem(statusItem)
   }
 }

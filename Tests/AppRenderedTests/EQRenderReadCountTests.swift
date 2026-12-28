@@ -39,7 +39,7 @@ struct EQRenderReadCountTests {
   }
 
   @Test("Closed menu-bar popover does not mount or re-evaluate SwiftUI content on model updates")
-  func closedPopoverDoesNotRenderInBackground() {
+  func closedPopoverDoesNotRenderInBackground() async throws {
     _ = NSApplication.shared
     let counter = ObservableCounter()
     var renders = 0
@@ -53,24 +53,20 @@ struct EQRenderReadCountTests {
     defer { presentation.shutdown() }
 
     counter.value += 1
-    RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+    try await Task.sleep(for: .milliseconds(50))
     #expect(renders == 0, "closed popover should not render in the background; rendered \(renders)")
 
     presentation.popupController.toggle()
-    RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+    try await waitForMenuBarPopup(visibility)
     let rendersWhileOpen = renders
     #expect(rendersWhileOpen > 0)
 
-    // A transient popover in a non-active test process may auto-dismiss during the run loop spin;
-    // only toggle to close when it is still visible so the second toggle never reopens it.
-    if visibility.isVisible {
-      presentation.popupController.toggle()
-      RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-    }
+    presentation.close()
+    try await Task.sleep(for: .milliseconds(50))
     #expect(!visibility.isVisible)
     let rendersAfterClose = renders
     counter.value += 1
-    RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+    try await Task.sleep(for: .milliseconds(50))
     #expect(
       renders == rendersAfterClose,
       "closed popover must not re-render after close: before=\(rendersAfterClose) after=\(renders)")

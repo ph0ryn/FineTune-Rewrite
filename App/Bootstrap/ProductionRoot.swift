@@ -73,6 +73,7 @@ final class ProductionRoot {
           observeCurrentPolicies: observeDevicePolicies)
       },
       suspendInput: { [unowned self] in
+        menuBar.close()
         menuBarIcon.stop()
         Self.suspendInput(shortcuts: shortcuts, stopMediaKeys: { self.mediaKeys.stop() })
       },
@@ -476,6 +477,7 @@ final class ProductionRoot {
 
   private func stopServices() async throws {
     updates?.stop()
+    menuBar.close()
     menuBarIcon.stop()
     lastMenuBarDefaultUID = nil
     mediaKeys.stop()
@@ -508,7 +510,7 @@ final class ProductionRoot {
   }
 
   func openSettings() {
-    if popupVisibility.isVisible { menuBar.toggle() }
+    menuBar.close()
     let window = settingsWindow ?? makeSettingsWindow()
     settingsWindow = window
     window.makeKeyAndOrderFront(nil)
@@ -600,7 +602,7 @@ final class ProductionRoot {
           })
       }), device: presentation.deviceActions,
       openSettings: { [unowned self] in openSettings() },
-      close: { [unowned self] in menuBar.toggle() }, backend: deviceControl.backendActions,
+      close: { [unowned self] in menuBar.close() }, backend: deviceControl.backendActions,
       requestCapturePermission: { [unowned self] in graph.controller.perform(.requestCaptureStart)
       },
       openCaptureSettings: {

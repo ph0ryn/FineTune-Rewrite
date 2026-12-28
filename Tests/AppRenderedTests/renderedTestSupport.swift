@@ -10,6 +10,15 @@ import Testing
 @testable import FineTune
 
 @MainActor
+func waitForMenuBarPopup(_ visibility: PopupVisibilityService) async throws {
+  let deadline = ContinuousClock.now + .seconds(3)
+  while !visibility.isVisible && ContinuousClock.now < deadline {
+    try await Task.sleep(for: .milliseconds(10))
+  }
+  try #require(visibility.isVisible, "The menu-bar popover never became visible")
+}
+
+@MainActor
 @Observable
 final class MixerTestSource {
   var snapshot: MixerSnapshot

@@ -186,7 +186,7 @@ struct IndependentAppKitCompatibilityTests {
   @Test(
     "MenuBarPresentation creates a fresh NSPopover on open, releases it on close, and reopens cleanly"
   )
-  func menuBarPopoverReleaseAndReopenLifecycle() {
+  func menuBarPopoverReleaseAndReopenLifecycle() async throws {
     _ = NSApplication.shared
     let visibility = PopupVisibilityService()
     var willShowCount = 0
@@ -205,11 +205,9 @@ struct IndependentAppKitCompatibilityTests {
     #expect(!visibility.isVisible)
     #expect(contentBuildCount == 0)
 
-    // Allow NSStatusBar to attach the status item button's window before presenting the popover.
-    RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-
-    // First open creates a popover and mounts content.
+    // The global shortcut can arrive before the new menu-bar button is visible.
     presentation.popupController.toggle()
+    try await waitForMenuBarPopup(visibility)
     #expect(willShowCount == 1)
     #expect(contentBuildCount == 1)
     #expect(visibility.isVisible)
@@ -222,6 +220,7 @@ struct IndependentAppKitCompatibilityTests {
 
     // Reopen creates a fresh NSPopover and mounts content again.
     presentation.popupController.toggle()
+    try await waitForMenuBarPopup(visibility)
     #expect(willShowCount == 2)
     #expect(contentBuildCount == 2)
     #expect(visibility.isVisible)
@@ -231,6 +230,41 @@ struct IndependentAppKitCompatibilityTests {
     presentation.popoverDidClose(Notification(name: NSPopover.didCloseNotification))
     #expect(!visibility.isVisible)
     #expect(!presentation.hasActivePopover)
+    presentation.close()
+    #expect(contentBuildCount == 2)
+    #expect(!visibility.isVisible && !presentation.hasActivePopover)
+  }
+
+  @Test("A second toggle or shutdown cancels a pending menu-bar open")
+  func cancelPendingPopover() async throws {
+    _ = NSApplication.shared
+    let visibility = PopupVisibilityService()
+    var willShowCount = 0
+    var contentBuildCount = 0
+    let presentation = MenuBarPresentation(
+      visibility: visibility,
+      willShow: { willShowCount += 1 },
+      content: {
+        contentBuildCount += 1
+        return Text("Cancel").frame(width: 120, height: 80)
+      })
+    defer { presentation.shutdown() }
+    let button = try #require(presentation.statusItem.button)
+    button.isHidden = true
+    presentation.popupController.toggle()
+    await Task.yield()
+    presentation.popupController.toggle()
+    #expect(willShowCount == 1)
+    #expect(!visibility.isVisible && !presentation.hasActivePopover)
+    presentation.popupController.toggle()
+    await Task.yield()
+    presentation.shutdown()
+    button.isHidden = false
+    presentation.popupController.toggle()
+    await Task.yield()
+    #expect(willShowCount == 2)
+    #expect(contentBuildCount == 0)
+    #expect(!visibility.isVisible && !presentation.hasActivePopover)
   }
 
   @Test(
