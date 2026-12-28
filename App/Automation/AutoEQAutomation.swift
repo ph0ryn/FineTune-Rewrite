@@ -145,6 +145,9 @@ final class AutoEQAutomation {
         cancelResolution(for: uid)
         continue
       }
+      if let pending = pendingProfiles[uid], pending != selection.profileID {
+        cancelResolution(for: uid)
+      }
       guard repository.profile(for: selection.profileID) == nil else { continue }
       // An idle catalog was released, not emptied: its absence is not evidence about the wish.
       if repository.catalogState == .idle {
@@ -301,9 +304,15 @@ final class AutoEQAutomation {
     pendingProfiles[uid] = profileID
     failures[uid] = nil
     let repository = repository
+    // The saved selection can be enabled before the picker has loaded its metadata.
+    let metadata = repository.catalogEntry(for: profileID) == nil ? ensureCatalogLoaded() : nil
     let task = Task { @MainActor [weak self, repository] in
       do {
+        await metadata?.value
         try Task.checkCancellation()
+        if let error = repository.catalogError, repository.catalogEntry(for: profileID) == nil {
+          throw error
+        }
         _ = try await repository.resolveProfile(for: profileID)
         if !Task.isCancelled, let self, !self.isStopped, self.requestTokens[uid] == token {
           // Arrival is not a new selection. Control re-reads current enabled UID/profile wishes.

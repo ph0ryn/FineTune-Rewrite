@@ -474,6 +474,65 @@ struct AutoEQAutomationTests {
     #expect(await fixture.http.requestedURLs.isEmpty)
   }
 
+  @Test("Enabling an uncached selection loads released metadata before fetching the profile")
+  func enableAfterCatalogRelease() async throws {
+    let fixture = try await fixture()
+    defer { fixture.cleanUp() }
+    fixture.preferences.selections["origin"] = AutoEQSelection(profileID: "A", isEnabled: false)
+    fixture.automation.start()
+    #expect(fixture.repository.catalogState == .idle)
+    let enabled = AutoEQSelection(profileID: "A", isEnabled: true)
+    fixture.preferences.selections["origin"] = enabled
+    let task = try #require(fixture.automation.select(enabled, forDeviceUID: "origin"))
+    #expect(fixture.automation.presentation(for: "origin").isResolving)
+    fixture.automation.releaseCatalogWhenIdle()
+    try await fixture.http.waitForRequest()
+    #expect(
+      await fixture.http.requestedURLs.map(\.lastPathComponent) == ["Profile A ParametricEQ.txt"])
+    await fixture.http.respond(ProfileHTTPResponse(data: Data(text.utf8), statusCode: 200))
+    await task.value
+    let state = fixture.automation.presentation(for: "origin")
+    #expect(!state.isMissing && !state.isResolving && state.selectionError == nil)
+    #expect(fixture.automation.lastError == nil)
+    #expect(fixture.commands.commands.last == .profileAvailabilityChanged(profileID: "A"))
+  }
+
+  @Test("Selecting during a failed catalog load reports that failure, not an unknown profile")
+  func enableWhileCatalogLoading() async throws {
+    let fixture = try await fixture(prepareCatalog: false)
+    defer { fixture.cleanUp() }
+    fixture.automation.start()
+    let catalog = try #require(fixture.automation.ensureCatalogLoaded())
+    try await fixture.http.waitForRequest()
+    let enabled = AutoEQSelection(profileID: "profile-a", isEnabled: true)
+    fixture.preferences.selections["origin"] = enabled
+    let task = try #require(fixture.automation.select(enabled, forDeviceUID: "origin"))
+    await fixture.http.respond(ProfileHTTPResponse(data: Data(), statusCode: 503))
+    await catalog.value
+    await task.value
+    let state = fixture.automation.presentation(for: "origin")
+    #expect(state.isMissing && !state.isResolving)
+    #expect(state.selectionError?.contains("503") == true)
+    #expect(await fixture.http.requestedURLs.count == 1)
+  }
+
+  @Test("Device reconciliation cancels a request superseded by a cached selection")
+  func reconcileCachedReplacement() async throws {
+    let fixture = try await fixture(cachedProfiles: [profile("B")])
+    defer { fixture.cleanUp() }
+    let original = AutoEQSelection(profileID: "A", isEnabled: true)
+    fixture.preferences.selections["origin"] = original
+    let task = try #require(fixture.automation.select(original, forDeviceUID: "origin"))
+    try await fixture.http.waitForRequest()
+    fixture.preferences.selections["origin"] = AutoEQSelection(profileID: "B", isEnabled: true)
+    fixture.automation.devicesDidChange()
+    await fixture.http.respond(ProfileHTTPResponse(data: Data(text.utf8), statusCode: 200))
+    await task.value
+    #expect(fixture.cache.profile(for: "A") == nil)
+    #expect(
+      fixture.commands.commands == [.setAutoEQSelection(deviceUID: "origin", selection: original)])
+  }
+
   @Test("Startup loads the catalog when an enabled selection is still unresolved")
   func startLoadsCatalogForUnresolvedSelection() async throws {
     let fixture = try await fixture(prepareCatalog: false)
