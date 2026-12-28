@@ -22,7 +22,8 @@ public final class AppUpdateController {
   @ObservationIgnored private(set) var checkTask: Task<Void, Never>?
   @ObservationIgnored private(set) var scheduleTask: Task<Void, Never>?
   @ObservationIgnored private var started = false
-  @ObservationIgnored private var lastAutomaticAttempt: Date?
+  /// Most recent successful check or automatic attempt, in execution order.
+  @ObservationIgnored private var scheduleAnchor: Date?
 
   public init(
     currentVersion: AppVersion,
@@ -46,6 +47,7 @@ public final class AppUpdateController {
       if let state = try store.load() {
         automaticallyChecks = state.automaticallyChecks
         lastChecked = state.lastChecked
+        scheduleAnchor = state.lastChecked
       }
     } catch {
       status = .failed("Couldn’t read the saved update check state. \(String(describing: error))")
@@ -89,7 +91,7 @@ public final class AppUpdateController {
     scheduleTask = nil
     checkTask?.cancel()
     checkTask = nil
-    if isChecking { lastAutomaticAttempt = nil }
+    if isChecking { scheduleAnchor = lastChecked }
     isChecking = false
   }
 
@@ -103,6 +105,7 @@ public final class AppUpdateController {
       let checkedAt = now()
       guard persist(checkedAt: checkedAt) else { return }
       lastChecked = checkedAt
+      scheduleAnchor = checkedAt
       status = info.version > currentVersion ? .available(info) : .upToDate
     } catch is CancellationError {
       return
@@ -125,30 +128,30 @@ public final class AppUpdateController {
 
   private func startSchedule() {
     scheduleTask?.cancel()
-    let initialDelay = checkIfDue()
+    let initial = checkIfDue()
     scheduleTask = Task { [weak self, sleep] in
-      var delay = initialDelay
+      var next = initial
       while !Task.isCancelled {
-        do { try await sleep(delay) } catch { return }
+        do { try await sleep(next.delay) } catch { return }
         guard !Task.isCancelled, let self else { return }
-        delay = self.checkIfDue()
+        next = self.checkIfDue(elapsedFor: next.anchor)
       }
     }
   }
 
-  /// A manual success can move the deadline while the timer sleeps. A failed automatic
-  /// attempt limits retries in this session without changing the saved success date.
-  private func checkIfDue() -> Duration {
+  /// A completed monotonic wait satisfies the deadline even if the wall clock moved back.
+  /// A newer check during the wait moves that deadline, so recompute its remaining time.
+  private func checkIfDue(elapsedFor anchor: Date? = nil) -> (delay: Duration, anchor: Date?) {
     let date = now()
-    if let latest = [lastChecked, lastAutomaticAttempt].compactMap({ $0 }).max() {
+    if let latest = scheduleAnchor, latest != anchor {
       let elapsed = Duration.seconds(max(0, date.timeIntervalSince(latest)))
-      if elapsed < checkInterval { return checkInterval - elapsed }
+      if elapsed < checkInterval { return (checkInterval - elapsed, latest) }
     }
     if !isChecking {
-      lastAutomaticAttempt = date
+      scheduleAnchor = date
       checkNow()
     }
-    return checkInterval
+    return (checkInterval, scheduleAnchor)
   }
 
   private static func failureMessage(_ error: Error) -> String {

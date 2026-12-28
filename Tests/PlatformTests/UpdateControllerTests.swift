@@ -309,6 +309,30 @@ struct UpdateControllerTests {
     #expect(controller.scheduleTask != nil)
   }
 
+  @Test(
+    "A clock correction cannot postpone an elapsed update deadline",
+    arguments: [true, false])
+  func futureCheckDate(incorrectAtLaunch: Bool) async throws {
+    let fetcher = StubReleaseFetcher()
+    fetcher.result = .success(release("0.2.0"))
+    let store = InMemoryUpdateStateStore()
+    let day: TimeInterval = 24 * 3600
+    store.state = UpdateCheckState(
+      lastChecked: clock.current.addingTimeInterval(incorrectAtLaunch ? 8 * day : 0))
+    let (sleep, gate) = gatedSleep()
+    let controller = makeController(fetcher: fetcher, store: store, sleep: sleep)
+    controller.start()
+    defer { controller.stop() }
+    try await scheduled.wait(waitedFor: "initial interval")
+    #expect(sleeps.all == [.seconds(day)] && fetcher.calls == 0)
+    clock.current = clock.current.addingTimeInterval(incorrectAtLaunch ? day : -7 * day)
+    gate.advance()
+    try await scheduled.wait(forCount: 2, waitedFor: "next interval after clock correction")
+    await controller.checkTask?.value
+    #expect(fetcher.calls == 1 && controller.lastChecked == clock.current)
+    #expect(sleeps.all.last == .seconds(day))
+  }
+
   @Test("Only the remaining interval is scheduled, including after a manual success")
   func manualCheckMovesNextDeadline() async throws {
     let fetcher = StubReleaseFetcher()
