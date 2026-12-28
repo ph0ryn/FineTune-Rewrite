@@ -2,11 +2,11 @@ import AppTestSupport
 import AudioToolbox
 import FineTuneControl
 import FineTuneDomain
-import FineTunePlatform
 import Foundation
 import Testing
 
 @testable import FineTune
+@testable import FineTunePlatform
 
 @Suite("App composition: System alert silencing")
 @MainActor
@@ -412,6 +412,35 @@ struct DeviceControlWiringTests {
     await rig.stop()
   }
 
+  @Test("Rapid display edits build on pending steps without claiming hardware confirmation")
+  func pendingDDCSteps() async {
+    let rig = DeviceWiringFixture(useLiveDetection: true, withDisplay: true)
+    defer { rig.cleanUp() }
+    rig.start()
+    await rig.ddc.probe()
+    rig.output.refreshOutputDeviceStates()
+    #expect(rig.model.outputDevices.first?.backend == .ddc)
+    let step = AudioCommand.stepDeviceVolume(
+      scope: .output, uid: "speaker", isUp: true, shift: false)
+    rig.controller.perform(step)
+    #expect(rig.ddc.states["speaker"]?.requestedPercent == 56)
+    rig.controller.perform(step)
+    #expect(rig.ddc.states["speaker"]?.requestedPercent == 62)
+    #expect(rig.model.mediaKeyDevice?.gain == 0.62)
+    #expect(rig.output.volumes[10] == 0.5 && rig.output.muteStates[10] == false)
+
+    rig.controller.perform(.setDeviceMuted(scope: .output, uid: "speaker", muted: true))
+    #expect(rig.settings.getDDCSavedVolume(for: "speaker") == 62)
+    #expect(rig.output.muteStates[10] == false)
+    #expect(rig.model.mediaKeyDevice?.muted == true)
+    rig.controller.perform(.setDeviceGain(scope: .output, uid: "speaker", gain: 0.45))
+    #expect(!rig.settings.getDDCMuteState(for: "speaker"))
+    await rig.ddc.waitForCurrentWrites()
+    #expect(rig.ddc.states["speaker"]?.observedPercent == 45)
+    #expect(rig.ddc.states["speaker"]?.isMuted == false)
+    await rig.stop()
+  }
+
   @Test("Resetting settings immediately replaces the software levels with live hardware readback")
   func resetReleasesCachedDeviceState() async throws {
     let rig = DeviceWiringFixture()
@@ -635,29 +664,30 @@ private final class DeviceWiringFixture {
     set { ddcFailureBox.error = newValue }
   }
 
-  init(useLiveDetection: Bool = false) {
+  init(useLiveDetection: Bool = false, withDisplay: Bool = false) {
     settings = SettingsManager(directory: directory, launchAtLoginService: hal)
     let detector: (@MainActor (AudioDeviceID) -> VolumeControlTier)?
     if useLiveDetection { detector = nil } else { detector = { _ in .hardware } }
-    output = CoreAudioDeviceVolumeAdapter(
-      deviceProvider: provider, settingsManager: settings, autoDetectedBackend: detector,
-      reader: hal, writer: hal, observer: hal,
-      resolveUID: { [provider] uid in
-        guard let device = provider.device(for: uid) ?? provider.inputDevice(for: uid) else {
-          throw DeviceBackendError.unavailableDevice(uid)
-        }
-        return device.id
-      })
     let clock = DeviceBackendClock { _ in try Task.checkCancellation() }
     let ddcFailureBox = self.ddcFailureBox
     let ddc = DDCVolumeBackend(
       transport: asyncPorts, preferences: settings,
       candidates: {
         if let error = ddcFailureBox.error { throw error }
-        return []
+        return withDisplay
+          ? [DDCAudioCandidate(uid: "speaker", name: "Display", transport: .displayPort)] : []
       },
       displayChanges: WiringDisplayChanges(), clock: clock)
     self.ddc = ddc
+    output = CoreAudioDeviceVolumeAdapter(
+      deviceProvider: provider, settingsManager: settings, autoDetectedBackend: detector,
+      reader: hal, writer: hal, observer: hal, ddcController: ddc,
+      resolveUID: { [provider] uid in
+        guard let device = provider.device(for: uid) ?? provider.inputDevice(for: uid) else {
+          throw DeviceBackendError.unavailableDevice(uid)
+        }
+        return device.id
+      })
     model = DeviceControlModel(
       settings: settings, devices: provider, output: output,
       input: InputDeviceBackend(deviceProvider: provider, reader: hal, writer: hal, observer: hal),
@@ -880,9 +910,16 @@ private actor WiringAsyncPorts: DeviceScriptRunning, BluetoothDeviceTransport, D
   @MainActor func observePowerChanges(_ onChange: @escaping @MainActor @Sendable () -> Void)
     -> DevicePropertyObservation
   { DevicePropertyObservation {} }
-  func discover() async throws -> [DDCDisplaySnapshot] { [] }
+  private let display = UUID()
+  func discover() async throws -> [DDCDisplaySnapshot] {
+    [
+      DDCDisplaySnapshot(
+        id: display, name: "Display", edid: nil, volume: DDCVCPValue(current: 50, maximum: 100))
+    ]
+  }
   func writeVolume(displayID: UUID, percent: Int) async throws -> DDCVCPValue {
-    throw WiringFailure.write
+    guard displayID == display else { throw WiringFailure.write }
+    return DDCVCPValue(current: UInt16(percent), maximum: 100)
   }
   func readVolume(displayID: UUID) async throws -> DDCVCPValue { throw WiringFailure.read }
   func close() async throws { closes += 1 }

@@ -239,17 +239,8 @@ final class ProductionRoot {
       hudController: hud, popupVisibility: visibility, mediaKeyStatus: status,
       tapInstaller: SystemMediaKeyTap(),
       readDevice: {
-        let id = output.defaultDeviceID
-        guard devices.observation.health == .healthy, output.hasCurrentDefaultOutput,
-          let device = devices.outputDevices.first(where: { $0.id == id }),
-          device.uid == output.defaultDeviceUID,
-          let gain = output.volumes[id],
-          output.muteStates[id] != nil || output.deviceError(forUID: device.uid) == nil
-        else { return nil }
-        return MediaKeyDeviceSnapshot(
-          id: id, tier: output.outputVolumeBackend(for: id), name: device.name, gain: gain,
-          muted: output.muteStates[id], canSetVolume: output.canSetVolume(for: id),
-          canSetMute: output.canSetMute(for: id))
+        guard devices.observation.health == .healthy else { return nil }
+        return deviceControl.mediaKeyDevice
       },
       writeVolume: { id, gain in
         guard let device = devices.outputDevices.first(where: { $0.id == id }) else { return false }

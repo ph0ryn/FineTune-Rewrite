@@ -69,15 +69,43 @@ final class DeviceControlModel {
       ?? bluetooth.lastError?.localizedDescription ?? ddc.lastError?.localizedDescription
   }
 
+  /// While the display coalesces writes, the next control edit starts from the user's last
+  /// request. The adapter continues to publish only confirmed levels to the audio engine.
+  private func controlLevels(for device: AudioDevice, tier: VolumeControlTier) -> (
+    volume: Float?, muted: Bool?
+  ) {
+    if tier == .ddc, let state = ddc.states[device.uid], state.isApplying,
+      state.observedPercent != nil
+    {
+      return (state.displayedVolume, settings.getDDCMuteState(for: device.uid))
+    }
+    return (output.volumes[device.id], output.muteStates[device.id])
+  }
+
+  var mediaKeyDevice: MediaKeyDeviceSnapshot? {
+    guard isRunning, output.hasCurrentDefaultOutput, let uid = output.defaultDeviceUID,
+      let device = devices.device(for: uid), device.id == output.defaultDeviceID
+    else { return nil }
+    let tier = output.outputVolumeBackend(for: device.id)
+    let levels = controlLevels(for: device, tier: tier)
+    guard let gain = levels.volume, levels.muted != nil || output.deviceError(forUID: uid) == nil
+    else { return nil }
+    return MediaKeyDeviceSnapshot(
+      id: device.id, tier: tier, name: device.name, gain: gain, muted: levels.muted,
+      canSetVolume: output.canSetVolume(for: device.id),
+      canSetMute: output.canSetMute(for: device.id))
+  }
+
   var outputDevices: [MixerDevicePresentation] {
     ordered(devices.outputDevices, priority: settings.devicePriorityOrder).map { device in
       let automatic = output.cachedAutomaticOutputVolumeBackend(for: device.id)
       // Until observation, hardware is only an inert numeric curve; no value/capability is invented.
       let selected = settings.getDeviceVolumeTierOverride(for: device.uid) ?? automatic ?? .hardware
+      let levels = controlLevels(for: device, tier: selected)
       return MixerDevicePresentation(
         device: device, transport: device.transportType,
         isDefault: output.defaultDeviceUID == device.uid,
-        volume: output.volumes[device.id], isMuted: output.muteStates[device.id],
+        volume: levels.volume, isMuted: levels.muted,
         backend: selected, automaticBackend: automatic,
         isHidden: settings.isOutputDeviceHidden(device.uid),
         iconOverride: settings.getDeviceIconOverride(for: device.uid),
