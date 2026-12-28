@@ -50,7 +50,7 @@ public protocol DDCPreferenceStoring: AnyObject {
   func getDDCMuteState(for deviceUID: String) -> Bool
   func setDDCMuteState(for deviceUID: String, to muted: Bool)
   func getDDCSavedVolume(for deviceUID: String) -> Int?
-  func setDDCSavedVolume(for deviceUID: String, to volume: Int)
+  func setDDCSavedVolume(for deviceUID: String, to volume: Int?)
   func flushSync()
 }
 

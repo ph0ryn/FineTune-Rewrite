@@ -280,7 +280,7 @@ public final class SettingsManager {
   public func getDDCSavedVolume(for deviceUID: String) -> Int? {
     settings.ddcSavedVolumes[deviceUID]
   }
-  public func setDDCSavedVolume(for deviceUID: String, to volume: Int) {
+  public func setDDCSavedVolume(for deviceUID: String, to volume: Int?) {
     change { $0.ddcSavedVolumes[deviceUID] = volume }
   }
   public func getSoftwareDeviceVolume(for deviceUID: String) -> Float? {

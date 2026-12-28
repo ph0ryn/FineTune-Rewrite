@@ -202,10 +202,13 @@ struct DDCDeviceBackendTests {
       cleanup: { await rig.cleanUp() })
   }
 
-  @Test("A failed pre-mute preference flush cannot mute hardware or claim success")
-  func failedMutePersistence() async throws {
+  @Test(
+    "A failed pre-mute preference flush leaves subsequent volume edits usable",
+    arguments: [nil, 42] as [Int?])
+  func failedMutePersistence(saved: Int?) async throws {
     let rig = DDCTestRig()
     await rig.ready()
+    if let saved { rig.preferences.setDDCSavedVolume(for: "unit", to: saved) }
     rig.preferences.nextFlushError = "Disk full"
     #expect(
       throws: DeviceBackendError.operationFailed(
@@ -215,6 +218,40 @@ struct DDCDeviceBackendTests {
     #expect(rig.backend.states["unit"]?.isMuted == false)
     #expect(await rig.transport.writes.isEmpty)
     #expect(rig.backend.states["unit"]?.error != nil)
+    #expect(!rig.preferences.getDDCMuteState(for: "unit"))
+    #expect(rig.preferences.getDDCSavedVolume(for: "unit") == saved)
+    rig.preferences.nextFlushError = nil
+    try rig.backend.requestVolume(forUID: "unit", to: 0.45)
+    try #require(rig.backend.states["unit"]?.isApplying == true)
+    try await rig.clock.waitForSleepCount(1)
+    await rig.clock.advance(by: .milliseconds(100))
+    try await rig.waitForIdle()
+    #expect(await rig.transport.writes == [45])
+    #expect(rig.backend.states["unit"]?.error == nil)
+    await rig.backend.stop()
+  }
+
+  @Test("A new volume edit supersedes a mute rejected by the display")
+  func editAfterUnconfirmedMute() async throws {
+    let rig = DDCTestRig()
+    await rig.ready()
+    await rig.transport.setReadbackOverride(66)
+    try rig.backend.requestMute(forUID: "unit", to: true)
+    try await rig.clock.waitForSleepCount(1)
+    await rig.clock.advance(by: .milliseconds(100))
+    try await rig.waitForIdle()
+    #expect(rig.backend.states["unit"]?.isMuted == false)
+    #expect(rig.backend.states["unit"]?.error != nil)
+    await rig.transport.setReadbackOverride(nil)
+    try rig.backend.requestVolume(forUID: "unit", to: 0.45)
+    #expect(!rig.preferences.getDDCMuteState(for: "unit"))
+    try #require(rig.backend.states["unit"]?.isApplying == true)
+    try await rig.clock.waitForSleepCount(2)
+    await rig.clock.advance(by: .milliseconds(100))
+    try await rig.waitForIdle()
+    #expect(await rig.transport.writes == [0, 45])
+    #expect(rig.backend.states["unit"]?.observedPercent == 45)
+    #expect(rig.backend.states["unit"]?.error == nil)
     await rig.backend.stop()
   }
 
@@ -377,7 +414,7 @@ private final class DDCPreferenceFixture: DDCPreferenceStoring {
   func getDDCMuteState(for deviceUID: String) -> Bool { muted[deviceUID] ?? false }
   func setDDCMuteState(for deviceUID: String, to value: Bool) { muted[deviceUID] = value }
   func getDDCSavedVolume(for deviceUID: String) -> Int? { saved[deviceUID] }
-  func setDDCSavedVolume(for deviceUID: String, to volume: Int) { saved[deviceUID] = volume }
+  func setDDCSavedVolume(for deviceUID: String, to volume: Int?) { saved[deviceUID] = volume }
   func flushSync() {
     flushCount += 1
     lastSaveError = nextFlushError

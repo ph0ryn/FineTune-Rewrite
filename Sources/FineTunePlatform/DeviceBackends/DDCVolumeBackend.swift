@@ -122,12 +122,15 @@ public final class DDCVolumeBackend: DDCVolumeControlling {
       let displayID = try currentBinding(for: uid)
       let percent = Int((volume * 100).rounded())
       preferences.setDDCVolume(for: uid, to: percent)
-      if preferences.getDDCMuteState(for: uid) {
-        // Editing an explicitly muted wish does not pretend the physical VCP changed from zero.
+      let desiredMute = preferences.getDDCMuteState(for: uid)
+      if desiredMute && (states[uid]?.isMuted == true || writes[uid] != nil) {
+        // While mute is confirmed or pending, only adjust the logical restore volume.
         preferences.setDDCSavedVolume(for: uid, to: percent)
         states[uid]?.requestedPercent = percent
         onChange?()
       } else {
+        // After a rejected mute, a new volume command supersedes the failed request.
+        if desiredMute { preferences.setDDCMuteState(for: uid, to: false) }
         try scheduleWrite(for: uid, percent: percent, displayID: displayID)
       }
     } catch {
@@ -143,19 +146,23 @@ public final class DDCVolumeBackend: DDCVolumeControlling {
       let desiredMute = preferences.getDDCMuteState(for: uid)
       if muted {
         if desiredMute && state.isMuted { return }
+        let previousRestore = preferences.getDDCSavedVolume(for: uid)
         let restore =
-          (desiredMute ? preferences.getDDCSavedVolume(for: uid) : nil)
+          (desiredMute ? previousRestore : nil)
           ?? state.requestedPercent ?? state.observedPercent
         guard let restore else {
           throw DeviceBackendError.unsupported("A known pre-mute DDC volume")
         }
         try validatePercent(restore)
-        if restore > 0 || preferences.getDDCSavedVolume(for: uid) == nil {
+        if restore > 0 || previousRestore == nil {
           preferences.setDDCSavedVolume(for: uid, to: restore)
         }
         preferences.setDDCMuteState(for: uid, to: true)
         preferences.flushSync()
         if let error = preferences.lastSaveError {
+          // A later settings flush must not commit a mute we never sent to the display.
+          preferences.setDDCMuteState(for: uid, to: desiredMute)
+          preferences.setDDCSavedVolume(for: uid, to: previousRestore)
           throw DeviceBackendError.operationFailed(
             "The pre-mute display volume could not be saved: \(error)")
         }
